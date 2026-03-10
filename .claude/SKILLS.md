@@ -2,12 +2,13 @@
 
 ## /work-summary
 
-Show recent git commits and GitHub activity.
+Show recent work: git commits and GitHub activity (PRs, issues).
 
 ```bash
-/work-summary      # Last 7 days (default)
-/work-summary 14   # Last 14 days
-/work-summary 30   # Last 30 days
+/work-summary           # Last 7 days (default)
+/work-summary 14        # Last 14 days
 ```
 
-Auto-discovers repositories in `~/go/src`, `~/konflux`, `~/projects`, and current directory.
+**Executive Summary** - Copy-paste ready bullet points grouped by theme (security, CI, features, bugs, documentation)
+
+**Detailed Work Log** - Complete listing with all links to PRs, issues, and commits
