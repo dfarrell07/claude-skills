@@ -9,6 +9,8 @@ allowed-tools: Bash, Read, Write
 
 # Work Summary
 
+Generate **3-7 key bullet points** in copy/paste-ready format for 1:1 docs.
+
 ```bash
 /work-summary           # Last 7 days (default)
 /work-summary 14        # Last 14 days
@@ -18,8 +20,6 @@ allowed-tools: Bash, Read, Write
 
 ---
 
-## Step 0: Collect Work Data
-
 ```bash
 SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
 
@@ -27,54 +27,45 @@ SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
 DAYS="$ARGUMENTS"
 [[ -z "$DAYS" || ! "$DAYS" =~ ^[0-9]+$ ]] && DAYS=7
 
-# Run collection script, save JSON for Step 1
-JSON_OUTPUT=$(bash "$SCRIPT_DIR/scripts/work-summary.sh" "$DAYS")
-echo "$JSON_OUTPUT" > /tmp/work-summary-data.json
-cat /tmp/work-summary-data.json
+# Collect raw data
+bash "$SCRIPT_DIR/scripts/work-summary.sh" "$DAYS" > /tmp/work-summary-data.json
+
+# Group by topics and extract metadata
+bash "$SCRIPT_DIR/scripts/prepare-analysis.sh"
+
+echo "Data collected and analyzed for last $DAYS days"
 ```
 
 ---
 
-## Step 1: Analyze and Enrich Data
+Read `/tmp/work-summary-topics.json` and create a 1:1 summary with **3-7 key bullet points**.
 
-Read `/tmp/work-summary-data.json` and analyze to identify themes and group related PRs/issues.
+**Your task:**
+1. Select the 3-7 most important topics from the grouped data
+2. For each topic, write a bullet in this format:
+   - Main point (one clear sentence, include extracted metadata like version numbers or CVE IDs)
+   - Details (1-3 indented lines with context - why it matters, what's happening, any issues)
+   - Links (indented URLs from the topic's PRs)
+3. Use conversational tone (you're telling your manager)
+4. Be honest about blockers/issues (e.g., "needs attention", "waiting on QE")
 
-Use Write tool to save enriched JSON to `/tmp/work-summary-enriched.json` with this structure:
+**Output format:**
+```
+Main bullet point
+  Detail line with context
+  Another detail if relevant
+  https://github.com/org/repo/pull/123
+  https://github.com/org/repo/pull/456
 
-```json
-{
-  "metadata": {copy from input},
-  "github": {copy from input},
-  "commits": {copy from input},
-  "analysis": {
-    "themes": [
-      {
-        "name": "CI/Infrastructure",
-        "description": "Brief accomplishment description",
-        "items": [
-          {"repo": "org/repo", "number": 123, "url": "https://github.com/org/repo/pull/123"}
-        ]
-      }
-    ],
-    "in_progress": [
-      {
-        "description": "Brief description",
-        "repo": "org/repo",
-        "number": 456,
-        "url": "https://github.com/org/repo/pull/456"
-      }
-    ]
-  }
-}
+Next main bullet point
+  Detail line
+  https://github.com/org/repo/pull/789
 ```
 
-Themes: security, CI/infrastructure, features, bugs, documentation, releases. Group merged/closed items by theme. List open items in `in_progress`.
+**CRITICAL:** Use the Write tool to create `/tmp/work-summary-output.txt` with the formatted bullets. Do NOT output text directly.
 
 ---
-
-## Step 2: Render Report
 
 ```bash
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
-bash "$SCRIPT_DIR/scripts/render-report.sh" /tmp/work-summary-enriched.json
+cat /tmp/work-summary-output.txt
 ```
