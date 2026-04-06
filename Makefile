@@ -48,6 +48,10 @@ iterate:
 		echo "   or: make iterate DIR=/path/to/dir PROMPT_FILE=/path/to/prompt.txt [MAX_ITERATIONS=N] [MODEL=model]"; \
 		exit 1; \
 	fi; \
+	if [ ! -f .venv/bin/python3 ]; then \
+		echo "Error: Virtual environment not found. Run: python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt"; \
+		exit 1; \
+	fi; \
 	PROMPT_TEXT="$(PROMPT)"; \
 	if [ -n "$(PROMPT_FILE)" ]; then \
 		PROMPT_TEXT=$$(cat "$(PROMPT_FILE)"); \
@@ -59,4 +63,4 @@ iterate:
 	if [ -n "$(MODEL)" ]; then \
 		EXTRA_ARGS="$$EXTRA_ARGS -m $(MODEL)"; \
 	fi; \
-	python3 scripts/iterate-claude.py "$(DIR)" "$$PROMPT_TEXT" $$EXTRA_ARGS
+	.venv/bin/python3 scripts/iterate-claude.py "$(DIR)" "$$PROMPT_TEXT" $$EXTRA_ARGS

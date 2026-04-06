@@ -11,7 +11,12 @@ Claude Code marketplace for work tracking and iterative development.
 
 For the iterative development script:
 ```bash
+# Create virtual environment and install dependencies
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
+
+# Set your API key
 export ANTHROPIC_API_KEY=your_api_key_here
 ```
 
