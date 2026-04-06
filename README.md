@@ -15,10 +15,9 @@ For the iterative development script:
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-
-# Set your API key
-export ANTHROPIC_API_KEY=your_api_key_here
 ```
+
+**Authentication:** Uses the same credentials as Claude Code. If you've authenticated with `claude` before, it will work automatically. Otherwise, set `ANTHROPIC_API_KEY` or run `claude` once to authenticate.
 
 ## Skills
 

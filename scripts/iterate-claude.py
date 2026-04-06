@@ -106,7 +106,7 @@ TOOLS = [{
 }]
 
 
-def iterate_claude(directory, prompt, max_iterations=None, model="claude-sonnet-4-5-20250929"):
+def iterate_claude(directory, prompt, max_iterations=None, model=None):
     """Run Claude iteratively with maintained context."""
 
     # Validate directory first (before checking for dependencies)
@@ -118,8 +118,14 @@ def iterate_claude(directory, prompt, max_iterations=None, model="claude-sonnet-
     # Check for anthropic package
     try:
         from anthropic import Anthropic
+        try:
+            from anthropic import AnthropicVertex
+            has_vertex = True
+        except ImportError:
+            has_vertex = False
     except ImportError:
-        print("Error: anthropic package not installed. Run: pip install anthropic")
+        print("Error: anthropic package not installed.")
+        print("Run: source .venv/bin/activate && pip install anthropic")
         sys.exit(1)
 
     if not (target_dir / ".git").exists():
@@ -128,12 +134,42 @@ def iterate_claude(directory, prompt, max_iterations=None, model="claude-sonnet-
     else:
         can_commit = True
 
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        print("Error: ANTHROPIC_API_KEY environment variable not set")
-        sys.exit(1)
+    # Auto-detect authentication method
+    # 1. Vertex AI (Google Cloud) - used by some Claude Code installations
+    # 2. Direct Anthropic API
+    use_vertex = os.environ.get("CLAUDE_CODE_USE_VERTEX") == "1" or os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID")
 
-    client = Anthropic(api_key=api_key)
+    try:
+        if use_vertex and has_vertex:
+            project_id = os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID")
+            region = os.environ.get("ANTHROPIC_VERTEX_REGION", "us-east5")
+            if not project_id:
+                print("Error: ANTHROPIC_VERTEX_PROJECT_ID not set for Vertex AI")
+                sys.exit(1)
+            print(f"Using Vertex AI authentication (project: {project_id}, region: {region})")
+            client = AnthropicVertex(project_id=project_id, region=region)
+            # Use Vertex AI model ID if no model specified
+            if not model:
+                model = "claude-3-5-sonnet@20241022"
+        else:
+            # Standard Anthropic API - will auto-discover from:
+            # - ANTHROPIC_API_KEY environment variable
+            # - Other standard credential locations
+            client = Anthropic()
+            if not os.environ.get("ANTHROPIC_API_KEY"):
+                print("Note: Using auto-discovered Anthropic credentials")
+            # Use standard API model ID if no model specified
+            if not model:
+                model = "claude-sonnet-4-5-20250929"
+    except Exception as e:
+        print(f"Error: Failed to authenticate")
+        print(f"  {e}")
+        print()
+        print("Authentication options:")
+        print("  1. Set ANTHROPIC_API_KEY environment variable")
+        print("  2. For Vertex AI: Ensure ANTHROPIC_VERTEX_PROJECT_ID is set")
+        print("  3. Get API key from https://console.anthropic.com/")
+        sys.exit(1)
     messages = []
 
     system_prompt = f"""You are working in the directory: {target_dir}
@@ -323,8 +359,8 @@ def main():
     )
     parser.add_argument(
         "-m", "--model",
-        default="claude-sonnet-4-5-20250929",
-        help="Claude model to use (default: claude-sonnet-4-5-20250929)"
+        default=None,
+        help="Claude model to use (default: auto-detect based on auth method)"
     )
 
     args = parser.parse_args()
