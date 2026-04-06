@@ -4,21 +4,28 @@
 
 Show recent work: git commits and GitHub activity (PRs, issues).
 
+Bash scripts group work by topic (releases, security, infrastructure, etc.), then AI selects **3-7 key things** and generates copy/paste-ready bullets for 1:1 docs.
+
 ```bash
-/work-summary           # Last 7 days with AI analysis (default)
-/work-summary 14        # Last 14 days with AI analysis
-make work-summary       # Last 7 days without AI analysis
-make work-summary DAYS=14  # Last 14 days without AI analysis
+/work-summary              # Last 7 days (default)
+/work-summary 14           # Last 14 days
+make work-summary          # Last 7 days, detailed report without AI
+make work-summary DAYS=14  # Last 14 days, detailed report without AI
 ```
 
-**With skill (AI analysis):**
+**Output Format:**
+```
+Main bullet (includes versions, CVE IDs, etc.)
+  Detail/context line
+  Another detail if relevant
+  https://github.com/org/repo/pull/123
+  https://github.com/org/repo/pull/456
+```
 
-- Executive Summary with themed accomplishments
-- In Progress section
-- Activity Stats
-- Detailed Work Log
+**How it works:**
+1. `work-summary.sh` - Collects raw GitHub and git data
+2. `prepare-analysis.sh` - Groups PRs by topic, extracts metadata (versions, CVEs)
+3. AI - Selects 3-7 most important topics, adds context, writes formatted output
+4. Output displayed (copy/paste ready)
 
-**With make target (no AI):**
-
-- Activity Stats
-- Detailed Work Log only
+Auto-discovers repos in `~/go/src`, `~/konflux`, `~/projects`, current directory.
