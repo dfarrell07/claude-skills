@@ -150,7 +150,7 @@ def iterate_claude(directory, prompt, max_iterations=None, model=None):
             client = AnthropicVertex(project_id=project_id, region=region)
             # Use Vertex AI model ID if no model specified
             if not model:
-                model = "claude-3-5-sonnet@20241022"
+                model = "claude-opus-4-6@20250514"
         else:
             # Standard Anthropic API - will auto-discover from:
             # - ANTHROPIC_API_KEY environment variable
@@ -160,7 +160,7 @@ def iterate_claude(directory, prompt, max_iterations=None, model=None):
                 print("Note: Using auto-discovered Anthropic credentials")
             # Use standard API model ID if no model specified
             if not model:
-                model = "claude-sonnet-4-5-20250929"
+                model = "claude-opus-4-6"
     except Exception as e:
         print(f"Error: Failed to authenticate")
         print(f"  {e}")
