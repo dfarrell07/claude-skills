@@ -21,7 +21,7 @@ run_with_retry() {
 
 cmd_my_issues() {
   run_with_retry acli jira workitem search \
-    --jql 'assignee = currentUser() AND status NOT IN (Closed, Done, Resolved) ORDER BY updated DESC' \
+    --jql 'assignee = currentUser() AND status NOT IN (Closed, Done, Resolved, Obsolete) ORDER BY updated DESC' \
     --json --limit 50
 }
 
@@ -56,13 +56,13 @@ cmd_view() {
 
 cmd_triage_assigned() {
   run_with_retry acli jira workitem search \
-    --jql 'assignee = currentUser() AND status NOT IN (Closed, Done, Resolved) AND issuetype != Vulnerability ORDER BY updated ASC' \
+    --jql 'assignee = currentUser() AND status NOT IN (Closed, Done, Resolved, Obsolete) AND issuetype != Vulnerability ORDER BY updated ASC' \
     --json --limit 50
 }
 
 cmd_triage_cves() {
   run_with_retry acli jira workitem search \
-    --jql 'project = ACM AND (text ~ submariner OR text ~ lighthouse OR text ~ subctl OR text ~ nettest) AND assignee != currentUser() AND status NOT IN (Closed, Done, Resolved) AND issuetype = Vulnerability ORDER BY created DESC' \
+    --jql 'project = ACM AND (text ~ submariner OR text ~ lighthouse OR text ~ subctl OR text ~ nettest) AND assignee != currentUser() AND status NOT IN (Closed, Done, Resolved, Obsolete) AND issuetype = Vulnerability ORDER BY created DESC' \
     --json --limit 25
 }
 
