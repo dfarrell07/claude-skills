@@ -39,4 +39,35 @@ printf '#!/bin/sh\necho "line one\nYou have hit your limit" >&2; exit 1\n' >"$tm
 rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-codex" 2>&1) || rc=$?
 if [[ $rc == 1 && $(grep -c . <<<"$err") == 1 && $err == "FAIL codex:work: "*"hit your limit"* && ! -e $tmp/out-codex ]]; then
   echo "ok   failed run prints one FAIL line"; else echo "FAIL failed run: rc=$rc $err"; fail=1; fi
+# A logged-out agy opens a sign-in page through xdg-open or $BROWSER on every call; no agy run may reach a browser.
+mkdir -p "$tmp/home/.gemini" "$tmp/home/.gemini-per2"
+# Recorders stand in for every opener, and the displays are fake, so even a regression opens nothing real.
+for opener in xdg-open open; do
+  printf '#!/bin/sh\necho "$*" >>"%s"\n' "$tmp/opened" >"$tmp/bin/$opener"; chmod +x "$tmp/bin/$opener"
+done
+cat >"$tmp/bin/agy" <<'STUB'
+#!/bin/sh
+xdg-open https://example.invalid/login
+open https://example.invalid/login
+"${BROWSER:-xdg-open}" https://example.invalid/login
+# WAYLAND_DISPLAY must be set and empty: unset, libwayland falls back to wayland-0.
+[ -z "${DISPLAY-}" ] && [ "${WAYLAND_DISPLAY-unset}" = "" ] || echo "display: ${DISPLAY-} ${WAYLAND_DISPLAY-unset}" >>"$STUB_LOG"
+echo "Authentication required"
+STUB
+chmod +x "$tmp/bin/agy"
+for acct in personal personal2; do
+  : >"$STUB_LOG"
+  DISPLAY=:99 WAYLAND_DISPLAY=delegate-test BROWSER=$tmp/bin/xdg-open DELEGATE_TIMEOUT=20 \
+    timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" "agy:$acct" "$tmp/prompt" "$tmp/out-agy-$acct" >/dev/null 2>&1 || true
+  DISPLAY=:99 WAYLAND_DISPLAY=delegate-test BROWSER=$tmp/bin/xdg-open \
+    timeout 60 python3 -I "$root/skills/delegate/scripts/budget.py" "agy:$acct" >/dev/null
+  if [[ ! -e $tmp/opened && ! -s $STUB_LOG ]]; then echo "ok   agy:$acct never opens a browser"
+  else echo "FAIL agy:$acct reached a browser: $(cat "$tmp/opened" "$STUB_LOG" 2>/dev/null)"; fail=1; fi
+done
+# A copy that lost the shims' exec bits must refuse to run agy rather than fall through to a real opener.
+cp -R "$root/skills/delegate/scripts" "$tmp/copy"; chmod -x "$tmp/copy/nobrowser/xdg-open"
+rc=0; err=$(DELEGATE_TIMEOUT=20 timeout 60 bash "$tmp/copy/delegate.sh" agy:personal "$tmp/prompt" "$tmp/out-copy" 2>&1) || rc=$?
+out=$(timeout 60 python3 -I "$tmp/copy/budget.py" agy:personal) || true
+if [[ $rc == 2 && $err == unsupported:*shims* && $out == *"error: RuntimeError"* && ! -e $tmp/opened ]]; then
+  echo "ok   missing shims refuse agy"; else echo "FAIL missing shims: rc=$rc $err | $out"; fail=1; fi
 exit $fail

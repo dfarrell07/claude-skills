@@ -111,8 +111,26 @@ def kicks(tool, pools, now):
 # ---- collectors (one per CLI; return [Pool] or a status string) ----
 
 def child_env(extra=None):
-    """The parent session's CLAUDE* vars (config dir, session ids, tokens) must not reach the CLIs."""
-    return {**{k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}, **(extra or {})}
+    """The parent session's CLAUDE* vars (config dir, session ids, tokens) must not reach the CLIs.
+    An `extra` value of None removes that variable."""
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}, **(extra or {})}
+    return {k: v for k, v in env.items() if v is not None}
+
+
+NOBROWSER = f"{HERE}/nobrowser"
+
+
+def agy_env(account):
+    """agy never opens a browser here: a logged-out agy opens a sign-in page on every call, so each probe or kick
+    left another tab. No display, BROWSER and xdg-open/open that refuse; personal2 also gets no keyring.
+    WAYLAND_DISPLAY is empty, not unset: unset, libwayland falls back to wayland-0 (GNOME's live display)."""
+    if not all(os.access(f"{NOBROWSER}/{s}", os.X_OK) for s in ("xdg-open", "open")):
+        raise RuntimeError(f"{NOBROWSER} shims missing or not executable; not running agy")
+    env = {"DISPLAY": None, "WAYLAND_DISPLAY": "", "BROWSER": f"{NOBROWSER}/xdg-open",
+           "PATH": f"{NOBROWSER}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+    if account == "personal2":
+        env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/dev/null"
+    return env
 
 
 def kill_group(proc):
@@ -268,9 +286,8 @@ def parse_agy(out, account="personal"):
 def agy(account, now):
     if account not in AGY_DIRS or not os.path.isdir(f"{HOME}/{AGY_DIRS[account]}"):
         return "not set up (no agy login for this account)"
-    env = {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/dev/null"} if account == "personal2" else {}
     # A logged-out agy prints a login URL and waits 60 s for it, so stop reading there; a good reply takes ~2 s.
-    out = run(["agy", "--prompt=/usage", f"--gemini_dir={HOME}/{AGY_DIRS[account]}", "--mode=plan"], env,
+    out = run(["agy", "--prompt=/usage", f"--gemini_dir={HOME}/{AGY_DIRS[account]}", "--mode=plan"], agy_env(account),
               timeout=20, stop="Authentication required")
     return parse_agy(out, account)
 

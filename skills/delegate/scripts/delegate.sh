@@ -70,6 +70,12 @@ case $tool in
       *) unsupported "no agy $account login configured" ;;
     esac
     need_dir "$dir"
+    # Never a browser: a logged-out agy opens a sign-in page on every run (see nobrowser/xdg-open).
+    nobrowser=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)/nobrowser
+    [[ -x $nobrowser/xdg-open && -x $nobrowser/open ]] || unsupported "$nobrowser shims missing or not executable"
+    # Empty, not unset: an unset WAYLAND_DISPLAY makes libwayland fall back to wayland-0 (GNOME's live display).
+    unset DISPLAY
+    export WAYLAND_DISPLAY='' BROWSER=$nobrowser/xdg-open PATH=$nobrowser:$PATH
     run agy --prompt="$prompt" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
   codex)
     # No connectors, plugins, browser, memory or analytics (web search stays on).
