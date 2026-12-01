@@ -42,13 +42,13 @@ if [[ $rc == 1 && $(grep -c . <<<"$err") == 1 && $err == "FAIL codex:work: "*"hi
 # A logged-out agy opens a sign-in page through xdg-open or $BROWSER on every call; no agy run may reach a browser.
 mkdir -p "$tmp/home/.gemini" "$tmp/home/.gemini-per2"
 # Recorders stand in for every opener, and the displays are fake, so even a regression opens nothing real.
-for opener in xdg-open open; do
+for opener in xdg-open open sensible-browser x-www-browser www-browser gnome-open kde-open; do
   printf '#!/bin/sh\necho "$*" >>"%s"\n' "$tmp/opened" >"$tmp/bin/$opener"; chmod +x "$tmp/bin/$opener"
 done
 cat >"$tmp/bin/agy" <<'STUB'
 #!/bin/sh
-xdg-open https://example.invalid/login
-open https://example.invalid/login
+echo run >>"$STUB_LOG.runs"
+for o in xdg-open open sensible-browser x-www-browser www-browser gnome-open kde-open; do $o https://example.invalid/login; done
 "${BROWSER:-xdg-open}" https://example.invalid/login
 # WAYLAND_DISPLAY must be set and empty: unset, libwayland falls back to wayland-0.
 [ -z "${DISPLAY-}" ] && [ "${WAYLAND_DISPLAY-unset}" = "" ] || echo "display: ${DISPLAY-} ${WAYLAND_DISPLAY-unset}" >>"$STUB_LOG"
@@ -56,11 +56,15 @@ echo "Authentication required"
 STUB
 chmod +x "$tmp/bin/agy"
 for acct in personal personal2; do
-  : >"$STUB_LOG"
-  DISPLAY=:99 WAYLAND_DISPLAY=delegate-test BROWSER=$tmp/bin/xdg-open DELEGATE_TIMEOUT=20 \
-    timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" "agy:$acct" "$tmp/prompt" "$tmp/out-agy-$acct" >/dev/null 2>&1 || true
-  DISPLAY=:99 WAYLAND_DISPLAY=delegate-test BROWSER=$tmp/bin/xdg-open \
-    timeout 60 python3 -I "$root/skills/delegate/scripts/budget.py" "agy:$acct" >/dev/null
+  : >"$STUB_LOG"; : >"$STUB_LOG.runs"
+  rc=0; err=$(DISPLAY=:99 WAYLAND_DISPLAY=delegate-test BROWSER=$tmp/bin/xdg-open DELEGATE_TIMEOUT=20 \
+    timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" "agy:$acct" "$tmp/prompt" "$tmp/out-agy-$acct" 2>&1) || rc=$?
+  # A signed-out reply is a failure, not an answer, and the fallback model is not tried (same login).
+  if [[ $rc == 1 && $err == "FAIL agy:$acct: "*"Authentication required"* && ! -e $tmp/out-agy-$acct && $(grep -c . "$STUB_LOG.runs") == 1 ]]
+  then echo "ok   agy:$acct signed out fails once"; else echo "FAIL agy:$acct signed out: rc=$rc runs=$(grep -c . "$STUB_LOG.runs") $err"; fail=1; fi
+  out=$(DISPLAY=:99 WAYLAND_DISPLAY=delegate-test BROWSER=$tmp/bin/xdg-open \
+    timeout 60 python3 -I "$root/skills/delegate/scripts/budget.py" "agy:$acct") || true
+  [[ $out == *"logged out: run"* ]] || { echo "FAIL agy:$acct budget does not say logged out: $out"; fail=1; }
   if [[ ! -e $tmp/opened && ! -s $STUB_LOG ]]; then echo "ok   agy:$acct never opens a browser"
   else echo "FAIL agy:$acct reached a browser: $(cat "$tmp/opened" "$STUB_LOG" 2>/dev/null)"; fail=1; fi
 done
