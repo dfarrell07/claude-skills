@@ -113,14 +113,17 @@ case $tool in
     esac
     run claude -p "${opts[@]}" -- "$prompt" </dev/null >"$out" 2>"$err" ;;
 esac || return 1
-# Some CLIs exit 0 and write API/quota errors to stdout as the "answer".
+# Some CLIs exit 0 and write API/quota errors to stdout as the "answer"; a signed-out agy prints its login prompt.
+if [[ $tool == agy ]] && grep -qs 'Authentication required' "$out" "$err"; then loggedout=1; return 1; fi
 [[ -s $out ]] && ! head -c 40 "$out" | grep -qE "^(API Error|You've hit your)"
 }
 
-# Try each candidate model until one produces an answer; the last failure is reported.
-ok=
+# Try each candidate model until one produces an answer; the last failure is reported. A signed-out account fails
+# the same way for every model, so stop there.
+ok='' loggedout=''
 for m in "${models[@]}"; do
   if launch "$m"; then ok=1; break; fi
+  [[ -z $loggedout ]] || break
 done
 [[ -n $ok ]] || false
 rm -f "$err"
