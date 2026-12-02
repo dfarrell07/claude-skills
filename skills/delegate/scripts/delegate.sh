@@ -174,14 +174,14 @@ if [[ $tool == agy ]] && grep -qs 'Authentication required' "$out" "$err"; then 
 # the same way for every model, so stop there.
 ok='' loggedout=''
 # A model codex refuses is remembered for a week (models.py), so a new model costs one refusal, not one per run. Only
-# codex's own last error lines count, never the transcript or the prompt, and only phrases about the model (measured:
+# codex's own last `ERROR:` line counts, never the transcript or the prompt, and only phrases about the model (measured:
 # "ERROR: The 'x' model is not supported when using Codex with a ChatGPT account."). agy gives the same error for an
 # unknown model as for an unsupported effort, so its own model list decides instead (models.py).
 denied_re="model is not supported|model_not_found|does not have access to (the )?model|model .{0,60}does not exist"
 for m in "${models[@]}"; do
   if launch "$m"; then ok=1; break; fi
   [[ -z $loggedout ]] || break
-  if [[ $tool == codex && -n $m && -z $model ]] && tail -n 4 "$err" 2>/dev/null | grep -qE "$denied_re"; then
+  if [[ $tool == codex && -n $m && -z $model ]] && grep '^ERROR:' "$err" 2>/dev/null | tail -n 1 | grep -qE "$denied_re"; then
     python3 -I "$here/models.py" --record "$target" "$m" denied 2>/dev/null || true
   fi
 done

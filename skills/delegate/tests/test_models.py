@@ -66,7 +66,18 @@ class Ranking(Base):
 
     def test_another_persons_account_on_a_work_machine_gets_nothing(self):
         m.budget.machine_profile = lambda: "work"
+        calls = []
+        m.codex_list = lambda account: calls.append(account) or list(self.codex)
         self.assertEqual(m.candidates("agy:personal2", ["gemini-4-neon"], T), [])
+        self.assertEqual(m.candidates("codex:personal2", ["gpt-6-luna"], T), [])
+        self.assertEqual(calls, [])
+
+    def test_a_failed_listing_never_replaces_a_fresh_one(self):
+        m.candidates("codex:work", (), T)  # listed and stored
+        with m.updating() as s:
+            s["lists"]["codex:work"]["at"] = T  # as if a parallel run had just listed it
+        m.codex_list = lambda account: None
+        self.assertEqual(m.listed("codex", "work", T + m.LIST_TTL - 1), self.codex)
 
 
 class Memory(Base):
