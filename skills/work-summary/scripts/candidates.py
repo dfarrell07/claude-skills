@@ -379,53 +379,126 @@ class Digest:
 
     def commits(self):
         identities = {entry['path']: entry for entry in self.metadata.get('repositories', [])}
-        groups = {}
+        found = {}
         for repo, entries in self.data.get('commits', {}).items():
             own = sorted((entry for entry in entries
                           if entry.get('author_email') in identities.get(repo, {}).get('identities', [])
                           and self.in_window(entry.get('committed_at'))),
                          key=lambda entry: entry['committed_at'], reverse=True)
-            if not own:
-                continue
-            remotes = sorted({remote.get('repo') or remote.get('host', '') for remote in
-                              identities.get(repo, {}).get('remotes', []) if remote.get('repo') or remote.get('host')})
-            # Clones, worktrees, scratch copies and re-runs repeat the same commits under new
-            # hashes and dates; the subjects identify them.
-            fingerprint = (tuple(remotes) or (Path(repo).name,), tuple(sorted({entry['message'] for entry in own})))
-            groups.setdefault(fingerprint, []).append((repo, own, remotes))
+            if own:
+                found[repo] = own
 
-        def primary(row):
-            # Prefer the ordinary checkout over scratch, review, worktree or backup copies.
-            parts = Path(row[0]).parts
-            return sum(1 for part in parts if SCRATCH.search(part)), len(parts), row[0]
+        def scratch(repo):
+            return sum(1 for part in Path(repo).parts if SCRATCH.search(part))
+
+        def remotes_of(repo):
+            return sorted({remote.get('repo') or remote.get('host', '') for remote in
+                           identities.get(repo, {}).get('remotes', []) if remote.get('repo') or remote.get('host')})
+
+        # Checkouts sharing a commit, or whose origin names the same owner/name, hold the same
+        # repository. Directory names, host-only URLs and extra remotes prove nothing.
+        same = {}
+
+        def root(key):
+            while same.setdefault(key, key) != key:
+                key = same[key]
+            return key
+
+        first = {}
+        for repo, entries in self.data.get('commits', {}).items():
+            links = [('hash', entry['hash']) for entry in entries] + [
+                ('origin', (remote.get('host') or '').casefold(), remote['repo'].casefold())
+                for remote in identities.get(repo, {}).get('remotes', [])
+                if remote.get('name') == 'origin' and remote.get('repo')]
+            for link in links:
+                same[root(repo)] = root(first.setdefault(link, repo))
+
+        def origin(repo):
+            return root(repo)
+
+        # The same work shows up in many clones and worktrees (same hash) and as amended, rebased or
+        # cherry-picked copies in one repository (new hash; same author, authored time and subject).
+        # Count it once: a hash in the most ordinary checkout, a copy as its newest commit.
+        def work(repo, entry):
+            subject = (entry.get('message') or '').strip().split('\n')[0]
+            return origin(repo), entry.get('author_email'), entry.get('authored_at'), subject
+
+        def newest(repo, entry):
+            return timestamp(entry['committed_at']), -scratch(repo)
+
+        by_hash, by_work = {}, {}
+        for repo, own in found.items():
+            for entry in own:
+                if entry['hash'] not in by_hash or scratch(repo) < scratch(by_hash[entry['hash']][0]):
+                    by_hash[entry['hash']] = (repo, entry)
+        for repo, entry in by_hash.values():
+            key = work(repo, entry)
+            if key not in by_work or newest(repo, entry) > newest(*by_work[key]):
+                by_work[key] = (repo, entry)
+        kept = {}
+        for repo, entry in by_work.values():
+            kept.setdefault(repo, []).append(entry)
+        kept = {repo: sorted(rows, key=lambda entry: entry['committed_at'], reverse=True)
+                for repo, rows in kept.items()}
+
+        groups, home = {}, {}
+        for repo, own in kept.items():
+            # Clones, worktrees and scratch copies of one repository fold into one entry.
+            groups.setdefault(origin(repo), []).append((repo, own, remotes_of(repo)))
+            home[repo] = origin(repo)
+        # Checkouts whose commits were all counted elsewhere are listed under that repository.
+        for repo, own in found.items():
+            if repo not in kept:
+                shared = Counter(home[by_work[work(*by_hash[entry['hash']])][0]] for entry in own)
+                target = shared.most_common(1)[0][0] if shared else None
+                if target is None:
+                    continue
+                groups[target].append((repo, own, remotes_of(repo)))
 
         def personal(remotes):
             # Remotes only under the user's own account usually hold side projects or forks.
             return bool(self.login) and bool(remotes) and all(
                 remote.casefold().startswith(self.login + '/') for remote in remotes)
 
+        def primary(row):
+            # Name the repository by its upstream checkout, then the ordinary one over scratch,
+            # review, worktree or backup copies.
+            path, _, remotes = row
+            parts = Path(path).parts
+            return (path not in kept, not any(not personal([remote]) for remote in remotes), not remotes,
+                    scratch(path), -len(kept.get(path, [])), len(parts), path)
+
+        def every(rows):
+            # Commits counted in any of the repository's checkouts.
+            return [entry for path, entries, _ in rows if path in kept for entry in entries]
+
+        def remotes_in(rows):
+            return sorted({remote for _, _, remotes in rows for remote in remotes})
+
         ordered = sorted((sorted(rows, key=primary) for rows in groups.values()),
-                         key=lambda rows: (personal(rows[0][2]), -len(rows[0][1]), rows[0][0]))
+                         key=lambda rows: (personal(remotes_in(rows)), -len(every(rows)), rows[0][0]))
         lines = [f"## Local commits you authored ({len(ordered)} repositories, "
-                 f"{sum(len(rows[0][1]) for rows in ordered)} commits)"]
+                 f"{sum(len(every(rows)) for rows in ordered)} commits)"]
         if self.long:
             # Scratch and fixture repositories: no remote and a couple of commits each.
-            small = [rows for rows in ordered if not rows[0][2] and len(rows[0][1]) <= 3]
+            small = [rows for rows in ordered if not remotes_in(rows) and len(every(rows)) <= 3]
             ordered = [rows for rows in ordered if rows not in small]
             parents = Counter(str(Path(rows[0][0]).parent) for rows in small)
             for parent, count in parents.most_common():
                 lines.append(f'- {count} small repositories without a remote under {parent} (scratch or fixtures?)')
         for rows in ordered[:25 if self.long else None]:
-            repo, own, remotes = rows[0]
+            repo, own, _ = rows[0]
+            remotes = remotes_in(rows)
             limit = 5 if self.long or personal(remotes) else 20
-            rewritten = sum(1 for entry in own if not self.in_window(entry.get('authored_at')))
+            rewritten = sum(1 for entry in every(rows) if not self.in_window(entry.get('authored_at')))
             lines.append(f"- {repo}" + (f" (remote {', '.join(remotes[:3])})" if remotes else ' (no remote)')
                          + (' [only your own namespace: side project or fork?]' if personal(remotes) else '')
-                         + f": {len(own)} commits {span(entry['committed_at'] for entry in own)}"
+                         + f": {len(every(rows))} commits {span(entry['committed_at'] for entry in every(rows))}"
                          + (f"; {rewritten} authored before the window (rebased or cherry-picked)" if rewritten else ''))
-            if len(rows) > 1:
-                lines.append(f"  - same commits also in {len(rows) - 1} other checkout(s): "
-                             + ', '.join(row[0] for row in rows[1:4]) + (' …' if len(rows) > 4 else ''))
+            copies = [row[0] for row in rows[1:] if row[0] not in kept]
+            if copies:
+                lines.append(f"  - same commits also in {len(copies)} other checkout(s): "
+                             + ', '.join(copies[:3]) + (' …' if len(copies) > 3 else ''))
             shown, seen = [], set()
             for entry in own:
                 subject = text(entry['message'], 90)
@@ -441,6 +514,13 @@ class Digest:
             if len(shown) > limit:
                 lines.append(f"    - (+{len(shown) - limit} more distinct subjects; "
                              f"jq '.commits[\"{repo}\"]' data.json lists them)")
+            for path, entries, _ in rows[1:]:
+                if path in kept:
+                    lines.append(f'  - more commits in {path} (cite with that path):')
+                    lines.extend(f"    - {entry['hash']} {text(entry['message'], 90)}" for entry in entries[:limit])
+                    if len(entries) > limit:
+                        lines.append(f"    - (+{len(entries) - limit} more commits; "
+                                     f"jq '.commits[\"{path}\"]' data.json lists them)")
             related = list(dict.fromkeys(url for path, entries, _ in rows for url in self.urls(
                 {'items': [], 'commits': [{'repo': path, 'hash': entry['hash']} for entry in entries]})))
             if related:
