@@ -127,12 +127,21 @@ and scripts are shared with `/cve-agent`.
 
 ## /career-advocate
 
-Gather contribution evidence and build a promotion case, self-assessment or
-1:1 prep document. Before the first run, create `private/` with your current
-level and job expectations (see `reference/analysis-guide.md`) and run
-`/career-advocate scan` to build the repository registry. Its data and saved
-documents live in `skills/career-advocate/private/` (git-ignored).
+Build an evidence-backed promotion case against a target level document:
+collect work with `/work-summary`, research what it misses, draft the packet,
+interview for gaps and run a review panel. Its data lives outside the
+checkout, in
+`${CAREER_ADVOCATE_STORE:-${XDG_DATA_HOME:-$HOME/.local/share}/career-advocate}`.
+It syncs between computers with `make private-sync NAME=career-advocate`
+([private/README.md](private/README.md)) from your own clone, behind a check
+in the skill that one of your YubiKeys is in that clone's `private/recipients`.
+If none is, first put your own keys there on your fork's `main` (its "Keys"
+section), or keep the store local.
 
 ```text
-/career-advocate [promote|assess|meeting|scan] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+/career-advocate [target level document]
 ```
+
+Upgrading from the old skill: move any data in
+`skills/career-advocate/private/` into the store, then delete that directory
+from the checkout.
