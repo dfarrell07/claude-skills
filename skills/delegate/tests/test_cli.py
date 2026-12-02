@@ -31,13 +31,14 @@ def row(target, verdict="ok", r=1.0, why="", age=0):
 
 class Pick(unittest.TestCase):
     def setUp(self):
-        self.saved = b.rows, b.caller, cli.shared_ok
+        self.saved = b.rows, b.caller, cli.shared_ok, b.machine_profile
+        b.machine_profile = lambda: "personal"
         self.shared = (True, "shared: fine")
         cli.shared_ok = lambda t, now: self.shared
         self.as_caller("claude", "claude:personal")
 
     def tearDown(self):
-        b.rows, b.caller, cli.shared_ok = self.saved
+        b.rows, b.caller, cli.shared_ok, b.machine_profile = self.saved
 
     def as_caller(self, cli_name, own=None):
         b.caller = lambda: (cli_name, own)
@@ -75,6 +76,18 @@ class Pick(unittest.TestCase):
         self.readings([row("agy:personal"), row("claude:personal2", "logged out: x", age=900)])
         self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "claude:personal2"])
         self.assertEqual(calls, ["claude:personal2"])
+
+    def test_work_machine_never_offers_another_persons_accounts(self):
+        b.machine_profile = lambda: "work"
+        calls = []
+        cli.shared_ok = lambda t, now: calls.append(t) or (True, "")
+        self.readings([row("agy:personal"), row("agy:personal2", r=0.1), row("claude:personal2", "unread: x")])
+        self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal"] * 3)
+        self.assertEqual(calls, [])
+
+    def test_agy_personal2_only_when_named(self):
+        self.readings([row("agy:personal", r=2), row("agy:personal2", r=0.1)])
+        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal"])
 
     def test_hold_only_when_nothing_else_and_once(self):
         self.readings([row("agy:personal", "blocked"), row("codex:personal", "hold", 0.5, "behind")])
@@ -195,6 +208,23 @@ class Refusals(unittest.TestCase):
         p = self.run_cli("run", "--group", "personal", "--target", "codex:work", "--prompt", "x")
         self.assertEqual(p.returncode, 2)
         self.assertIn("work target", p.stderr)
+
+    def test_another_persons_account_refused_off_a_personal_machine(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        for machine in (None, "{", '{"profile": "work"}', '["personal"]'):
+            if machine is not None:
+                os.makedirs(f"{home}/.local/share/laptop-setup", exist_ok=True)
+                with open(f"{home}/.local/share/laptop-setup/machine.json", "w") as f:
+                    f.write(machine)
+            for t in ("claude:personal2", "agy:personal2"):
+                p = self.run_cli("run", "--group", "personal", "--target", t, "--prompt", "x", env={"HOME": home})
+                self.assertEqual(p.returncode, 2, (machine, t, p.stderr))
+                self.assertIn("only on personal machines", p.stderr)
+            p = subprocess.run(["bash", os.path.join(SCRIPTS, "delegate.sh"), "codex:personal2", "/dev/null"],
+                               capture_output=True, text=True, env={**os.environ, "HOME": home, "DELEGATE_DEPTH": "0"})
+            self.assertEqual(p.returncode, 2, (machine, p.stderr))
+            self.assertIn("only on personal machines", p.stderr)
 
     def test_write_needs_in_place_and_agy_cannot_be_read_only_in_place(self):
         p = self.run_cli("run", "--group", "personal", "--write", "--prompt", "x")

@@ -168,6 +168,20 @@ class Local(unittest.TestCase):
         os.environ.update(self.saved[2])
         shutil.rmtree(self.tmp)
 
+    def test_machine_profile_fails_closed_to_work(self):
+        d = f"{self.tmp}/.local/share/laptop-setup"
+        self.assertEqual(b.machine_profile(), "work")  # no file
+        os.makedirs(d)
+        for text, want in (("{", "work"), ("[]", "work"), ('{"profile": "work"}', "work"), ('{"profile": "Personal"}',
+                           "work"), ('{"profile": "personal"}', "personal")):
+            with open(f"{d}/machine.json", "w") as f:
+                f.write(text)
+            self.assertEqual(b.machine_profile(), want, text)
+        self.assertEqual(b.here(b.GROUPS["personal"]), b.GROUPS["personal"])
+        with open(f"{d}/machine.json", "w") as f:
+            f.write('{"profile": "work"}')
+        self.assertEqual(b.here(b.GROUPS["personal"]), ["agy:personal", "codex:personal", "claude:personal"])
+
     def test_kick_waits_out_its_cooldown(self):
         launched = []
         b.subprocess.Popen = lambda cmd, **k: launched.append(cmd)

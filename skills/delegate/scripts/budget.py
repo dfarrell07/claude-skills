@@ -32,6 +32,7 @@ class Target:
     group: str  # data boundary: content goes only to targets of the group the caller chose
     family: str  # model family, for independent errors
     shared: bool = False  # another person's own account: they come first (shared_assess)
+    other: bool = False  # another person's account: personal machines only, never picked automatically unless shared
 
     @property
     def tool(self):
@@ -44,14 +45,34 @@ class Target:
 
 TARGETS = {t.id: t for t in [
     Target("agy:personal", "personal", "gemini"),
-    Target("agy:personal2", "personal", "gemini"),
+    Target("agy:personal2", "personal", "gemini", other=True),
     Target("codex:personal", "personal", "gpt"),
     Target("claude:personal", "personal", "claude"),
-    Target("claude:personal2", "personal", "claude", shared=True),
+    Target("claude:personal2", "personal", "claude", shared=True, other=True),
     Target("codex:work", "work", "gpt"),
     Target("claude:work", "work", "claude"),
 ]}
 GROUPS = {g: [t.id for t in TARGETS.values() if t.group == g] for g in ("personal", "work")}
+# The `personal2` accounts belong to another person and exist only on personal machines. laptop-setup writes the
+# machine's `profile` here; anything but a readable "personal" counts as a work machine.
+MACHINE_FILE = ".local/share/laptop-setup/machine.json"
+
+
+def machine_profile():
+    try:
+        with open(f"{HOME}/{MACHINE_FILE}") as f:
+            return "personal" if json.load(f).get("profile") == "personal" else "work"
+    except (OSError, ValueError, AttributeError):
+        return "work"
+
+
+def available(target):
+    """Whether this machine may use the target: another person's accounts only on a personal machine."""
+    return not TARGETS[target].other or machine_profile() == "personal"
+
+
+def here(targets):
+    return [t for t in targets if available(t)]
 # A shared account may take a run only while its owner is idle and well inside a share of the week that grows as the
 # week passes, so capacity they will not use is spent before it lapses and they always keep most of what is left.
 SHARED_5H_MAX_USED = 20  # percent; above this the owner is probably working
@@ -159,9 +180,10 @@ def routed(tool, pool):
     return pool.name.startswith("Gemini") if tool == "agy" else pool.model is None
 
 
-def kicks(tool, pools, now):
-    """agy weekly pools that delegate uses and whose first-use clock hasn't started."""
-    return tool == "agy" and any(p.window > H5 and routed(tool, p) and unstarted(p, now) for p in pools)
+def kicks(tool, pools, now, shared=False):
+    """agy weekly pools that delegate uses and whose first-use clock hasn't started. Never another person's: when
+    their week starts is theirs."""
+    return tool == "agy" and not shared and any(p.window > H5 and routed(tool, p) and unstarted(p, now) for p in pools)
 
 
 # ---- collectors (one per CLI; return [Pool] or a status string) ----
@@ -485,7 +507,7 @@ def readings(targets, now, refresh=False, probe_shared=()):
         save_cache(cache)
         for t in want:
             got = from_json(cache[t]["pools"])
-            if TARGETS[t].tool == "agy" and not isinstance(got, str) and kicks("agy", got, now):
+            if not isinstance(got, str) and kicks(TARGETS[t].tool, got, now, TARGETS[t].other):
                 kick(TARGETS[t].account)
     out = {}
     for t in targets:
@@ -552,6 +574,8 @@ def main(argv=None):
             groups.append((a, [a]))
         else:
             sys.exit(f"bad argument {a}: use --json, --fresh, personal, work or one of {', '.join(TARGETS)}")
+    away = [t for _, ts in groups for t in ts if not available(t)]
+    groups = [(title, here(ts)) for title, ts in groups]
     now = datetime.now(timezone.utc)
     targets = list(dict.fromkeys(t for _, ts in groups for t in ts))
     got = {x["target"]: x for x in rows(targets, now, refresh)}
@@ -562,6 +586,9 @@ def main(argv=None):
         print(f"now {now:%Y-%m-%dT%H:%MZ}")
         for title, ts in groups:
             print_rows(title, [got[t] for t in order_of(ts, got)], now)
+        if away:
+            print(f"not on this work machine (another person's accounts, personal machines only): "
+                  f"{', '.join(dict.fromkeys(away))}")
     sys.exit(1 if any(x["verdict"].startswith("error") for x in got.values()) else 0)
 
 

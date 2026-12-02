@@ -76,6 +76,17 @@ Design reviewed in two rounds and code in one by Claude, GPT and Gemini 4 (neon,
 - Claude pools come from the probe. Org-billed work targets are `metered` (routable, no quota to read).
 - The caller's own account keeps the orchestrator floors (25% 5h, pace line).
 
+### Another person's accounts: personal machines only
+
+The `personal2` accounts (`claude:personal2`, `agy:personal2`, codex `personal2`) belong to another person and are used
+only on personal machines. The machine type is laptop-setup's existing `profile` (`work` by default), which it renders
+into `~/.local/share/laptop-setup/machine.json`; budget.py, delegate-cli and delegate.sh read it and treat anything but
+a readable `"personal"` as a work machine. There those targets are hidden from `budget` (never read, so a logged-out
+agy home never opens a browser), never picked, refused by `--target`, and refused by delegate.sh run directly.
+laptop-setup derives the personal2 homes and launchers from the same `profile`. On a personal machine
+`claude:personal2` follows the rules below; `agy:personal2` has no owner-first rule yet (agy reports no usage it could
+be judged on), so it runs only when named with `--target` and its weekly clock is never started by `budget`.
+
 ### Shared account rules (fail closed)
 
 Usage on a shared account can't be attributed (the API reports totals), so the rules use totals and fixed numbers,
@@ -100,6 +111,5 @@ bound a run instead), and a reserve projected from the owner's observed rate (un
 
 - Statusline caching of `rate_limits` (free readings of the caller's own account): later, with the Agent Config
   session, since it touches statusline config.
-- Whether using another person's subscription from this laptop fits the provider's terms, and that person's
-  agreement to the caps, are the user's to confirm; `claude:personal2` stays unusable until it is logged in here.
+- That person's agreement to the caps is the user's to confirm.
 - How much of the shared account's 5h window one capped run moves: measure on the first real runs.

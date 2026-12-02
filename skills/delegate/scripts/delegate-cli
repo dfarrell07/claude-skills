@@ -34,9 +34,10 @@ delegate: hand a self-contained task to agents on other models and accounts.
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
-Targets: agy:personal agy:personal2 codex:personal claude:personal claude:personal2 (another
-  person's own account: used only while its owner is idle and within a share of the week)
-  codex:work claude:work. The account this session runs on is never picked.
+Targets: agy:personal agy:personal2 codex:personal claude:personal claude:personal2 codex:work
+  claude:work. The account this session runs on is never picked. The personal2 accounts are
+  another person's and exist only on personal machines; claude:personal2 is used only while its
+  owner is idle and within a share of the week, agy:personal2 only when named with --target.
 
 Children run in a snapshot of the current git repository (tracked and untracked files, not
 ignored ones), so they cannot edit your tree and never see ignored private data; outside a
@@ -102,6 +103,8 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
         t = b.TARGETS[r["target"]]
         if r["target"] == own or (exclude_agy and t.tool == "agy") or (exclude_shared and t.shared):
             return False
+        if t.other and not t.shared:  # another person's account with no owner-first rule: only when named
+            return False
         if t.shared:  # read only when needed; one recently read as unavailable is skipped without a new request
             recent = r["age"] is not None and r["age"] < SHARED_RECHECK
             if recent and r["verdict"] not in ("ok", "stale"):
@@ -110,7 +113,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
             return True
         return r["verdict"] in USABLE
 
-    cands = [r for r in b.rows(b.GROUPS[group], now) if candidate(r)]
+    cands = [r for r in b.rows(b.here(b.GROUPS[group]), now) if candidate(r)]
     if own:
         notes.append(f"skipped {own}: this session's own account (use the Agent tool for that)")
     checked = {}
@@ -267,6 +270,8 @@ def cmd_run(a):
                 die(f"unknown target {t}; use one of {', '.join(b.TARGETS)}")
             if b.TARGETS[t].group != a.group:
                 die(f"{t} is a {b.TARGETS[t].group} target, not {a.group}: content stays in the group you chose")
+            if not b.available(t):
+                die(f"{t} is another person's account, used only on personal machines; this is a work machine")
             if exclude_agy and t.startswith("agy:"):
                 die("agy cannot run read-only; drop --in-place, or add --write")
             if b.TARGETS[t].shared and a.write:
@@ -282,7 +287,7 @@ def cmd_run(a):
     else:
         targets, notes = pick(a.group, a.diverse, now, exclude_agy, exclude_shared=a.write)
         if not targets:
-            rs = b.rows(b.GROUPS[a.group], now)
+            rs = b.rows(b.here(b.GROUPS[a.group]), now)
             first = min((r for r in rs if r["verdict"] == "blocked"), key=lambda r: r["why"], default=None)
             die("no target in the group has room" + (f"; e.g. {first['target']}: {first['why']}" if first else ""), 1)
     if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].tool for t in targets}) > 1:
@@ -397,6 +402,8 @@ def run_one(rundir, i, target, prompt_file, plan):
     if plan["write"]:
         env["DELEGATE_WRITE"] = "1"
     lock = None
+    if not b.available(target):
+        return {"target": target, "ok": False, "line": f"FAIL {target}: not on a work machine", "secs": 0}
     if b.TARGETS[target].shared:
         # The lock fd is passed down, so it stays held while the child runs even if this process dies.
         lock = open(f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}.lock", "w")
