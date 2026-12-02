@@ -17,7 +17,8 @@ the branch pushes at once and leaves nothing unpushed.
   check              offline: private/ holds only the tool and the key list; fetched archives match the list
 
 When DIR is a git work tree, its own .gitignore decides what is sealed, and ignored files stay where they are.
-Its .git/config and hooks are never sealed: each computer keeps its own, so an archive cannot carry code.
+Under .git only history travels (objects, refs, logs, index, HEAD...): config, hooks and everything else stay on
+each computer, and an archive carrying anything more is refused, so it cannot plant code that git would run.
 The pattern is laptop-setup's chrome-bookmarks backups (recipients file, header check, identity stubs read from
 the key) with Health's fingerprint and per-computer stamp, so nothing is silently overwritten.
 """
@@ -46,11 +47,15 @@ SUFFIX = '.tar.gz.age'
 MAX_BYTES = 50 * 1024 * 1024  # GitHub refuses files over 100 MB; every version stays in the branch's history
 TRACKED = re.compile(r'(README\.md|recipients|private\.py|test_private\.py)')
 NAME = re.compile(r'[a-z0-9][a-z0-9-]*')
-LOCAL_GIT = ('.git/config', '.git/config.worktree', '.git/hooks')  # never sealed: could run code elsewhere
+# Under .git, only history travels; config, hooks, commondir, alternates and the rest could make git run code or
+# read elsewhere, so each computer keeps its own. Compared case-insensitively, as macOS's file system does.
+GIT_FILES = {'head', 'orig_head', 'fetch_head', 'commit_editmsg', 'description', 'index', 'packed-refs', 'info',
+             'info/exclude'}
+GIT_TREES = ('refs', 'logs', 'objects')
+GIT_DENIED = {'objects/info/alternates', 'objects/info/http-alternates'}
 VOLATILE = ('.git/index', '.git/FETCH_HEAD', '.git/ORIG_HEAD')  # sealed, but git rewrites them while reading
 MINIMAL_CONFIG = '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n'
 SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.excludesFile=/dev/null')
-REWRITTEN = False  # set by fetch when the branch was force-pushed (squash): old versions may be gone
 
 
 class Refused(Exception):
@@ -60,7 +65,8 @@ class Refused(Exception):
 def git(*args, data=None, ok=(0,), cwd=None):
     result = subprocess.run(['git', '-C', str(cwd or HERE), *args], input=data, capture_output=True)
     if result.returncode not in ok:
-        raise Refused(f'git {args[0]}: {result.stderr.decode(errors="replace").strip()[:300]}')
+        command = next(a for i, a in enumerate(args) if a != '-c' and (i == 0 or args[i - 1] != '-c'))
+        raise Refused(f'git {command}: {result.stderr.decode(errors="replace").strip()[:300]}')
     return result
 
 
@@ -143,15 +149,16 @@ def head():
 
 
 def fetch():
-    global REWRITTEN
     git('fetch', '--quiet', '--no-tags', REMOTE, f'+refs/heads/{MAIN}:refs/remotes/{REMOTE}/{MAIN}')
-    old = head()
     if git('ls-remote', '--exit-code', REMOTE, f'refs/heads/{BRANCH}', ok=(0, 2)).returncode == 2:
         git('update-ref', '-d', DATA)
         return
     git('fetch', '--quiet', '--no-tags', REMOTE, f'+refs/heads/{BRANCH}:{DATA}')
-    new = head()
-    REWRITTEN = bool(old and new != old and git('merge-base', '--is-ancestor', old, new, ok=(0, 1)).returncode)
+
+
+def in_history(blob):
+    """Whether a blob is still reachable on the fetched branch (squash drops old versions)."""
+    return bool(blob and head()) and blob in git('rev-list', '--objects', DATA).stdout.decode().split()
 
 
 def tree_entries():
@@ -211,7 +218,8 @@ def save_state(name, archive, folder, manifest):
     path.parent.mkdir(mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     with os.fdopen(fd, 'w') as stream:
-        json.dump({'archive': archive, 'dir': str(folder), 'manifest': manifest}, stream)
+        json.dump({'archive': archive, 'blob': archives().get(name), 'dir': str(folder), 'manifest': manifest},
+                  stream)
     os.replace(tmp, path)
 
 
@@ -256,11 +264,19 @@ def selection(folder):
     return keep
 
 
-def kept(rel, keep):
-    if rel.startswith('.git/') and (rel.endswith('.lock') or any(rel == p or rel.startswith(p + '/')
-                                                                 for p in LOCAL_GIT)):
+def git_sealable(inner):
+    """Whether a path under .git (given without '.git/') is history that may travel."""
+    low = inner.lower()
+    if low.endswith('.lock') or low in GIT_DENIED:
         return False
-    return keep is None or rel in keep or rel == '.git' or rel.startswith('.git/')
+    return low in GIT_FILES or low.split('/')[0] in GIT_TREES
+
+
+def kept(rel, keep):
+    top, _, inner = rel.partition('/')
+    if top.lower() == '.git':
+        return top == '.git' and (not inner or git_sealable(inner))
+    return keep is None or rel in keep
 
 
 def walk(folder, keep, arc='data', rel=''):
@@ -338,8 +354,9 @@ def verify_tar(data):
         for m in members:
             if not (m.isreg() or m.isdir()) or not (m.name in (MANIFEST, 'data') or m.name.startswith('data/')):
                 raise Refused(f'unexpected archive member {m.name!r}')
-            if m.name.startswith('data/') and not kept(m.name[len('data/'):], None):
-                raise Refused(f'archive carries {m.name[len("data/"):]}, which is never sealed: refusing it')
+            rel = m.name[len('data/'):] if m.name.startswith('data/') else ''
+            if rel and (not kept(rel, None) or any(p.lower() == '.git' for p in rel.split('/')[1:])):
+                raise Refused(f'archive carries {rel}, which is never sealed: refusing it')
             if m.name == MANIFEST and m.isreg():
                 manifest = tar.extractfile(m).read().decode('utf-8')
             elif m.isreg():
@@ -365,6 +382,9 @@ def carry_unselected(old, new, keep, rel=''):
         sub = f'{rel}/{child.name}' if rel else child.name
         if not kept(sub, keep):
             if sub.startswith('.git/') and sub.endswith('.lock'):
+                continue
+            if sub.startswith('.git/') and not (new / '.git').is_dir():
+                left.append(sub)  # the new copy is not a git repository any more
                 continue
             try:
                 if os.path.lexists(new / sub):
@@ -438,13 +458,18 @@ def _seal(name, folder=None, force=False):
     folder, current = resolve_dir(name, folder, state), read_archive(name)
     if not folder.is_dir() or folder.is_symlink() or is_empty(folder):
         raise Refused(f'{folder}: not a directory with data in it')
-    if state.get('dir') and str(folder) != state['dir'] and not force:
+    switching = bool(state.get('dir')) and str(folder) != state['dir']
+    if switching and not force:
         raise Refused(f'this computer syncs {name} with {state["dir"]}: pass --force (FORCE=1) to seal {folder} '
                       f'instead and sync with it from now on')
+    unseen = current is not None and state.get('archive') != sha256(current)
+    if unseen and switching:
+        raise Refused(f'the pushed {name} archive is newer than this computer\'s: sync {state["dir"]} first, '
+                      f'then switch')
+    if unseen and not force:
+        raise Refused(f'the pushed {name} archive is not the one this computer last opened or sealed: run sync, '
+                      f'or pass --force (FORCE=1) to replace it')
     if current is not None and not force:
-        if state.get('archive') != sha256(current):
-            raise Refused(f'the pushed {name} archive is not the one this computer last opened or sealed: run sync,'
-                          f' or pass --force (FORCE=1) to replace it')
         check_header(name, current, recipients)
     data, manifest = pack(folder)
     cipher = encrypt(data, recipients)
@@ -453,12 +478,13 @@ def _seal(name, folder=None, force=False):
     report('sealed and pushed', name, folder, cipher, manifest, recipients)
 
 
-def _open(name, folder=None, force=False, identity=None):
+def _open(name, folder=None, force=False, identity=None, adopt=False):
     if not hasattr(tarfile, 'data_filter'):
         raise Refused('this Python lacks safe tar extraction: use Python 3.12+ (or 3.10.12+, 3.11.4+)')
     state, cipher = load_state(name), read_archive(name)
     folder = resolve_dir(name, folder, state)
-    synced = not state.get('dir') or state['dir'] == str(folder)  # opening anywhere else is only a look
+    # Opening anywhere but the synced directory is only a look; with none yet, only sync or the default adopt one
+    synced = state['dir'] == str(folder) if state.get('dir') else adopt or folder == resolve_dir(name, None, {})
     refuse_committable(folder)
     if cipher is None:
         raise Refused(f'no {name} archive on {REMOTE}/{BRANCH}')
@@ -486,17 +512,26 @@ def _open(name, folder=None, force=False, identity=None):
         if os.path.lexists(folder):
             aside = folder.with_name(f'{folder.name}.replaced-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}')
             os.rename(folder, aside)
-        os.rename(staging / 'data', folder)
+        try:
+            os.rename(staging / 'data', folder)
+        except OSError:
+            if aside:
+                os.rename(aside, folder)
+            raise
     finally:
         shutil.rmtree(staging)  # holds no user files: they move only after the swap
     if aside:
         reasons = []
         if force and local is not None:
             reasons.append('replaced with --force')
-        if local is not None and comparable(manifest_of(aside)) != comparable(local):
+        try:
+            changed = comparable(manifest_of(aside)) != comparable(local) if local is not None else not is_empty(aside)
+        except Refused:
+            changed = True
+        if changed:
             reasons.append('it changed while decrypting')
-        if REWRITTEN:
-            reasons.append(f'{BRANCH} was rewritten, so older versions may be gone')
+        if local is not None and not in_history(state.get('blob')):
+            reasons.append(f'the version it held is no longer on {BRANCH}')
         left = carry_unselected(aside, folder, selection(aside))
         if left:
             reasons.append(f'could not move {describe(left)} into the new copy')
@@ -510,7 +545,7 @@ def _open(name, folder=None, force=False, identity=None):
         save_state(name, sha256(cipher), folder, manifest)
     report('opened', name, folder, cipher, manifest)
     if not synced:
-        print(f'  this computer still syncs {name} with {state["dir"]}')
+        print(f'  this computer still syncs {name} with {state.get("dir") or resolve_dir(name, None, {})}')
 
 
 def assess(name, folder=None):
@@ -533,14 +568,14 @@ def sync(name, folder=None, identity=None):
     if cipher is None and local is None:
         raise Refused(f'neither a {name} archive nor data in {folder} exists')
     if local is None:
-        return _open(name, folder, identity=identity)
+        return _open(name, folder, identity=identity, adopt=True)
     if cipher is None or (edited and not pulled):
         return _seal(name, folder)
     if not pulled and not edited:
         print(f'{name}: up to date ({folder})')
         return
     if pulled and not edited and state:
-        return _open(name, folder, identity=identity)
+        return _open(name, folder, identity=identity, adopt=True)
     manifest = verify_tar(decrypt(name, cipher, identity))  # first sync here, or both changed
     if comparable(manifest) == comparable(local):
         save_state(name, sha256(cipher), folder, manifest)

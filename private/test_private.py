@@ -156,6 +156,38 @@ class Lifecycle(unittest.TestCase):
         aside = [p for p in self.home['b'].iterdir() if '.replaced-' in p.name]
         self.assertEqual((aside[0] / 'journal.md').read_text(), 'late\n')
 
+    def test_writes_into_a_new_directory_during_decrypt_are_kept(self):
+        self.ok('a', 'sync', 'demo')
+        shim = self.tmp / 'shim'
+        shim.mkdir()
+        (shim / 'age').write_text(f'#!/bin/sh\ncase "$1" in --decrypt) mkdir -p "$(dirname "$JOURNAL")"; '
+                                  f'echo first >> "$JOURNAL";; esac\nexec {shutil.which("age")} "$@"\n')
+        os.chmod(shim / 'age', 0o755)
+        out = self.ok('b', 'sync', 'demo', extra_env={'PATH': f'{shim}:{os.environ["PATH"]}',
+                                                      'JOURNAL': str(self.store['b'] / 'journal.md')})
+        self.assertIn('changed while decrypting', out)
+
+    def test_old_version_dropped_by_squash_is_kept(self):
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('v2\n')
+        self.ok('a', 'sync', 'demo')
+        self.ok('a', 'squash')
+        self.assertIn('no longer on private-data', self.ok('b', 'sync', 'demo'))
+        self.assertEqual((self.store['b'] / 'a.md').read_text(), 'v2\n')
+
+    def test_switching_directory_never_replaces_an_unseen_archive(self):
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('important\n')
+        self.ok('a', 'sync', 'demo')
+        moved = self.tmp / 'moved'
+        shutil.copytree(self.store['b'], moved)
+        self.assertIn('sync', self.refused('b', 'seal', 'demo', str(moved), '--force'))
+        self.ok('b', 'sync', 'demo')
+        self.assertIn('sealed and pushed', self.ok('b', 'seal', 'demo', str(moved), '--force'))
+        self.assertIn(str(moved), self.ok('b', 'status'))
+
     def test_open_refuses_another_work_tree(self):
         self.ok('a', 'sync', 'demo')
         other = self.tmp / 'other'
@@ -163,6 +195,25 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('would track it', self.refused('b', 'open', 'demo', str(other / 'sub')))
         (other / '.gitignore').write_text('sub\n')
         self.ok('b', 'open', 'demo', str(other / 'sub'))
+
+    def test_first_sync_conflict_recipe_keeps_the_merge(self):
+        self.ok('a', 'sync', 'demo')
+        self.store['b'].mkdir(parents=True)
+        (self.store['b'] / 'a.md').write_text('b never synced\n')
+        self.assertIn('both changed', self.refused('b', 'sync', 'demo'))
+        self.assertIn('still syncs demo with', self.ok('b', 'open', 'demo', str(self.tmp / 'theirs')))
+        (self.store['b'] / 'a.md').write_text('merged\n')
+        self.assertIn(str(self.store['b']), self.ok('b', 'seal', 'demo', '--force'))
+        self.ok('a', 'sync', 'demo')
+        self.assertEqual((self.store['a'] / 'a.md').read_text(), 'merged\n')
+
+    def test_first_sync_into_a_chosen_directory_is_remembered(self):
+        self.ok('a', 'sync', 'demo')
+        custom = self.tmp / 'custom'
+        self.assertIn('opened demo', self.ok('b', 'sync', 'demo', str(custom)))
+        self.assertIn(f'demo: up to date (', self.ok('b', 'status'))
+        self.assertIn(str(custom), self.ok('b', 'status'))
+        self.assertIn('still syncs demo with', self.ok('b', 'open', 'demo', str(self.tmp / 'look')))
 
     def test_first_sync_with_identical_copy_is_no_conflict(self):
         self.ok('a', 'sync', 'demo')
@@ -250,7 +301,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(git('--git-dir', str(self.tmp / 'remote.git'), 'rev-list', '--count', 'private-data',
                              cwd=self.tmp).strip(), '1')
         self.assertIn('opened demo', self.ok('a', 'sync', 'demo', key=1))
-        self.assertIn('rewritten', self.ok('b', 'open', 'demo', '--force', key=1))
+        self.assertIn('kept at', self.ok('b', 'open', 'demo', '--force', key=1))
         self.assertIn('up to date', self.ok('b', 'sync', 'demo', key=None))  # no key needed when nothing changed
 
     def test_refusals(self):
@@ -275,8 +326,20 @@ class Lifecycle(unittest.TestCase):
             'differ from its manifest': [('data', None), ('data/a.md', b'x'), ('MANIFEST.sha256', b'0' * 64 + b'  data/a.md\n')],
             'lacks its data directory': [('data', b'file'), ('MANIFEST.sha256', b'')],
             'unexpected archive member': [('etc/x', b''), ('MANIFEST.sha256', b'')],
-            'never sealed': [('data', None), ('data/.git', None), ('data/.git/config', b'[core]\n'),
-                             ('MANIFEST.sha256', b'')],
+            'carries .git/config': [('data', None), ('data/.git', None), ('data/.git/config', b'[core]\n'),
+                                    ('MANIFEST.sha256', b'')],
+            'carries .git/commondir': [('data', None), ('data/.git', None), ('data/.git/commondir', b'x\n'),
+                                       ('MANIFEST.sha256', b'')],
+            'carries .git/CONFIG': [('data', None), ('data/.git', None), ('data/.git/CONFIG', b'[core]\n'),
+                                    ('MANIFEST.sha256', b'')],
+            'carries .GIT,': [('data', None), ('data/.GIT', None), ('data/.GIT/config', b'[core]\n'),
+                                    ('MANIFEST.sha256', b'')],
+            'carries sub/.git,': [('data', None), ('data/sub', None), ('data/sub/.git', None),
+                                        ('data/sub/.git/config', b''), ('MANIFEST.sha256', b'')],
+            'carries .git/objects/info/alternates': [('data', None), ('data/.git', None),
+                                                     ('data/.git/objects', None), ('data/.git/objects/info', None),
+                                                     ('data/.git/objects/info/alternates', b'/x\n'),
+                                                     ('MANIFEST.sha256', b'')],
         }
         pubs = [self.pub(k) for k in self.keys[:2]]
         for n, (want, members) in enumerate(cases.items()):

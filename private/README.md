@@ -52,19 +52,19 @@ guarantees:
 ## Data directories that are git repositories
 
 When a data directory is a git work tree, its own `.gitignore` decides what is
-sealed: tracked and untracked files plus `.git`. Ignored files stay in place
-when a newer version is opened over the directory, and they are never sealed.
-Global ignore files don't count, so every computer seals the same set.
-Three things never travel:
+sealed: tracked and untracked files plus the repository's history. Ignored
+files stay in place when a newer version is opened over the directory, and
+they are never sealed. Global ignore files don't count, so every computer
+seals the same set.
 
-- `.git/config`;
-- `.git/hooks`;
-- lock files.
-
-Each computer keeps its own copies, so an archive cannot carry code that runs
-on the next `git` command. A new copy gets a minimal config. Running `git
-status` or similar there is not a change. Nested repositories, symlinks,
-special files and names with line breaks are refused.
+From `.git`, only history travels: objects, refs, logs, `packed-refs`,
+`index`, `HEAD` and `info/exclude`. Everything else stays on each computer,
+including `config`, `hooks`, `commondir` and alternates. An archive that
+carries anything more under any `.git` is refused, in any letter case, so an
+archive cannot make `git` run code there. A new copy gets a minimal config.
+Running `git status` or similar is not counted as a change. Nested
+repositories, symlinks, special files and names with line breaks are
+refused.
 
 An archive is limited to 50 MB; ignore the bulky files that can be
 regenerated.
@@ -78,7 +78,7 @@ repository there is a good way to keep its history. Never put it under
 
 ```markdown
 Sync this skill's data between computers with `make private-sync NAME=<skill>`
-in the claude-skills checkout (private/README.md); never commit it elsewhere.
+in your own claude-skills clone, not the plugin's copy (private/README.md).
 ```
 
 No other setup is needed: the first `sync` seals and pushes it.
@@ -132,8 +132,10 @@ FORCE=1` from a computer that still has the data.
 ## Limits
 
 - Archives are not authenticated. Anyone can encrypt to the public keys, so
-  anyone who can push here can replace an archive, and `sync` opens it.
-  Pushing here is limited to the owner.
+  anyone who can push here can replace an archive, and `sync` opens it. Only
+  the owner can push, but that includes every agent session holding the
+  owner's GitHub token. A planted archive cannot make `git` run code, but it
+  can plant content that a skill then trusts.
 - An archive's name, its total size and when it changed are public, and so is
   the committer named in each data commit. The names and sizes of the files
   inside it are not.
