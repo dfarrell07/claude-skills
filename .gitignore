@@ -13,7 +13,7 @@ package-lock.json
 .DS_Store
 Thumbs.db
 
-# Career advocate plaintext: never committed (carry it between computers with make private-sync)
+# Career advocate plaintext: never committed
 skills/career-advocate/private/
 
 # Python

@@ -62,8 +62,14 @@ class Lifecycle(unittest.TestCase):
     def write_recipients(self, repo, keys):
         (repo / 'private' / 'recipients').write_text('# test keys\n' + ''.join(self.pub(k) + '\n' for k in keys))
 
-    def tool(self, computer, *args, key=0):
-        env = dict(os.environ, XDG_DATA_HOME=str(self.home[computer]), GIT_CONFIG_COUNT='3',
+    def push_recipients(self, computer, keys):
+        repo = self.tmp / computer
+        self.write_recipients(repo, keys)
+        git('commit', '-qam', 'keys', cwd=repo)
+        git('push', '-q', 'origin', 'HEAD:main', cwd=repo)
+
+    def tool(self, computer, *args, key=0, extra_env=None):
+        env = dict(os.environ, XDG_DATA_HOME=str(self.home[computer]), GIT_CONFIG_COUNT='3', **(extra_env or {}),
                    GIT_CONFIG_KEY_0='user.name', GIT_CONFIG_VALUE_0='Test', GIT_CONFIG_KEY_1='user.email',
                    GIT_CONFIG_VALUE_1='test@example.test', GIT_CONFIG_KEY_2='core.hooksPath',
                    GIT_CONFIG_VALUE_2='/dev/null')
@@ -71,8 +77,8 @@ class Lifecycle(unittest.TestCase):
             args = (*args, '-i', str(self.keys[key]))
         return run(sys.executable, '-I', str(self.tmp / computer / 'private' / 'private.py'), *args, env=env)
 
-    def ok(self, computer, *args, key=0):
-        result = self.tool(computer, *args, key=key)
+    def ok(self, computer, *args, key=0, extra_env=None):
+        result = self.tool(computer, *args, key=key, extra_env=extra_env)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return result.stdout
 
@@ -113,18 +119,50 @@ class Lifecycle(unittest.TestCase):
         self.ok('a', 'sync', 'demo')
         self.assertIn('both changed (a.md)', self.refused('b', 'sync', 'demo'))
         self.assertIn('not the one this computer last opened', self.refused('b', 'seal', 'demo'))
-        self.assertIn('has changes this computer has not sealed (a.md)', self.refused('b', 'open', 'demo'))
-        other = self.tmp / 'theirs'
-        self.ok('b', 'open', 'demo', str(other))
+        self.assertIn('has data this computer has not sealed (a.md)', self.refused('b', 'open', 'demo'))
+        other = self.tmp / 'theirs'  # the README's recipe: open elsewhere, merge, seal FORCE=1 with no DIR
+        self.assertIn('still syncs demo with', self.ok('b', 'open', 'demo', str(other)))
         self.assertEqual((other / 'a.md').read_text(), 'a edit\n')
-        self.ok('b', 'seal', 'demo', str(self.store['b']), '--force')
+        (self.store['b'] / 'a.md').write_text('merged\n')
+        self.assertIn(str(self.store['b']), self.ok('b', 'seal', 'demo', '--force'))
         self.ok('a', 'sync', 'demo')
-        self.assertEqual((self.store['a'] / 'a.md').read_text(), 'b edit\n')
+        self.assertEqual((self.store['a'] / 'a.md').read_text(), 'merged\n')
+        self.assertIn('this computer syncs demo with', self.refused('a', 'sync', 'demo', str(other)))
+        self.assertIn('this computer syncs demo with', self.refused('a', 'seal', 'demo', str(other)))
         (self.store['a'] / 'a.md').write_text('unsealed\n')
         self.ok('a', 'open', 'demo', '--force')
         aside = [p for p in self.home['a'].iterdir() if '.replaced-' in p.name]
         self.assertEqual(len(aside), 1)
         self.assertEqual((aside[0] / 'a.md').read_text(), 'unsealed\n')
+
+    def test_empty_directory_counts_as_absent(self):
+        self.ok('a', 'sync', 'demo')
+        self.store['b'].mkdir(parents=True)
+        self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
+
+    def test_edits_during_decrypt_are_kept(self):
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('newer\n')
+        self.ok('a', 'sync', 'demo')
+        shim = self.tmp / 'shim'
+        shim.mkdir()
+        (shim / 'age').write_text(f'#!/bin/sh\ncase "$1" in --decrypt) echo late >> "$JOURNAL";; esac\n'
+                                  f'exec {shutil.which("age")} "$@"\n')
+        os.chmod(shim / 'age', 0o755)
+        out = self.ok('b', 'sync', 'demo', extra_env={'PATH': f'{shim}:{os.environ["PATH"]}',
+                                                      'JOURNAL': str(self.store['b'] / 'journal.md')})
+        self.assertIn('changed while decrypting', out)
+        aside = [p for p in self.home['b'].iterdir() if '.replaced-' in p.name]
+        self.assertEqual((aside[0] / 'journal.md').read_text(), 'late\n')
+
+    def test_open_refuses_another_work_tree(self):
+        self.ok('a', 'sync', 'demo')
+        other = self.tmp / 'other'
+        git('init', '-q', str(other), cwd=self.tmp)
+        self.assertIn('would track it', self.refused('b', 'open', 'demo', str(other / 'sub')))
+        (other / '.gitignore').write_text('sub\n')
+        self.ok('b', 'open', 'demo', str(other / 'sub'))
 
     def test_first_sync_with_identical_copy_is_no_conflict(self):
         self.ok('a', 'sync', 'demo')
@@ -158,25 +196,61 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual((b / 'a.md').read_text(), 'newer\n')
         self.assertEqual((b / 'raw' / 'mine.json').read_text(), 'b only')  # carried over, not deleted
         self.assertEqual([p.name for p in self.home['b'].iterdir()], ['demo'])
+        run('git', 'status', cwd=b)  # rewrites .git/index: not a change
+        self.assertIn('up to date', self.ok('b', 'sync', 'demo'))
+        (store / '.gitignore').write_text('raw/\n*.tmp\n')
+        (store / 'notes').write_text('now a file\n')
+        self.ok('a', 'sync', 'demo')
+        (b / 'notes').mkdir()  # b holds an ignored file where a now has a file
+        (b / 'notes' / 'cache.tmp').write_text('x')
+        (b / '.gitignore').write_text('raw/\n*.tmp\n')
+        out = self.ok('b', 'open', 'demo', '--force')
+        self.assertIn('could not move notes into the new copy', out)
+        self.assertEqual((b / 'raw' / 'mine.json').read_text(), 'b only')
+        aside = [p for p in self.home['b'].iterdir() if '.replaced-' in p.name]
+        self.assertEqual((aside[0] / 'notes' / 'cache.tmp').read_text(), 'x')
+
+    def test_git_config_and_hooks_never_travel(self):
+        store = self.store['a']
+        git('init', '-q', cwd=store)
+        git('config', 'user.name', 'only-on-a', cwd=store)
+        (store / '.git' / 'hooks' / 'post-checkout').write_text('#!/bin/sh\n')
+        self.ok('a', 'sync', 'demo')
+        b = self.store['b']
+        self.ok('b', 'sync', 'demo')
+        self.assertNotIn('only-on-a', (b / '.git' / 'config').read_text())
+        self.assertFalse((b / '.git' / 'hooks').exists())
+        self.assertIn('only-on-a', (store / '.git' / 'config').read_text())
+        (store / 'vendor').mkdir()
+        git('init', '-q', str(store / 'vendor'), cwd=self.tmp)
+        self.assertIn('nested git repository', self.refused('a', 'sync', 'demo'))
 
     def test_rekey_and_squash(self):
         self.ok('a', 'sync', 'demo')
-        self.assertIn('cannot decrypt', self.refused('b', 'sync', 'demo', key=2))
+        self.ok('b', 'sync', 'demo', key=1)
+        self.assertIn('cannot decrypt', self.refused('a', 'verify', 'demo', key=2))
         self.write_recipients(self.tmp / 'a', self.keys)
+        self.assertIn('differs from origin/main', self.refused('a', 'rekey'))
+        self.push_recipients('a', self.keys)
         self.assertIn('sealed to 2 keys, recipients lists 3', self.refused('a', 'check'))
         self.assertIn('resealed to 3 keys', self.ok('a', 'rekey'))
         self.assertIn('already sealed', self.ok('a', 'rekey'))
-        self.assertIn('opened demo', self.ok('b', 'sync', 'demo', key=2))
-        self.write_recipients(self.tmp / 'a', self.keys[1:])
+        self.assertIn('verified demo', self.ok('a', 'verify', 'demo', key=2))
+        self.push_recipients('a', self.keys[1:])  # key0 is lost
         self.ok('a', 'rekey', key=2)
         self.assertIn('cannot decrypt', self.refused('a', 'verify', 'demo', key=0))
         self.assertIn('demo: up to date', self.ok('a', 'status'))  # rekey kept the stamp
-        self.assertIn('3 commits', self.ok('a', 'status'))
+        (self.store['b'] / 'b.md').write_text('from b\n')  # b has not pulled main: it must not seal to key0
+        self.assertIn('differs from origin/main', self.refused('b', 'sync', 'demo', key=1))
+        git('pull', '-q', '--ff-only', cwd=self.tmp / 'b')
+        self.assertIn('sealed and pushed', self.ok('b', 'sync', 'demo', key=1))  # a rekey is no conflict
+        self.assertIn('cannot decrypt', self.refused('a', 'verify', 'demo', key=0))
+        self.assertIn('4 commits', self.ok('a', 'status'))
         self.ok('a', 'squash')
         self.assertEqual(git('--git-dir', str(self.tmp / 'remote.git'), 'rev-list', '--count', 'private-data',
                              cwd=self.tmp).strip(), '1')
-        self.assertIn('verified demo', self.ok('b', 'verify', 'demo', key=1))
-        self.assertIn('opened demo', self.ok('b', 'sync', 'demo', key=1))  # b had the pre-rekey archive
+        self.assertIn('opened demo', self.ok('a', 'sync', 'demo', key=1))
+        self.assertIn('rewritten', self.ok('b', 'open', 'demo', '--force', key=1))
         self.assertIn('up to date', self.ok('b', 'sync', 'demo', key=None))  # no key needed when nothing changed
 
     def test_refusals(self):
@@ -201,6 +275,8 @@ class Lifecycle(unittest.TestCase):
             'differ from its manifest': [('data', None), ('data/a.md', b'x'), ('MANIFEST.sha256', b'0' * 64 + b'  data/a.md\n')],
             'lacks its data directory': [('data', b'file'), ('MANIFEST.sha256', b'')],
             'unexpected archive member': [('etc/x', b''), ('MANIFEST.sha256', b'')],
+            'never sealed': [('data', None), ('data/.git', None), ('data/.git/config', b'[core]\n'),
+                             ('MANIFEST.sha256', b'')],
         }
         pubs = [self.pub(k) for k in self.keys[:2]]
         for n, (want, members) in enumerate(cases.items()):
@@ -243,7 +319,7 @@ class RealRecipients(unittest.TestCase):
     def test_repository_recipients_are_yubikeys(self):
         sys.path.insert(0, str(HERE))
         import private
-        keys = private.recipients_of(HERE / 'recipients')
+        keys = private.recipients_of()
         self.assertTrue(all(private.recipient_tag(k) for k in keys))
         self.assertEqual(private.fingerprint(keys), '3ccf-550f-6c50-72bd')
 
