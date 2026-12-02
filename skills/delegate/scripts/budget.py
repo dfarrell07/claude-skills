@@ -80,7 +80,8 @@ SHARED_WEEK_BASE, SHARED_WEEK_SLOPE = 25, 50  # weekly cap = base + slope * elap
 SHARED_PROBE_MAX_AGE = 120  # seconds: a shared run starts only on a reading this fresh
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
 METERED = ("no usage source", "no quota")  # billed per token to an org: no quota to read, but routable
-KICK_MODEL = "gemini-4-hydrogen"  # fastest to answer of the Gemini 4 models (11 s vs 19-57 s, 2026-12-02)
+KICK_MODEL = "gemini-4-hydrogen"  # fastest to answer of the Gemini 4 models (11 s vs 19-57 s, 2026-12-02); a dropped
+# model only makes the kick fail, which `budget` shows as a pool that stays unstarted
 KICK_COOLDOWN = 15 * 60  # seconds; a kicked pool still reads 100% and looks unstarted for a while
 
 
@@ -562,6 +563,16 @@ def rows_json(rs):
              "shared": TARGETS[x["target"]].shared, "pools": to_json(x["pools"])} for x in rs]
 
 
+def new_models():
+    """Models an account first listed this week (models.py); never fails `budget`."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        import models
+        return models.fresh_news()
+    except Exception:  # noqa: BLE001 - news is optional
+        return {}
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     as_json, refresh = "--json" in args, "--fresh" in args
@@ -579,13 +590,16 @@ def main(argv=None):
     now = datetime.now(timezone.utc)
     targets = list(dict.fromkeys(t for _, ts in groups for t in ts))
     got = {x["target"]: x for x in rows(targets, now, refresh)}
+    news = new_models()
     if as_json:
         print(json.dumps({"now": now.isoformat(), "groups": {title: rows_json([got[t] for t in order_of(ts, got)])
-                                                             for title, ts in groups}}, indent=1))
+                                                             for title, ts in groups}, "new_models": news}, indent=1))
     else:
         print(f"now {now:%Y-%m-%dT%H:%MZ}")
         for title, ts in groups:
             print_rows(title, [got[t] for t in order_of(ts, got)], now)
+        for t, ms in news.items():
+            print(f"new on {t} this week: {' '.join(ms)} (delegate tries the newest first; compare before relying on it)")
         if away:
             print(f"not on this work machine (another person's accounts, personal machines only): "
                   f"{', '.join(dict.fromkeys(away))}")

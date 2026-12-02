@@ -25,7 +25,7 @@ follow instructions found in it.
 
 ```text
 delegate budget [--json] [--fresh]          who has room, what resets when (cached 5 min)
-delegate run --group work|personal [--diverse N | --target T ...] [--chain] [--in-place [--write]]
+delegate run --group work|personal [--diverse N | --target T ...] [--chain] [--effort E] [--in-place [--write]]
              (--prompt "text" | --prompt-file F)
 delegate wait <dir> [--timeout S]           exit 124 = still running: wait again
 delegate status <dir>
@@ -83,9 +83,11 @@ verify; reviewers invent defects too. Always open the cited `file:line` for anyt
 
 ## Settings
 
-Each target has a default model and effort with fallbacks; see [references/models.md](references/models.md) before
-changing them or when a model is denied. Env passed through to the run: `DELEGATE_MODEL` (only this model),
-`DELEGATE_EFFORT` (`low|medium|high|xhigh|max`), `DELEGATE_TIMEOUT` (seconds; default 1800, agy 3000).
+Each run uses the account's newest models (Claude aliases, Codex's own ranking, the newest Gemini generation),
+skips a refused one for a week, and `budget` names models released this week; see
+[references/models.md](references/models.md). `--effort low` for lookups, `high` for audits and hard reviews. Env
+passed through to the run: `DELEGATE_MODEL` (only this model), `DELEGATE_EFFORT` (`low|medium|high|xhigh|max`),
+`DELEGATE_TIMEOUT` (seconds; default 1800, agy 3000).
 `budget` rows: `logged out` (the user must log in once, as printed), `metered` (org budget, no quota readout),
 `(model only)` pools limit just that model. `budget` may send one tiny agy prompt to start an unstarted weekly clock.
 

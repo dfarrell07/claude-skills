@@ -64,6 +64,7 @@ peers-test:
 delegate-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_budget.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_cli.py
+	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_models.py
 	@bash skills/delegate/tests/test_config_dir.sh
 
 private-test:
