@@ -74,7 +74,7 @@ class Lifecycle(unittest.TestCase):
                    GIT_CONFIG_KEY_0='user.name', GIT_CONFIG_VALUE_0='Test', GIT_CONFIG_KEY_1='user.email',
                    GIT_CONFIG_VALUE_1='test@example.test', GIT_CONFIG_KEY_2='core.hooksPath',
                    GIT_CONFIG_VALUE_2='/dev/null')
-        if args[0] in ('sync', 'open', 'verify', 'rekey') and key is not None:
+        if args[0] in ('sync', 'seal', 'open', 'verify', 'rekey') and key is not None:
             args = (*args, '-i', str(self.keys[key]))
         return run(sys.executable, '-I', str(self.tmp / computer / 'private' / 'private.py'), *args, env=env)
 
@@ -111,6 +111,46 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual([p.name for p in self.home['a'].iterdir()], ['demo'])  # nothing left aside
         self.assertIn('demo: up to date', self.ok('a', 'status'))
         self.assertIn('verified demo', self.ok('a', 'verify', 'demo', key=1))
+
+    def test_never_seals_to_a_list_without_your_key(self):
+        # A fork that kept someone else's recipients: key 2 is not listed.
+        for command in ('sync', 'seal'):
+            self.assertIn('none of your keys is in private/recipients', self.refused('a', command, 'demo', key=2))
+        self.assertNotIn('private-data', git('--git-dir', str(self.tmp / 'remote.git'), 'branch', cwd=self.tmp))
+        self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo', key=1))
+
+    def test_seal_checks_the_plugged_in_yubikey(self):
+        shim = self.tmp / 'shim'
+        shim.mkdir()
+        plugin = shim / 'age-plugin-yubikey'
+        env = {'PATH': f'{shim}:{os.environ["PATH"]}'}
+
+        def plugged(*keys, status=0):
+            lines = ''.join(f'#       Serial: {n}, Slot: 1\\n#   PIN policy: Once\\n{self.pub(k)}\\n'
+                            for n, k in enumerate(keys))
+            plugin.write_text(f'#!/bin/sh\n[ "$1" = --list ] || exit 2\nprintf "{lines}"\nexit {status}\n')
+            os.chmod(plugin, 0o755)
+
+        def seal(*args):
+            return self.tool('a', 'seal', 'demo', *args, key=None, extra_env=env)
+
+        plugged(self.keys[2])
+        self.assertEqual(seal().returncode, 1)
+        self.assertIn('none of your keys', seal().stderr)
+        plugged(self.keys[0], status=1)
+        self.assertIn('no YubiKey found', seal().stderr)
+        stub = self.tmp / 'stub'
+        stub.write_text(f'#       Recipient: {self.pub(self.keys[2])}\nAGE-PLUGIN-YUBIKEY-1TEST\n')
+        self.assertIn('none of your keys', seal('-i', str(stub)).stderr)
+        self.assertIn('No such file', seal('-i', str(self.tmp / 'nope')).stderr)
+        bare = self.tmp / 'bare-stub'
+        bare.write_text('AGE-PLUGIN-YUBIKEY-1TEST\n')  # no Recipient comment: the plugged-in key decides
+        self.assertIn('no YubiKey found', seal('-i', str(bare)).stderr)
+        plugged(self.keys[2], self.keys[0])
+        self.assertIn('sealed and pushed', self.ok('a', 'seal', 'demo', key=None, extra_env=env))
+        (self.store['a'] / 'a.md').write_text('alpha 2\n')
+        stub.write_text(f'#       Recipient: {self.pub(self.keys[1])}\nAGE-PLUGIN-YUBIKEY-1TEST\n')
+        self.assertIn('sealed and pushed', seal('-i', str(stub)).stdout)
 
     def test_conflicts_are_never_overwritten(self):
         self.ok('a', 'sync', 'demo')
