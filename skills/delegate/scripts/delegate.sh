@@ -80,8 +80,8 @@ trap 'trap - ERR; echo "FAIL $target: ...$({ tail -c 300 "$err"; head -c 300 "$o
 # The tool runs in the background so a TERM (the supervisor stopping) can be passed on: `timeout` puts the tool in a
 # process group of its own, which a TERM to this script's group would miss.
 tpid=''
-trap '[[ -z $tpid ]] || kill -TERM "$tpid" 2>/dev/null; exit 143' TERM HUP
-run() { timeout "$timeout_s" "$@" & tpid=$!; wait "$tpid"; local rc=$?; tpid=''; return "$rc"; }
+trap '{ [[ -z $tpid ]] || { kill -TERM "$tpid" 2>/dev/null; wait "$tpid"; }; } || true; exit 143' TERM HUP
+run() { timeout "$timeout_s" "$@" & tpid=$!; local rc=0; wait "$tpid" || rc=$?; tpid=''; return "$rc"; }
 
 launch() {
 local model=$1

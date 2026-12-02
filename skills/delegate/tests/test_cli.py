@@ -181,7 +181,8 @@ class Refusals(unittest.TestCase):
     def run_cli(self, *args, env=None, cwd=None):
         base = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}  # the tests may run inside a delegated run
         return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
-                              capture_output=True, text=True, env={**base, **(env or {})}, cwd=cwd)
+                              capture_output=True, text=True, env={**base, **(env or {})},
+                              cwd=cwd or tempfile.gettempdir())  # not a run's snapshot, where delegate refuses
 
     def test_nested_run_is_refused(self):
         p = self.run_cli("run", "--group", "personal", "--prompt", "x", env={"DELEGATE_DEPTH": "1"})
