@@ -16,7 +16,7 @@ help:
 	@echo "  delegate-test - Budget timing rules and each account's Claude config dir (offline)"
 	@echo "  private-test  - Seal/open round trip with throwaway keys (offline)"
 	@echo "  private-check - Tracked private/ files are ciphertext for recipients"
-	@echo "  private-seal  - Encrypt SRC into private/NAME.tar.gz.age (FORCE=1 replaces)"
+	@echo "  private-seal  - Encrypt SRC into private/NAME.tar.gz.age (FORCE=1: replace one from elsewhere)"
 	@echo "  private-open  - Decrypt private/NAME.tar.gz.age into a new DEST with a YubiKey"
 
 lint: shellcheck markdownlint yamllint
@@ -72,7 +72,7 @@ private-check:
 
 private-seal:
 	@test -n "$(NAME)" && test -n "$(SRC)" || { echo "usage: make private-seal NAME=<name> SRC=<dir> [FORCE=1]" >&2; exit 2; }
-	@python3 -I private/private.py seal "$(NAME)" "$(SRC)" $(if $(FORCE),--force)
+	@python3 -I private/private.py seal "$(NAME)" "$(SRC)" $(if $(filter 1,$(FORCE)),--force)
 
 private-open:
 	@test -n "$(NAME)" && test -n "$(DEST)" || { echo "usage: make private-open NAME=<name> DEST=<new dir>" >&2; exit 2; }
