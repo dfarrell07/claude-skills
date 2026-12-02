@@ -13,7 +13,7 @@ package-lock.json
 .DS_Store
 Thumbs.db
 
-# Career advocate private data (transcrypt-encrypted when committed)
+# Career advocate plaintext: never committed (carry it between computers sealed in private/)
 skills/career-advocate/private/
 
 # Python

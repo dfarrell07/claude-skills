@@ -3,11 +3,13 @@
 
   private.py seal NAME SRC [--force]    tar SRC (MANIFEST.sha256 inside), encrypt to every key in recipients
   private.py open NAME DEST [-i FILE]   decrypt with a plugged-in YubiKey (or FILE), verify, create DEST
+                                        (outside this repository)
   private.py check                      every tracked private/ file is allowed; every archive is sealed to recipients
   private.py fingerprint                64-bit fingerprint of recipients, to compare with the note kept with the spares
 
 The pattern is laptop-setup's chrome-bookmarks backups (recipients file, header check, identity stubs from the key)
-plus Health's fingerprint. Plaintext never lives in this repository: SRC and DEST are outside it or git-ignored.
+plus Health's fingerprint and its per-computer stamp: seal refuses to replace an archive this computer has not
+opened or sealed, so a pull from another computer is never silently overwritten. Plaintext never lives here.
 """
 import argparse
 import base64
@@ -84,14 +86,25 @@ def check_header(path, recipients):
         raise Refused(f'{path.name}: not sealed to the YubiKeys in recipients')
 
 
-def inside_repo_unignored(path):
-    """True when git would pick up plaintext written at path."""
-    top = HERE.parent
+def inside_repo(path):
+    """True when path is in this repository's working tree, where plaintext could be committed."""
     try:
-        path.resolve().relative_to(top)
+        path.resolve().relative_to(HERE.parent)
+        return True
     except ValueError:
         return False
-    return subprocess.run(['git', '-C', str(top), 'check-ignore', '-q', str(path)]).returncode != 0
+
+
+def sha256_of(path):
+    with open(path, 'rb') as stream:
+        return hashlib.sha256(stream.read()).hexdigest()
+
+
+def stamp(name):
+    """Per-computer record of the archive this computer last sealed or opened (in the git dir: never pushed)."""
+    common = subprocess.run(['git', '-C', str(HERE), 'rev-parse', '--git-common-dir'], capture_output=True, text=True,
+                            check=True).stdout.strip()
+    return (HERE / common).resolve() / f'private-{name}'
 
 
 def pack(src):
@@ -99,20 +112,28 @@ def pack(src):
     buf, sums = io.BytesIO(), []
     with tarfile.open(fileobj=buf, mode='w:gz', format=tarfile.PAX_FORMAT) as tar:
         def add(path, arc):
+            try:
+                arc.encode('utf-8')
+            except UnicodeEncodeError:
+                raise Refused(f'{path}: name is not UTF-8')
+            if arc.splitlines() != [arc]:
+                raise Refused(f'{path}: name has a line break')
             info = tar.gettarinfo(str(path), arc)
             info.uid = info.gid = 0
             info.uname = info.gname = ''
+            if info.islnk():  # a second hard link to a file already added: store it as its own copy
+                info.type, info.linkname = tarfile.REGTYPE, ''
             if info.isdir():
                 tar.addfile(info)
                 for child in sorted(path.iterdir()):
                     add(child, f'{arc}/{child.name}')
             elif info.isreg():
-                with open(path, 'rb') as stream:
-                    sums.append(f'{hashlib.sha256(stream.read()).hexdigest()}  {arc}\n')
-                with open(path, 'rb') as stream:
-                    tar.addfile(info, stream)
+                body = path.read_bytes()  # read once, so the manifest always matches what is archived
+                info.size = len(body)
+                sums.append(f'{hashlib.sha256(body).hexdigest()}  {arc}\n')
+                tar.addfile(info, io.BytesIO(body))
             else:
-                raise Refused(f'{path}: only regular files and directories can be sealed')
+                raise Refused(f'{path}: symlinks and special files cannot be sealed')
         add(src, 'data')
         manifest = ''.join(sums).encode()
         info = tarfile.TarInfo(MANIFEST)
@@ -126,9 +147,11 @@ def seal(name, src, force=False):
     src = Path(src).expanduser()
     if not src.is_dir() or src.is_symlink():
         raise Refused(f'{src}: not a directory')
-    out = HERE / f'{name}.tar.gz.age'
+    out, record = HERE / f'{name}.tar.gz.age', stamp(name)
     if out.exists() and not force:
-        raise Refused(f'{out.name} exists: pass --force to replace it')
+        if not record.is_file() or record.read_text().strip() != sha256_of(out):
+            raise Refused(f'private/{out.name} is not the archive this computer last opened or sealed (pulled from '
+                          f'another computer?): open it and merge first, or pass --force (FORCE=1) to replace it')
     data, files, manifest_sum = pack(src)
     fd, tmp = tempfile.mkstemp(dir=HERE, prefix=f'.{name}.', suffix='.tmp')
     os.close(fd)
@@ -143,8 +166,8 @@ def seal(name, src, force=False):
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    with open(out, 'rb') as stream:
-        archive_sum = hashlib.sha256(stream.read()).hexdigest()
+    archive_sum = sha256_of(out)
+    record.write_text(archive_sum + '\n')
     print(f'sealed {files} files from {src} into private/{out.name} ({out.stat().st_size} bytes)')
     print(f'  archive sha256  {archive_sum}')
     print(f'  manifest sha256 {manifest_sum}')
@@ -175,31 +198,34 @@ def unpack(data, into):
                                                     or m.name.startswith('data/')):
                 raise Refused(f'unexpected archive member {m.name!r}')
         tar.extractall(into, members=members, filter='data')
+    if not (into / 'data').is_dir() or (into / 'data').is_symlink() or not (into / MANIFEST).is_file():
+        raise Refused('archive lacks its data directory or manifest')
     manifest = (into / MANIFEST).read_text(encoding='utf-8')
     listed = {}
-    for line in manifest.splitlines():
+    for line in manifest.split('\n')[:-1]:
         digest, _, arc = line.partition('  ')
         listed[arc] = digest
-    found = {str(p.relative_to(into)) for p in (into / 'data').rglob('*') if p.is_file()}
+    found = {p.relative_to(into).as_posix() for p in (into / 'data').rglob('*') if p.is_file()}
     if found != set(listed):
         raise Refused('archive files differ from its manifest')
     for arc, digest in listed.items():
-        with open(into / arc, 'rb') as stream:
-            if hashlib.sha256(stream.read()).hexdigest() != digest:
-                raise Refused(f'{arc}: checksum mismatch')
+        if sha256_of(into / arc) != digest:
+            raise Refused(f'{arc}: checksum mismatch')
     return manifest
 
 
 def open_(name, dest, identity=None):
+    if not hasattr(tarfile, 'data_filter'):
+        raise Refused('this Python lacks safe tar extraction: use Python 3.12+ (or 3.10.12+, 3.11.4+)')
     archive = HERE / f'{name}.tar.gz.age'
     dest = Path(dest).expanduser().absolute()
     if not archive.is_file():
         raise Refused(f'private/{archive.name}: no such archive')
     if os.path.lexists(dest):
         raise Refused(f'{dest} exists: move it aside first')
-    if inside_repo_unignored(dest):
-        raise Refused(f'{dest}: git would pick it up; open outside the repository')
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    if inside_repo(dest):
+        raise Refused(f'{dest} is inside this repository: open outside it')
+    archive_sum = sha256_of(archive)
     with tempfile.TemporaryDirectory() as scratch:
         ids = identity or yubikey_identities(scratch)
         if not identity:
@@ -207,6 +233,7 @@ def open_(name, dest, identity=None):
         result = subprocess.run(['age', '--decrypt', '-i', str(ids), str(archive)], capture_output=True)
     if result.returncode:
         raise Refused(f'cannot decrypt {archive.name}: {result.stderr.decode(errors="replace").strip()[:300]}')
+    dest.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(dir=dest.parent, prefix=f'.{dest.name}.'))
     try:
         manifest = unpack(result.stdout, staging)
@@ -214,7 +241,9 @@ def open_(name, dest, identity=None):
         os.rename(staging / 'data', dest)
     finally:
         shutil.rmtree(staging)
-    print(f'opened private/{archive.name} into {dest}: {len(manifest.splitlines())} files, all checksums match')
+    stamp(name).write_text(archive_sum + '\n')
+    print(f'opened private/{archive.name} into {dest}: {manifest.count(chr(10))} files, all checksums match')
+    print(f'  archive sha256  {archive_sum}')
     print(f'  manifest sha256 {hashlib.sha256(manifest.encode()).hexdigest()}')
 
 
