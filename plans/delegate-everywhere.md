@@ -76,6 +76,18 @@ Design reviewed in two rounds and code in one by Claude, GPT and Gemini 4 (neon,
 - Claude pools come from the probe. Org-billed work targets are `metered` (routable, no quota to read).
 - The caller's own account keeps the orchestrator floors (25% 5h, pace line).
 
+### Models: newest on every account, no stale pins
+
+Static pins went stale twice in a quarter (agy dropped both defaults; work Codex gained a newer model than its pin).
+`scripts/models.py` picks at run time: Claude aliases (`sonnet`, `haiku`) that Claude Code resolves to the newest
+release; each Codex account's own priority list (`codex debug models`, local, about 0.25 s); for agy, the measured
+Gemini variants (neon, hydrogen, carbon) newest generation first, then unmeasured ones, which `delegate budget`
+reports for a week so they can be compared before joining the preferred list. A model codex refuses (its last
+`ERROR:` line, measured wording) is skipped for a week; delegate.sh's static list follows as fallback. Effort is the
+per-task knob (`--effort low` for lookups, `high` for audits), medium by default; a bigger model is not, since the
+cheaper default (Sonnet, not Opus) keeps the orchestrator's own pool for the orchestrator. laptop-setup stops seeding
+model pins into Codex and agy configs, so interactive sessions also follow each CLI's own newest default.
+
 ### Another person's accounts: personal machines only
 
 The `personal2` accounts (`claude:personal2`, `agy:personal2`, codex `personal2`) belong to another person and are used
