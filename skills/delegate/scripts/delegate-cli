@@ -175,7 +175,8 @@ def snapshot(cwd, rundir):
     head = git("rev-parse", "--verify", "-q", "HEAD", cwd=top, check=False)
     if not head:
         die("this repository has no commit yet; commit once or use --in-place")
-    objects = os.path.join(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=top), "objects")
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=top)
+    objects = os.path.join(common, "objects")
     env = {**os.environ, "GIT_INDEX_FILE": f"{rundir}/snapshot.index"}
     git("read-tree", head, cwd=top, env=env)
     git("add", "-A", cwd=top, env=env)  # writes only new blobs to the caller's object store; its index is untouched
@@ -185,6 +186,8 @@ def snapshot(cwd, rundir):
     git("init", "-q", "--template=", wt, cwd=rundir)  # no template: no hooks
     with open(f"{wt}/.git/objects/info/alternates", "w") as f:
         f.write(objects + "\n")
+    if os.path.exists(f"{common}/shallow"):  # a shallow clone's history ends where the caller's does
+        shutil.copyfile(f"{common}/shallow", f"{wt}/.git/shallow")
     git("fetch", "-q", "--no-tags", "--update-head-ok", top, "+refs/heads/*:refs/heads/*",
         "+refs/tags/*:refs/tags/*", cwd=wt)  # objects are all there already: this copies refs only
     git("update-ref", "--no-deref", "HEAD", head, cwd=wt)
@@ -202,13 +205,14 @@ def drop_snapshot(rundir):
 
 def sweep():
     """Run directories older than a week (results included), and snapshots a killed run left behind."""
-    cutoff = time.time() - 7 * 86400
+    cutoff = time.time() - 7 * 86400  # longer than any run (a run is killed after at most 50 minutes)
     for name in os.listdir(RUNS):
         d = f"{RUNS}/{name}"
         try:
             if os.path.getmtime(d) < cutoff:
                 shutil.rmtree(d, ignore_errors=True)
             elif os.path.isdir(f"{d}/src") and not alive(d):
+                kill_sessions(child_pids(d))
                 drop_snapshot(d)
         except OSError:
             pass
@@ -341,7 +345,30 @@ def fail_class(line):
     return "other"
 
 
-CHILDREN = set()  # live child process groups, killed if the supervisor is stopped
+CHILDREN = set()  # live children, each in a session of its own, killed if the supervisor is stopped
+CHILD_LOCK = threading.Lock()
+STOPPING = threading.Event()
+
+
+def kill_sessions(pids):
+    """Each child is delegate.sh leading a process group of its own; it passes the TERM on to its tool."""
+    for pid in pids:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def child_pids(rundir):
+    out = []
+    for name in os.listdir(rundir):
+        if name.endswith(".pid"):
+            try:
+                with open(f"{rundir}/{name}") as f:
+                    out.append(int(f.read().strip()))
+            except (OSError, ValueError):
+                pass
+    return out
 
 
 def run_one(rundir, i, target, prompt_file, plan):
@@ -367,12 +394,25 @@ def run_one(rundir, i, target, prompt_file, plan):
         env["DELEGATE_SHARED_OK"] = "1"
     start = time.time()
     out = f"{rundir}/{i}.md"
-    p = subprocess.Popen(["bash", f"{HERE}/delegate.sh", target, prompt_file, out], cwd=plan["workdir"], env=env,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         start_new_session=True, pass_fds=(lock.fileno(),) if lock else ())
-    CHILDREN.add(p)
+    with CHILD_LOCK:  # never start once the supervisor is stopping
+        if STOPPING.is_set():
+            if lock:
+                lock.close()
+            return {"target": target, "ok": False, "line": f"FAIL {target}: run stopped before it started",
+                    "secs": 0}
+        p = subprocess.Popen(["bash", f"{HERE}/delegate.sh", target, prompt_file, out], cwd=plan["workdir"],
+                             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True, pass_fds=(lock.fileno(),) if lock else ())
+        CHILDREN.add(p)
+        with open(f"{rundir}/{i}.pid", "w") as f:  # so a later `wait` can stop it if this process is killed
+            f.write(str(p.pid))
     stdout, stderr = p.communicate()
-    CHILDREN.discard(p)
+    with CHILD_LOCK:
+        CHILDREN.discard(p)
+    try:
+        os.unlink(f"{rundir}/{i}.pid")
+    except OSError:
+        pass
     if lock:
         lock.close()
     line = (stderr.strip().splitlines() or stdout.strip().splitlines() or [""])[-1]
@@ -388,12 +428,14 @@ def cmd_supervise(rundir):
     results = {}
 
     def stop(signum, frame):
+        for sig in (signal.SIGTERM, signal.SIGHUP):  # a second signal must not cut the cleanup short
+            signal.signal(sig, signal.SIG_IGN)
         raise SystemExit(f"stopped by signal {signum}")
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
 
-    record_lock = threading.Lock()
+    record_lock = threading.RLock()  # the signal handler may interrupt the main thread while it holds this
 
     def done(i, res):  # first result wins: a worker finishing while the supervisor stops must not race it
         with record_lock:
@@ -426,8 +468,12 @@ def cmd_supervise(rundir):
             for th in threads:
                 th.join()
     finally:
-        for p in list(CHILDREN):  # by session: `timeout` moves the tool into a process group of its own
-            subprocess.run(["pkill", "-TERM", "-s", str(p.pid)], check=False)
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        with CHILD_LOCK:
+            STOPPING.set()
+            live = [p.pid for p in CHILDREN]
+        kill_sessions(live)
         for i, t in enumerate(targets, 1):
             if i not in results:
                 done(i, {"target": t, "ok": False, "secs": 0, "line": f"FAIL {t}: run stopped before it finished"})
@@ -464,7 +510,8 @@ def report(rundir):
             mins = int((time.time() - plan["started"]) // 60)
             print(f"{i} {t:<17} {'FAIL: the run was killed' if finished else f'running {mins}m'}")
             failed |= finished
-    if gone:
+    if gone:  # the supervisor was killed outright: stop what it left running, then clean up
+        kill_sessions(child_pids(rundir))
         drop_snapshot(rundir)
     return finished, failed
 

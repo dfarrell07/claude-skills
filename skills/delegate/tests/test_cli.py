@@ -148,6 +148,19 @@ class Snapshot(unittest.TestCase):
         cli.drop_snapshot(rundir)
         self.assertFalse(os.path.exists(src))
 
+    def test_shallow_clone_keeps_a_readable_history(self):
+        g = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, text=True)
+        g("-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+          "commit", "-qam", "second")
+        shallow = f"{self.tmp}/shallow"
+        g("clone", "-q", "--depth", "1", f"file://{self.repo}", shallow)
+        rundir = f"{self.tmp}/run4"
+        os.makedirs(rundir)
+        workdir, _, _ = cli.snapshot(shallow, rundir)
+        log = subprocess.run(["git", "-C", workdir, "log", "--oneline"], capture_output=True, text=True)
+        self.assertEqual(log.returncode, 0, log.stderr)
+        self.assertEqual(len(log.stdout.splitlines()), 1)
+
     def test_cwd_missing_from_the_snapshot(self):
         os.makedirs(f"{self.repo}/build")  # empty: not in the snapshot
         rundir = f"{self.tmp}/run3"

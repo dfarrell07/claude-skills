@@ -8,6 +8,7 @@ Asks each CLI for its own usage and reads no credential file; a Claude reading i
 account is read only when a run is about to use it. Starts any unstarted agy weekly clock with one tiny prompt.
 """
 import json
+import math
 import os
 import signal
 import subprocess
@@ -125,19 +126,21 @@ def shared_assess(pools, now):
     attributed, so the caps hold whoever spent it. A missing 5h window means none is open (the owner is idle)."""
     # The account-wide windows, plus the weekly window of the one model shared runs use (`seven_day_sonnet`).
     pools = [fresh(p, now) for p in pools if p.model in (None, SHARED_MODEL)]
-    weeks = [p for p in pools if p.window > H5 and p.reset]
-    if not any(p.model is None for p in weeks):
-        return "blocked", None, "shared: no weekly reading"
+    weeks = [p for p in pools if p.window > H5]
+    if not any(p.model is None for p in weeks) or any(p.reset is None for p in weeks):
+        return "blocked", None, "shared: no complete weekly reading"
     for p in pools:
         if p.window <= H5 and (p.reset is None or 100 - p.left > SHARED_5H_MAX_USED):
             when = f", rolls over in {until(p.reset, now)}" if p.reset else ""
             return "blocked", None, f"shared: owner active ({p.name} {100 - p.left:.0f}% used){when}"
-    w = min(weeks, key=lambda p: p.left)  # the fullest weekly window decides
-    elapsed = min(max(1 - (w.reset - now) / w.window, 0), 1)
-    cap = SHARED_WEEK_BASE + SHARED_WEEK_SLOPE * elapsed
-    if 100 - w.left > cap:
-        return "blocked", None, f"shared: {w.name} {100 - w.left:.0f}% used > {cap:.0f}% share so far"
-    return "ok", pace(w, now), f"shared: {w.name} {100 - w.left:.0f}% used of a {cap:.0f}% share so far"
+    def cap(w):  # each window against its own point in its own week
+        return SHARED_WEEK_BASE + SHARED_WEEK_SLOPE * min(max(1 - (w.reset - now) / w.window, 0), 1)
+
+    for w in weeks:
+        if 100 - w.left > cap(w):
+            return "blocked", None, f"shared: {w.name} {100 - w.left:.0f}% used > {cap(w):.0f}% share so far"
+    w = max(weeks, key=lambda w: (100 - w.left) / cap(w))  # the closest to its cap
+    return "ok", pace(w, now), f"shared: {w.name} {100 - w.left:.0f}% used of a {cap(w):.0f}% share so far"
 
 
 RANK = {"ok": 0, "metered": 1, "hold": 2, "stale": 2, "blocked": 3}
@@ -232,19 +235,20 @@ def parse_claude_probe(out):
         if msg.get("type") == "rate_limit_event":
             windows.update((msg.get("rate_limit_info") or {}).get("unifiedWindows") or {})
         elif msg.get("type") == "result" and msg.get("is_error"):
-            error = str(msg.get("result") or msg.get("terminal_reason") or "")
+            error = str(msg.get("result") or msg.get("terminal_reason") or "is_error with no message")
     if "not logged in" in error.lower():
         return "logged out: start a session in that profile and run /login"
     if error:  # undocumented output: anything odd is an error, never a reading
         return f"error: {error[:80]}"
     pools = []
     for key, w in windows.items():
-        if not isinstance(w.get("utilization"), (int, float)):
-            return f"error: no utilization for {key}"
+        u = w.get("utilization")
+        if isinstance(u, bool) or not isinstance(u, (int, float)) or not math.isfinite(u) or not 0 <= u <= 1.5:
+            return f"error: no valid utilization for {key}"
         name, window = CLAUDE_WINDOWS.get(key, (key.replace("seven_day_", "week "), WEEK))
         model = None if key in CLAUDE_WINDOWS else key.replace("seven_day_", "")
         reset = w.get("resetsAt") and datetime.fromtimestamp(w["resetsAt"], timezone.utc)
-        left = 0.0 if w.get("status") == "rejected" else 100.0 * (1 - float(w["utilization"]))
+        left = 0.0 if w.get("status") == "rejected" else 100.0 * max(1 - float(u), 0)
         pools.append(Pool(name, left, window, reset, model))
     return pools or "error: no rate limits in claude reply"
 

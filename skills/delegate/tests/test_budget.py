@@ -122,6 +122,13 @@ class Shared(unittest.TestCase):
         self.assertIn("week sonnet", why)
         self.assertEqual(b.shared_assess([sonnet], NOW)[0], "blocked")  # an account-wide week is still required
 
+    def test_each_weekly_window_against_its_own_week(self):
+        late = week(60, timedelta(days=1))  # 40% used, 6 days in: cap 68%
+        sonnet = b.Pool("week sonnet", 65, b.WEEK, NOW + b.WEEK - H, "sonnet")  # just reset: 35% > its 25% cap
+        self.assertEqual(b.shared_assess([late, sonnet], NOW)[0], "blocked")
+        unreset = b.Pool("week sonnet", 99, b.WEEK, None, "sonnet")
+        self.assertEqual(b.shared_assess([week(95, b.WEEK - H), unreset], NOW)[0], "blocked")
+
     def test_5h_window_without_a_reset_blocks(self):
         self.assertEqual(b.shared_assess([b.Pool("session 5h", 50, b.H5, None), week(95, b.WEEK - H)], NOW)[0],
                          "blocked")
@@ -271,6 +278,10 @@ class Parsers(unittest.TestCase):
         self.assertTrue(b.parse_claude_probe(rl % week_ok + "\n" + err).startswith("error"))
         null5h = '{"seven_day":{"utilization":0.1,"resetsAt":1796720400},"five_hour":{"utilization":null}}'
         self.assertTrue(b.parse_claude_probe(rl % null5h).startswith("error"))
+        bare_err = '{"type":"result","is_error":true}'
+        self.assertTrue(b.parse_claude_probe(rl % week_ok + "\n" + bare_err).startswith("error"))
+        nan = '{"seven_day":{"utilization":NaN,"resetsAt":1796720400}}'
+        self.assertTrue(b.parse_claude_probe(rl % nan).startswith("error"))
         rejected = '{"seven_day":{"utilization":0.5,"resetsAt":1796720400,"status":"rejected"}}'
         (p,) = b.parse_claude_probe(rl % rejected)
         self.assertEqual(p.left, 0)
