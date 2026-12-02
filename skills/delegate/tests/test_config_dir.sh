@@ -6,7 +6,9 @@ unset DELEGATE_DEPTH  # the tests may themselves run inside a delegated run
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin" "$tmp/home"
+mkdir -p "$tmp/bin" "$tmp/home/.local/share/laptop-setup"
+# A personal machine, where the personal2 accounts exist (test_cli.py covers the work-machine refusal).
+echo '{"profile": "personal"}' >"$tmp/home/.local/share/laptop-setup/machine.json"
 cat >"$tmp/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 echo "${CLAUDE_CONFIG_DIR-UNSET}" >>"$STUB_LOG"
