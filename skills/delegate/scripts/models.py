@@ -1,38 +1,46 @@
 #!/usr/bin/env python3
 """Which models a delegated run tries, newest first, so delegation follows new releases without edits here.
 
-    models.py <tool>:<account>                       candidate models, best first, one line
+    models.py <tool>:<account> [FALLBACK...]          models to try, best first, one line
     models.py --record <tool>:<account> <model> ok|denied
     models.py --new                                  models first listed in the last NEW_DAYS days
 
 - claude: aliases (`sonnet`, `haiku`), which Claude Code resolves to the newest release.
 - codex: the account's own list (`codex debug models`, local and instant), in the provider's priority order.
-- agy: `agy models` (one list for every agy account); the newest Gemini generation first, in the measured order of its variants (PREFER).
+- agy: `agy models` (one list for every agy account): the measured variants (PREFER) of the newest generation that
+  has one, then variants not yet measured, which `--new` reports so they can be compared before joining PREFER.
 
-A model the account refuses is remembered for DENY_DAYS and skipped, then tried again, so a model the account gains
-access to later is adopted, and a new top model costs one refusal a week at most. Shared accounts never come here:
-delegate.sh gives them fixed cheap defaults. Any failure prints nothing, and delegate.sh uses its static list.
+The FALLBACKs (delegate.sh's static list) follow the listed models, minus any the list no longer has. A model the
+account refused (codex; agy's errors cannot tell a refusal from a bad effort) is left out for
+DENY_DAYS, then tried again, so access granted later is picked up and a new model costs at most one refusal a week;
+the last fallback is always kept, so a run never has nothing to try. Another person's account on a work machine gets
+nothing. Any failure prints the fallbacks.
 """
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
+sys.dont_write_bytecode = True  # no __pycache__ in the skill's directory
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import budget  # noqa: E402
 
 HOME = os.path.expanduser("~")
 STATE = f"{HOME}/.cache/delegate/models.json"
 LIST_TTL = 6 * 3600  # seconds a model list is reused
+FAIL_TTL = 600  # seconds before a failed listing is tried again
+LIST_TIMEOUT = 10
 DENY_DAYS = 7
 NEW_DAYS = 7
-MAX = 2  # newest listed models per run (each refusal costs up to about 25 s); delegate.sh adds its fallbacks
+MAX = 2  # newest listed models per run (each refusal costs up to about 25 s)
 
 CLAUDE = {"personal": ["sonnet"], "work": ["haiku"]}  # work: the org's Vertex allow-list has haiku only
-# Gemini variants within one generation, best first, from measurement (references/models.md). A variant not
-# listed here comes after these, and `--new` reports it so it can be measured.
+# Gemini variants, best first, from measurement (references/models.md). One not listed here is never put first: a
+# new generation's cheap tier must not displace the measured best.
 PREFER = ["neon", "hydrogen", "carbon"]
 CODEX_HOME = {"work": ".codex", "personal": ".codex-personal", "personal2": ".codex-personal2"}
 GEMINI = re.compile(r"^gemini-(\d+(?:\.\d+)?)-([a-z]+)$")
@@ -47,17 +55,23 @@ def load():
         return {}
 
 
-def save(s):
+@contextmanager
+def updating():
+    """The state, locked and re-read, saved on exit: parallel runs never overwrite each other's records."""
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    tmp = f"{STATE}.{os.getpid()}"
-    with open(tmp, "w") as f:
-        json.dump(s, f, indent=1)
-    os.replace(tmp, STATE)
+    with open(f"{STATE}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        s = load()
+        yield s
+        tmp = f"{STATE}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump(s, f, indent=1)
+        os.replace(tmp, STATE)
 
 
 def run(cmd, env=None):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=LIST_TIMEOUT, stdin=subprocess.DEVNULL,
                            env=budget.child_env(env))
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -68,82 +82,91 @@ def codex_list(account):
     out = run(["codex", "debug", "models"], {"CODEX_HOME": f"{HOME}/{CODEX_HOME[account]}"})
     try:
         ms = [m for m in json.loads(out)["models"] if m.get("visibility") == "list" and m.get("slug")]
-    except (TypeError, ValueError, KeyError):
+    except (TypeError, ValueError, KeyError, AttributeError):
         return None
     return [m["slug"] for m in sorted(ms, key=lambda m: m.get("priority", 99))]
 
 
 def agy_ids(text):
-    """`agy models` lines -> Gemini base names (effort suffix dropped), newest generation first, PREFER order."""
+    """`agy models` lines -> Gemini base names (effort suffix dropped): measured variants, newest generation first,
+    in PREFER order; then the rest, newest generation first."""
     seen = []
     for line in text.splitlines():
-        mid = line.split("\t")[0].strip()
-        base = re.sub(r"-(low|medium|high|xhigh)$", "", mid)
+        base = re.sub(r"-(low|medium|high|xhigh)$", "", line.split("\t")[0].strip())
         if GEMINI.match(base) and base not in seen:
             seen.append(base)
 
     def key(base):
         gen, name = GEMINI.match(base).groups()
-        return (-float(gen), PREFER.index(name) if name in PREFER else len(PREFER), seen.index(base))
+        known = name in PREFER
+        return (not known, -float(gen), PREFER.index(name) if known else 0, seen.index(base))
     return sorted(seen, key=key)
 
 
 def agy_list():
     """The default login's list (its credentials are in the keyring; `agy models` takes no --gemini_dir). Every agy
-    account is offered the same Gemini models, and the fallback covers one that is not."""
+    account is offered the same Gemini models, and the fallbacks cover one that is not."""
     try:
         env = budget.agy_env("personal")  # never a browser, even when logged out
     except RuntimeError:
         return None
     out = run(["agy", "models"], env)
-    return agy_ids(out) if out else None
+    return (agy_ids(out) or None) if out else None
 
 
-def listed(tool, account, s, now):
-    key = "agy" if tool == "agy" else f"{tool}:{account}"
+def listed(tool, account, now):
     if tool == "claude":
         return CLAUDE.get(account)
-    cached = s.get("lists", {}).get(key)
-    if cached and now - cached.get("at", 0) < LIST_TTL:
-        return cached["models"]
+    key = "agy" if tool == "agy" else f"{tool}:{account}"
+    cached = load().get("lists", {}).get(key)
+    if cached and now - cached.get("at", 0) < (LIST_TTL if cached.get("models") else FAIL_TTL):
+        return cached.get("models")
     got = codex_list(account) if tool == "codex" and account in CODEX_HOME else agy_list() if tool == "agy" else None
-    if got:
-        old = set(s.get("seen", {}).get(key, []))
-        if old:  # the first listing is the baseline, not news
-            new = s.setdefault("new", {}).setdefault(key, {})
-            for m in got:
-                if m not in old:
-                    new.setdefault(m, now)
-        s.setdefault("seen", {})[key] = sorted(old | set(got))
-        s.setdefault("lists", {})[key] = {"at": now, "models": got}
-        save(s)
+    with updating() as s:  # a failed listing is cached too, briefly, so a hung CLI does not delay every run
+        s.setdefault("lists", {})[key] = {"at": now, "models": got or []}
+        if got:
+            old = set(s.get("seen", {}).get(key, []))
+            if old:  # the first listing is the baseline, not news
+                new = s.setdefault("new", {}).setdefault(key, {})
+                for m in got:
+                    if m not in old:
+                        new.setdefault(m, now)
+            s.setdefault("seen", {})[key] = sorted(old | set(got))
     return got
 
 
-def candidates(target, now=None):
+def candidates(target, fallbacks=(), now=None):
     now = now or time.time()
     tool, account = target.split(":", 1)
-    s = load()
-    got = listed(tool, account, s, now)
-    if not got:
+    if target in budget.TARGETS and not budget.available(target):
         return []
+    try:
+        got = listed(tool, account, now) or []
+    except OSError:
+        got = []
+    s = load()
     denied = s.get("denied", {}).get(target, {})
-    live = [m for m in got if m not in denied or now - denied[m] > DENY_DAYS * 86400]
+
+    def live(m):
+        return m not in denied or now - denied[m] > DENY_DAYS * 86400
     good = s.get("good", {}).get(target)
-    out = live[:MAX - 1] if good in live else live[:MAX]
-    if good in live and good not in out:
-        out.append(good)  # the last model that answered stays as the fallback
+    out = [m for m in got if live(m)][:MAX]
+    if good in got and live(good) and good not in out:
+        out.append(good)  # the last model that answered
+    # A fallback the account no longer lists (a retired model) is left out when its list is known.
+    out += [m for m in fallbacks if live(m) and m not in out and (not got or tool == "claude" or m in got)]
+    if fallbacks and fallbacks[-1] not in out:
+        out.append(fallbacks[-1])  # never nothing to try
     return out
 
 
 def record(target, model, outcome, now=None):
-    s = load()
-    if outcome == "ok":
-        s.setdefault("good", {})[target] = model
-        s.get("denied", {}).get(target, {}).pop(model, None)
-    else:
-        s.setdefault("denied", {}).setdefault(target, {})[model] = now or time.time()
-    save(s)
+    with updating() as s:
+        if outcome == "ok":
+            s.setdefault("good", {})[target] = model
+            s.get("denied", {}).get(target, {}).pop(model, None)
+        else:
+            s.setdefault("denied", {}).setdefault(target, {})[model] = now or time.time()
 
 
 def fresh_news(now=None):
@@ -163,8 +186,11 @@ def main(argv):
     elif argv == ["--new"]:
         for target, ms in fresh_news().items():
             print(f"{target}: {' '.join(ms)}")
-    elif len(argv) == 1 and ":" in argv[0]:
-        print(" ".join(candidates(argv[0])))
+    elif argv and ":" in argv[0] and not argv[0].startswith("-"):
+        try:
+            print(" ".join(candidates(argv[0], argv[1:])))
+        except (OSError, ValueError):
+            print(" ".join(argv[1:]))  # state trouble never stops a run
     else:
         sys.exit(__doc__)
 
@@ -172,5 +198,5 @@ def main(argv):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (OSError, ValueError) as e:  # state trouble never stops a run: delegate.sh falls back to its own list
+    except (OSError, ValueError) as e:
         print(f"models.py: {e}", file=sys.stderr)
