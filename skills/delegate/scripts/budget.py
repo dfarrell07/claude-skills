@@ -56,6 +56,7 @@ GROUPS = {g: [t.id for t in TARGETS.values() if t.group == g] for g in ("persona
 SHARED_5H_MAX_USED = 20  # percent; above this the owner is probably working
 SHARED_WEEK_BASE, SHARED_WEEK_SLOPE = 25, 50  # weekly cap = base + slope * elapsed fraction (25% -> 75%)
 SHARED_PROBE_MAX_AGE = 120  # seconds: a shared run starts only on a reading this fresh
+SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
 METERED = ("no usage source", "no quota")  # billed per token to an org: no quota to read, but routable
 KICK_MODEL = "gemini-4-hydrogen"  # fastest to answer of the Gemini 4 models (11 s vs 19-57 s, 2026-12-02)
 KICK_COOLDOWN = 15 * 60  # seconds; a kicked pool still reads 100% and looks unstarted for a while
@@ -122,15 +123,16 @@ def assess(pools, now, orchestrator=False):
 def shared_assess(pools, now):
     """(verdict, R, reason) for another person's account, from a reading that succeeded. Totals only: usage can't be
     attributed, so the caps hold whoever spent it. A missing 5h window means none is open (the owner is idle)."""
-    pools = [fresh(p, now) for p in pools if p.model is None]
+    # The account-wide windows, plus the weekly window of the one model shared runs use (`seven_day_sonnet`).
+    pools = [fresh(p, now) for p in pools if p.model in (None, SHARED_MODEL)]
     weeks = [p for p in pools if p.window > H5 and p.reset]
-    if not weeks:
+    if not any(p.model is None for p in weeks):
         return "blocked", None, "shared: no weekly reading"
     for p in pools:
-        if p.window <= H5 and 100 - p.left > SHARED_5H_MAX_USED:
-            return "blocked", None, f"shared: owner active ({p.name} {100 - p.left:.0f}% used), rolls over in " \
-                                    f"{until(p.reset, now)}"
-    w = min(weeks, key=lambda p: p.left)
+        if p.window <= H5 and (p.reset is None or 100 - p.left > SHARED_5H_MAX_USED):
+            when = f", rolls over in {until(p.reset, now)}" if p.reset else ""
+            return "blocked", None, f"shared: owner active ({p.name} {100 - p.left:.0f}% used){when}"
+    w = min(weeks, key=lambda p: p.left)  # the fullest weekly window decides
     elapsed = min(max(1 - (w.reset - now) / w.window, 0), 1)
     cap = SHARED_WEEK_BASE + SHARED_WEEK_SLOPE * elapsed
     if 100 - w.left > cap:
@@ -233,15 +235,18 @@ def parse_claude_probe(out):
             error = str(msg.get("result") or msg.get("terminal_reason") or "")
     if "not logged in" in error.lower():
         return "logged out: start a session in that profile and run /login"
+    if error:  # undocumented output: anything odd is an error, never a reading
+        return f"error: {error[:80]}"
     pools = []
     for key, w in windows.items():
-        if w.get("utilization") is None:
-            continue
+        if not isinstance(w.get("utilization"), (int, float)):
+            return f"error: no utilization for {key}"
         name, window = CLAUDE_WINDOWS.get(key, (key.replace("seven_day_", "week "), WEEK))
         model = None if key in CLAUDE_WINDOWS else key.replace("seven_day_", "")
         reset = w.get("resetsAt") and datetime.fromtimestamp(w["resetsAt"], timezone.utc)
-        pools.append(Pool(name, 100.0 * (1 - float(w["utilization"])), window, reset, model))
-    return pools or f"error: {error[:80] or 'no rate limits in claude reply'}"
+        left = 0.0 if w.get("status") == "rejected" else 100.0 * (1 - float(w["utilization"]))
+        pools.append(Pool(name, left, window, reset, model))
+    return pools or "error: no rate limits in claude reply"
 
 
 CLAUDE_PROBE = ["claude", "-p", ".", "--model", "haiku", "--output-format", "stream-json", "--verbose", "--tools", "",
@@ -379,15 +384,18 @@ def orchestrator_account():
 
 def caller():
     """(CLI running this, the claude target it spends or None). Each CLI marks the shells it runs (measured
-    2026-12-02); a CLI started from another one's shell inherits the outer marker too, so the inner ones win."""
-    if os.environ.get("ANTIGRAVITY_AGENT"):
-        return "agy", None
-    if os.environ.get("CODEX_THREAD_ID"):
-        return "codex", None
+    2026-12-02). A CLI started from another one's shell inherits the outer marker too, and the order can't be told
+    from the environment, so the CLI is a best guess (agy, then codex, then claude), but any Claude Code session in
+    the chain keeps its own account: that one is never a target."""
+    own = None
     if os.environ.get("CLAUDECODE") == "1":
         acct = orchestrator_account()
-        return "claude", acct and f"claude:{acct}"
-    return "other", None
+        own = acct and f"claude:{acct}"
+    if os.environ.get("ANTIGRAVITY_AGENT"):
+        return "agy", own
+    if os.environ.get("CODEX_THREAD_ID"):
+        return "codex", own
+    return ("claude" if os.environ.get("CLAUDECODE") == "1" else "other"), own
 
 
 # Readings are cached so `budget` is cheap to run often; a shared account is read only when a run is about to use it.
@@ -445,7 +453,7 @@ def judge(target, pools, now, own=None):
         return ("metered", None, pools) if pools.startswith(METERED) else (pools, None, "")
     mine = [p for p in pools if routed(t.tool, p)]
     if t.shared:
-        verdict, r, why = shared_assess(mine, now)
+        verdict, r, why = shared_assess(pools, now)
         if verdict == "ok" and target == own:  # the caller runs on the shared account: stricter rule wins
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why

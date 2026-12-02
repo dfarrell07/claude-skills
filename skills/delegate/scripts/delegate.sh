@@ -10,7 +10,7 @@
 #   DELEGATE_MODEL, DELEGATE_EFFORT (low|medium|high|xhigh|max). Unset: per-target defaults
 #     below, trying fallback models in order. Setting DELEGATE_MODEL uses only that model.
 #   DELEGATE_SHARED_OK=1   set only by `delegate run` after it checks a shared account's headroom (claude:personal2)
-#   DELEGATE_MAX_USD   spend cap for a shared-account run (default 1)
+#   DELEGATE_MAX_USD   spend cap for a shared-account run (default and maximum 1); shared runs ignore model and effort
 #   DELEGATE_WRITE=1   allow edits (default read-only; agy always runs with edits allowed)
 #   DELEGATE_TIMEOUT   seconds before the run is killed (default 1800; agy 3000, since high effort takes ~17 min)
 set -Eeuo pipefail
@@ -40,6 +40,7 @@ prompt=$(<"$prompt_file")
 ((${#prompt} < 100000)) || { echo "prompt too large; reference file paths instead" >&2; exit 2; }
 
 model=${DELEGATE_MODEL:-} effort=${DELEGATE_EFFORT:-} write=${DELEGATE_WRITE:-}
+[[ -z $shared ]] || model='' effort=''  # a shared account always gets its cheap defaults
 [[ -z $effort || $effort =~ ^(low|medium|high|xhigh|max)$ ]] || { echo "bad DELEGATE_EFFORT: $effort" >&2; exit 2; }
 unsupported() { echo "unsupported: $target ($1)" >&2; exit 2; }
 need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
@@ -55,7 +56,14 @@ case $tool:$account in
   *)           unsupported "unknown tool" ;;
 esac
 timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-1800}}
-[[ -z $shared ]] || ((timeout_s <= 900)) || timeout_s=900
+[[ $timeout_s =~ ^[1-9][0-9]*$ ]] || { echo "bad DELEGATE_TIMEOUT: $timeout_s (whole seconds, at least 1)" >&2; exit 2; }
+max_usd=1
+if [[ -n $shared ]]; then
+  ((timeout_s <= 900)) || timeout_s=900
+  # The cap can only go down: at most $1.
+  usd=${DELEGATE_MAX_USD:-1}
+  [[ $usd =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$usd" 'BEGIN { exit !(v > 0 && v <= 1) }' && max_usd=$usd
+fi
 
 # Nothing of the caller's session reaches the child: Claude Code's messaging socket and token, session ids, account
 # and backend; Codex and agy session markers. The claude branch sets what its own account needs.
@@ -119,7 +127,7 @@ case $tool in
     [[ -n $model ]] && opts+=(--model "$model")
     [[ -n $effort ]] && opts+=(--effort "$effort")
     # A shared account's run is capped in money as well as time.
-    [[ -z $shared ]] || opts+=(--max-budget-usd "${DELEGATE_MAX_USD:-1}")
+    [[ -z $shared ]] || opts+=(--max-budget-usd "$max_usd")
     export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
            CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1
     case $account in
