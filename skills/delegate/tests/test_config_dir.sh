@@ -92,6 +92,17 @@ kill "$pid"
 rc=0; out=$(python3 -I "$root/skills/delegate/scripts/delegate-cli" wait "$run" --timeout 20) || rc=$?
 if [[ $rc == 1 && $out == *"FAIL codex:personal"* && ! -e $run/src ]] && ! pgrep -f "$tmp/bin/codex" >/dev/null
 then echo "ok   killed run finishes and cleans up"; else echo "FAIL killed run: rc=$rc $out $(ls "$run")"; fail=1; fi
+# A supervisor killed outright (SIGKILL, OOM) leaves its child running: the next `wait` stops it and cleans up.
+run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal \
+  --target codex:personal --prompt "VERDICT: x" | head -1)
+sleep 2
+pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$run/plan.json")
+kill -KILL "$pid"
+sleep 1
+rc=0; out=$(python3 -I "$root/skills/delegate/scripts/delegate-cli" wait "$run" --timeout 5) || rc=$?
+sleep 1
+if [[ $rc == 1 && $out == *"the run was killed"* && ! -e $run/src ]] && ! pgrep -f "$tmp/bin/codex" >/dev/null
+then echo "ok   SIGKILLed run is stopped and cleaned up"; else echo "FAIL SIGKILLed run: rc=$rc $out"; fail=1; fi
 # A logged-out agy opens a sign-in page through xdg-open or $BROWSER on every call; no agy run may reach a browser.
 mkdir -p "$tmp/home/.gemini" "$tmp/home/.gemini-per2"
 # Recorders stand in for every opener, and the displays are fake, so even a regression opens nothing real.

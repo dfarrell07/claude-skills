@@ -77,7 +77,11 @@ if [[ -n $model ]]; then models=("$model"); else read -ra models <<<"$dmodels"; 
 exec 3>&2 # the trap can fire while the tool's own stderr redirect is still active
 trap 'trap - ERR; echo "FAIL $target: ...$({ tail -c 300 "$err"; head -c 300 "$out"; } 2>/dev/null | tr -s "[:space:]" " ")" >&3 || true; rm -f "$out"' ERR
 
-run() { timeout "$timeout_s" "$@"; }
+# The tool runs in the background so a TERM (the supervisor stopping) can be passed on: `timeout` puts the tool in a
+# process group of its own, which a TERM to this script's group would miss.
+tpid=''
+trap '[[ -z $tpid ]] || kill -TERM "$tpid" 2>/dev/null; exit 143' TERM HUP
+run() { timeout "$timeout_s" "$@" & tpid=$!; wait "$tpid"; local rc=$?; tpid=''; return "$rc"; }
 
 launch() {
 local model=$1
