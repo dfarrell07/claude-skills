@@ -57,14 +57,27 @@ files stay in place when a newer version is opened over the directory, and
 they are never sealed. Global ignore files don't count, so every computer
 seals the same set.
 
-From `.git`, only history travels: objects, refs, logs, `packed-refs`,
-`index`, `HEAD` and `info/exclude`. Everything else stays on each computer,
-including `config`, `hooks`, `commondir` and alternates. An archive that
-carries anything more under any `.git` is refused, in any letter case, so an
-archive cannot make `git` run code there. A new copy gets a minimal config.
-Running `git status` or similar is not counted as a change. Nested
-repositories, symlinks, special files and names with line breaks are
-refused.
+From `.git`, only history travels:
+
+- `objects`, `refs` and `logs`;
+- `packed-refs`, `index` and `info/exclude`;
+- `HEAD`, `ORIG_HEAD`, `FETCH_HEAD`, `COMMIT_EDITMSG` and `description`.
+
+Everything else stays on each computer, including `config`, `hooks`,
+`commondir` and alternates. An archive is refused if it carries any of the
+following:
+
+- anything else under a `.git`, in any letter case;
+- a `.git` below the top;
+- a folder laid out as a bare repository.
+
+So an archive cannot make `git` run code there. A new copy gets a minimal
+config, and running `git status` or similar there is not counted as a change.
+
+Some repositories would not survive the trip, so they are refused: nested
+repositories, and repositories using reftable refs, SHA-256 objects, a
+shallow history or borrowed objects. So are symlinks, special files and names
+with line breaks.
 
 An archive is limited to 50 MB; ignore the bulky files that can be
 regenerated.

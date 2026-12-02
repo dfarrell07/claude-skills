@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+EMPTY_SHA256 = b'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 GIT = ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false',
        '-c', 'core.hooksPath=/dev/null', '-c', 'init.defaultBranch=main']
 
@@ -275,6 +276,12 @@ class Lifecycle(unittest.TestCase):
         (store / 'vendor').mkdir()
         git('init', '-q', str(store / 'vendor'), cwd=self.tmp)
         self.assertIn('nested git repository', self.refused('a', 'sync', 'demo'))
+        shutil.rmtree(store / 'vendor')
+        (store / '.git' / 'shallow').write_text('0' * 40 + '\n')
+        self.assertIn('a shallow history', self.refused('a', 'sync', 'demo'))
+        os.unlink(store / '.git' / 'shallow')
+        git('config', 'extensions.objectFormat', 'sha256', cwd=store)
+        self.assertIn('SHA-256 objects', self.refused('a', 'sync', 'demo'))
 
     def test_rekey_and_squash(self):
         self.ok('a', 'sync', 'demo')
@@ -323,7 +330,8 @@ class Lifecycle(unittest.TestCase):
         sys.path.insert(0, str(self.tmp / 'a' / 'private'))
         self.addCleanup(sys.path.remove, str(self.tmp / 'a' / 'private'))
         cases = {
-            'differ from its manifest': [('data', None), ('data/a.md', b'x'), ('MANIFEST.sha256', b'0' * 64 + b'  data/a.md\n')],
+            'differ from its manifest': [('data', None), ('data/a.md', b'x'),
+                                         ('MANIFEST.sha256', b'0' * 64 + b'  data/a.md\n')],
             'lacks its data directory': [('data', b'file'), ('MANIFEST.sha256', b'')],
             'unexpected archive member': [('etc/x', b''), ('MANIFEST.sha256', b'')],
             'carries .git/config': [('data', None), ('data/.git', None), ('data/.git/config', b'[core]\n'),
@@ -336,6 +344,13 @@ class Lifecycle(unittest.TestCase):
                                     ('MANIFEST.sha256', b'')],
             'carries sub/.git,': [('data', None), ('data/sub', None), ('data/sub/.git', None),
                                         ('data/sub/.git/config', b''), ('MANIFEST.sha256', b'')],
+            'carries .git/objects/../config': [('data', None), ('data/.git', None), ('data/.git/objects', None),
+                                               ('data/.git/objects/../config', b''), ('MANIFEST.sha256', b'')],
+            'carries .g\u200cit': [('data', None), ('data/.g\u200cit', None), ('data/.g\u200cit/config', b''),
+                                   ('MANIFEST.sha256', b'')],
+            'laid out as a bare git repository': [('data', None), ('data/notes', None), ('data/notes/HEAD', b''),
+                                                  ('data/notes/objects', None), ('data/notes/refs', None),
+                                                  ('MANIFEST.sha256', EMPTY_SHA256 + b'  data/notes/HEAD\n')],
             'carries .git/objects/info/alternates': [('data', None), ('data/.git', None),
                                                      ('data/.git/objects', None), ('data/.git/objects/info', None),
                                                      ('data/.git/objects/info/alternates', b'/x\n'),

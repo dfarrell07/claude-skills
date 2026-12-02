@@ -53,6 +53,7 @@ GIT_FILES = {'head', 'orig_head', 'fetch_head', 'commit_editmsg', 'description',
              'info/exclude'}
 GIT_TREES = ('refs', 'logs', 'objects')
 GIT_DENIED = {'objects/info/alternates', 'objects/info/http-alternates'}
+INVISIBLE = re.compile('[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]')
 VOLATILE = ('.git/index', '.git/FETCH_HEAD', '.git/ORIG_HEAD')  # sealed, but git rewrites them while reading
 MINIMAL_CONFIG = '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n'
 SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.excludesFile=/dev/null')
@@ -252,8 +253,20 @@ def selection(folder):
     """Relative paths to seal when folder is a git work tree (its .gitignore decides; .git too), else None."""
     if not (folder / '.git').exists():
         return None
-    if not (folder / '.git').is_dir():
+    gitdir = folder / '.git'
+    if not gitdir.is_dir():
         raise Refused(f'{folder}/.git is not a directory (a worktree or submodule?): seal the main checkout')
+    extensions = ''
+    if (gitdir / 'config').is_file():
+        extensions = git('config', '--file', str(gitdir / 'config'), '--get-regexp', r'^extensions\.(objectformat|'
+                         r'refstorage)$', ok=(0, 1)).stdout.decode().lower()
+    odd = [what for what, found in (
+        ('reftable refs', (gitdir / 'reftable').exists() or 'reftable' in extensions),
+        ('SHA-256 objects', 'sha256' in extensions),
+        ('a shallow history', (gitdir / 'shallow').exists()),
+        ('borrowed objects (alternates)', (gitdir / 'objects' / 'info' / 'alternates').exists())) if found]
+    if odd:
+        raise Refused(f'{folder} is a git repository with {" and ".join(odd)}, which would not survive the trip')
     out = git(*SAFE_GIT, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', cwd=folder).stdout
     keep = set()
     for path in os.fsdecode(out).split('\0')[:-1]:
@@ -264,9 +277,14 @@ def selection(folder):
     return keep
 
 
+def plain(part):
+    """A path part as a case-insensitive file system that ignores invisible characters (HFS+) may see it."""
+    return INVISIBLE.sub('', part).rstrip('. ').lower()
+
+
 def git_sealable(inner):
     """Whether a path under .git (given without '.git/') is history that may travel."""
-    low = inner.lower()
+    low = '/'.join(plain(p) for p in inner.split('/'))
     if low.endswith('.lock') or low in GIT_DENIED:
         return False
     return low in GIT_FILES or low.split('/')[0] in GIT_TREES
@@ -274,9 +292,15 @@ def git_sealable(inner):
 
 def kept(rel, keep):
     top, _, inner = rel.partition('/')
-    if top.lower() == '.git':
+    if plain(top) == '.git':
         return top == '.git' and (not inner or git_sealable(inner))
     return keep is None or rel in keep
+
+
+def looks_like_repository(names):
+    """Whether a directory's entry names make it a bare git repository, which git would run code from."""
+    names = {plain(n) for n in names}
+    return {'head', 'objects', 'refs'} <= names
 
 
 def walk(folder, keep, arc='data', rel=''):
@@ -291,6 +315,8 @@ def walk(folder, keep, arc='data', rel=''):
         raise Refused(f'{folder}: symlinks and special files cannot be sealed')
     if rel and rel != '.git' and not rel.startswith('.git/') and (folder / '.git').exists():
         raise Refused(f'{folder} is a nested git repository: it would not be sealed; move it out')
+    if folder.is_dir() and rel != '.git' and looks_like_repository(c.name for c in folder.iterdir()):
+        raise Refused(f'{folder} is laid out as a bare git repository: move it out')
     yield folder, arc
     if folder.is_dir():
         for child in sorted(folder.iterdir()):
@@ -355,7 +381,9 @@ def verify_tar(data):
             if not (m.isreg() or m.isdir()) or not (m.name in (MANIFEST, 'data') or m.name.startswith('data/')):
                 raise Refused(f'unexpected archive member {m.name!r}')
             rel = m.name[len('data/'):] if m.name.startswith('data/') else ''
-            if rel and (not kept(rel, None) or any(p.lower() == '.git' for p in rel.split('/')[1:])):
+            parts = rel.split('/')
+            if rel and (any(p in ('', '.', '..') for p in parts) or not kept(rel, None)
+                        or any(plain(p) == '.git' for p in parts[1:])):
                 raise Refused(f'archive carries {rel}, which is never sealed: refusing it')
             if m.name == MANIFEST and m.isreg():
                 manifest = tar.extractfile(m).read().decode('utf-8')
@@ -363,6 +391,14 @@ def verify_tar(data):
                 found[m.name] = sha256(tar.extractfile(m).read())
     if manifest is None or not any(m.name == 'data' and m.isdir() for m in members):
         raise Refused('archive lacks its data directory or manifest')
+    children = {}
+    for m in members:
+        parent, _, child = m.name.rpartition('/')
+        children.setdefault(parent, []).append(child)
+    for parent, names in children.items():
+        if parent != 'data/.git' and looks_like_repository(names):
+            raise Refused(f'archive carries {parent[len("data/"):] or "a top level"} laid out as a bare git '
+                          f'repository: refusing it')
     listed = {}
     for line in manifest.split('\n')[:-1]:
         digest, _, arc = line.partition('  ')
@@ -586,7 +622,8 @@ def sync(name, folder=None, identity=None):
         return _seal(name, folder)
     raise Refused(f'{name}: the archive and {folder} both changed ({describe(changed_files(manifest, local))}). '
                   f'Open the archive elsewhere (make private-open NAME={name} DIR=<new dir>), merge it into '
-                  f'{folder}, then make private-seal NAME={name} FORCE=1')
+                  f'{folder}, then make private-seal NAME={name} FORCE=1'
+                  + ('' if folder == resolve_dir(name, None, {}) else f' DIR={folder}'))
 
 
 def status():
