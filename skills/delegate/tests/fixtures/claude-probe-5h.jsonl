@@ -1,0 +1,2 @@
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","unifiedWindows":{"five_hour":{"utilization":0.83,"resetsAt":1796745600,"status":"allowed_warning"},"seven_day":{"utilization":0.4,"resetsAt":1796720400,"status":"allowed"},"seven_day_opus":{"utilization":0.9,"resetsAt":1796720400,"status":"allowed"}}}}
+{"type":"result","is_error":false,"result":"ok"}

@@ -9,7 +9,7 @@ mkdir -p "$tmp/bin" "$tmp/home"
 cat >"$tmp/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 echo "${CLAUDE_CONFIG_DIR-UNSET}" >>"$STUB_LOG"
-echo "Current week (all models): 8% used · resets Nov 24 at 4am (America/New_York)"
+echo '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"seven_day":{"utilization":0.08,"resetsAt":1795510800}}}}'
 STUB
 chmod +x "$tmp/bin/claude"
 export STUB_LOG=$tmp/log PATH=$tmp/bin:$PATH HOME=$tmp/home CLAUDE_CONFIG_DIR=/parent/session/dir

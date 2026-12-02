@@ -17,7 +17,6 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -141,9 +140,9 @@ def kill_group(proc):
         pass
 
 
-def run(cmd, env=None, timeout=90, stop=None):
+def run(cmd, env=None, timeout=90, stop=None, cwd=None):
     """stdout and stderr together, up to the first line containing `stop` or until `timeout` seconds."""
-    proc = subprocess.Popen(cmd, env=child_env(env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    proc = subprocess.Popen(cmd, env=child_env(env), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
     watchdog = threading.Timer(timeout, kill_group, [proc])
     watchdog.start()
@@ -164,55 +163,53 @@ def no_figures(out):
     return f"error: no usage figures ({' '.join(out.split())[:80] or 'empty reply'})"
 
 
-def claude_reset(s, now):
-    """'Nov 15, 5:59am (America/New_York)' or '4am (...)' -> UTC datetime. A missing date means the next such
-    time; a missing year means the year that puts it nearest now."""
-    m = re.match(r"(?:(\w{3}) (\d+),? )?(?:at )?(\d+)(?::(\d+))?\s*(am|pm) \(([^)]+)\)", s, re.I)
-    if not m:
-        return None
-    mon, day, hour, mins, ampm, tz = m.groups()
-    tz = ZoneInfo(tz)
-    local = now.astimezone(tz)
-    hm = {"hour": int(hour) % 12 + (12 if ampm.lower() == "pm" else 0), "minute": int(mins or 0)}
-    if not mon:
-        t = local.replace(**hm, second=0, microsecond=0)
-        return (t if t > local else t + timedelta(days=1)).astimezone(timezone.utc)
-    best = None
-    for year in (local.year - 1, local.year, local.year + 1):
-        try:  # Feb 29 only exists in some years
-            t = datetime.strptime(f"{year} {mon} {day}", "%Y %b %d").replace(**hm, tzinfo=tz)
+CLAUDE_WINDOWS = {"five_hour": ("session 5h", H5), "seven_day": ("week", WEEK)}
+
+
+def parse_claude_probe(out):
+    """stream-json from a one-word headless run: its rate_limit_event carries every unified window
+    (utilization 0-1, resetsAt epoch). Windows other than five_hour/seven_day limit one model."""
+    windows, error = {}, ""
+    for line in out.splitlines():
+        try:
+            msg = json.loads(line)
         except ValueError:
             continue
-        if best is None or abs(t - local) < abs(best - local):
-            best = t
-    return best and best.astimezone(timezone.utc)
-
-
-def parse_claude(out, now):
+        if msg.get("type") == "rate_limit_event":
+            windows.update((msg.get("rate_limit_info") or {}).get("unifiedWindows") or {})
+        elif msg.get("type") == "result" and msg.get("is_error"):
+            error = str(msg.get("result") or msg.get("terminal_reason") or "")
+    if "not logged in" in error.lower():
+        return "logged out: start a session in that profile and run /login"
     pools = []
-    for m in re.finditer(r"^Current (.+?): (\d+)% used · resets (.+)$", out, re.M):
-        session = m[1] == "session"
-        name = "session 5h" if session else m[1].replace("week (", "week ").rstrip(")")
-        model = re.search(r"\((.+)\)", m[1])
-        model = model[1] if model and model[1] != "all models" else None
-        pools.append(Pool(name, 100.0 - int(m[2]), H5 if session else WEEK, claude_reset(m[3], now), model))
-    if pools:
-        return pools
-    if re.search(r"cost:", out, re.I):  # cost lines only: an API-key or logged-out config, not a subscription
-        return "no subscription usage (API key or logged out)"
-    if "using your subscription" in out:  # since late 2026 /usage in -p mode shows a breakdown but no limits
-        return "usage not reported (no limit rows)"
-    return no_figures(out)
+    for key, w in windows.items():
+        if w.get("utilization") is None:
+            continue
+        name, window = CLAUDE_WINDOWS.get(key, (key.replace("seven_day_", "week "), WEEK))
+        model = None if key in CLAUDE_WINDOWS else key.replace("seven_day_", "")
+        reset = w.get("resetsAt") and datetime.fromtimestamp(w["resetsAt"], timezone.utc)
+        pools.append(Pool(name, 100.0 * (1 - float(w["utilization"])), window, reset, model))
+    return pools or f"error: {error[:80] or 'no rate limits in claude reply'}"
+
+
+CLAUDE_PROBE = ["claude", "-p", ".", "--model", "haiku", "--output-format", "stream-json", "--verbose", "--tools", "",
+                "--system-prompt", "Reply ok", "--strict-mcp-config", "--disable-slash-commands",
+                "--no-session-persistence"]
 
 
 def claude(account, now):
     if account == "work":
         return "no quota: Vertex, billed per token (org model allow-list)"
-    env = {"CLAUDE_CODE_USE_VERTEX": "0", "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+    env = {"CLAUDE_CODE_USE_VERTEX": "0", "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+           "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
     # Always name the config dir: on macOS an unset CLAUDE_CONFIG_DIR is a separate Keychain login from an explicit
     # ~/.claude (the one cper uses), and it may be logged out.
     env["CLAUDE_CONFIG_DIR"] = f"{HOME}/.claude-per2" if account == "personal2" else f"{HOME}/.claude"
-    return parse_claude(run(["claude", "-p", "/usage", "--no-session-persistence", "--strict-mcp-config"], env), now)
+    # `/usage` in -p mode stopped printing limits in late 2026; a one-word haiku run (about $0.0004) returns them all.
+    # It runs in an empty dir so no project instructions load.
+    d = f"{HOME}/.cache/delegate/probe"
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return parse_claude_probe(run(CLAUDE_PROBE, env, cwd=d))
 
 
 def parse_codex(reply):

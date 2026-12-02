@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796720400,"rateLimitType":"seven_day","overageStatus":"rejected","isUsingOverage":false,"unifiedWindows":{"seven_day":{"utilization":0.22,"resetsAt":1796720400,"status":"allowed"}}}}
+{"type":"result","subtype":"success","is_error":false,"result":"ok"}

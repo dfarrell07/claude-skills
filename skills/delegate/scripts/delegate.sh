@@ -39,7 +39,7 @@ need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
 
 # Defaults per target (see references/models.md for what each account can use).
 case $tool:$account in
-  agy:*)       dmodels="gemini-4-argon gemini-3.8-flash" deffort=medium; dtimeout=3000 ;;  # both draw on the Gemini pools
+  agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=3000 ;;  # both draw on the Gemini pools
   codex:work)  dmodels="gpt-6.1-sol gpt-5.6-luna" deffort=high ;;    # sol needs budget; luna is the fallback
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="haiku"                    deffort=high ;;
