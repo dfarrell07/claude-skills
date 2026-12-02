@@ -31,9 +31,9 @@ You should receive a response within 48 hours.
 - Validate and sanitize all user inputs (`$ARGUMENTS`)
 - Quote all variable expansions
 - Test skills in isolated environments
-- Commit personal data only as YubiKey ciphertext in `private/` (see
-  [private/README.md](private/README.md)); `make private-check`, part of
-  `make test`, refuses anything else there
+- Commit personal data only as YubiKey ciphertext, through `make private-sync`
+  (see [private/README.md](private/README.md)); `make private-check`, part of
+  `make test`, refuses anything but the tool and the key list in `private/`
 
 ## Automated Security
 
