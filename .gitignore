@@ -13,7 +13,7 @@ package-lock.json
 .DS_Store
 Thumbs.db
 
-# Career advocate plaintext: never committed
+# Safety net: old checkouts kept career-advocate data here; never commit it
 skills/career-advocate/private/
 
 # Python
