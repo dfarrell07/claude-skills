@@ -1,4 +1,4 @@
-.PHONY: help lint test unit-test triage-test shellcheck markdownlint yamllint gitlint work-summary work-summary-test peers-test delegate-test
+.PHONY: help lint test unit-test triage-test shellcheck markdownlint yamllint gitlint work-summary work-summary-test peers-test delegate-test private-test private-check private-seal private-open
 
 help:
 	@echo "Available targets:"
@@ -14,6 +14,10 @@ help:
 	@echo "  work-summary-test - Run offline work summary regression tests"
 	@echo "  peers-test    - Run offline peers tests"
 	@echo "  delegate-test - Budget timing rules and each account's Claude config dir (offline)"
+	@echo "  private-test  - Seal/open round trip with throwaway keys (offline)"
+	@echo "  private-check - Tracked private/ files are ciphertext for recipients"
+	@echo "  private-seal  - Encrypt SRC into private/NAME.tar.gz.age (FORCE=1 replaces)"
+	@echo "  private-open  - Decrypt private/NAME.tar.gz.age into a new DEST with a YubiKey"
 
 lint: shellcheck markdownlint yamllint
 
@@ -22,7 +26,7 @@ test: lint unit-test
 unit-test:
 	@echo "Running cve-agent unit tests..."
 	@bash skills/cve-agent/scripts/test.sh --level 1
-	@$(MAKE) triage-test work-summary-test peers-test delegate-test
+	@$(MAKE) triage-test work-summary-test peers-test delegate-test private-test private-check
 
 triage-test:
 	@python3 skills/personal-jira-triage/tests/test_triage.py
@@ -59,3 +63,17 @@ peers-test:
 delegate-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_budget.py
 	@bash skills/delegate/tests/test_config_dir.sh
+
+private-test:
+	@PYTHONDONTWRITEBYTECODE=1 python3 -I private/test_private.py
+
+private-check:
+	@python3 -I private/private.py check
+
+private-seal:
+	@test -n "$(NAME)" && test -n "$(SRC)" || { echo "usage: make private-seal NAME=<name> SRC=<dir> [FORCE=1]" >&2; exit 2; }
+	@python3 -I private/private.py seal "$(NAME)" "$(SRC)" $(if $(FORCE),--force)
+
+private-open:
+	@test -n "$(NAME)" && test -n "$(DEST)" || { echo "usage: make private-open NAME=<name> DEST=<new dir>" >&2; exit 2; }
+	@python3 -I private/private.py open "$(NAME)" "$(DEST)"

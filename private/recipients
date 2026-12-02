@@ -1,0 +1,6 @@
+# Public age recipients of the owner's enrolled YubiKeys: the same list as the Health repository's recipients.
+# Every archive here is sealed to every key below. After adding or removing a key, reseal each archive (--force).
+age1yubikey1q2w3v992x0wl3y27x7y9fvnv7pxyvc294wrwsg9u2zeqgmlm8mn9g5ah6r5
+age1yubikey1q2tzlcs204nlwptqxqfr7askqcd70ctzj0qqfltgy3ht6gtt23hmqxdf052
+age1yubikey1qfa8tzcvvcezscle6p0u408800v6072zlhvt98r283f8q4j5ngj3y2yn5qg
+age1yubikey1qddztp23dqp8sjqdfrhjr9key4nm39g2a2244muks2syxmvuhkerqajmtgg
