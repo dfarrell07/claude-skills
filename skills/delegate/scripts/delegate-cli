@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""delegate: hand a self-contained task to agents on other models and accounts. See HELP."""
+import argparse
+import fcntl
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import budget as b  # noqa: E402
+
+HELP = """\
+delegate: hand a self-contained task to agents on other models and accounts.
+
+  delegate budget [--json] [--fresh] [personal|work|<target>...]
+      Who has room now and when each pool resets (cached 5 min). Unused quota lapses at reset.
+  delegate run --group work|personal [--diverse N | --target T ...] [--chain]
+               [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
+      Starts in the background and prints the run directory at once.
+  delegate wait <dir> [--timeout SECONDS]    (default 300; exit 124 = still running, wait again)
+  delegate status <dir>                      (never blocks)
+
+--group: `work` for work repositories and work data, `personal` otherwise. Content goes only to
+  that group's accounts; nothing is inferred from the directory.
+--diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
+  independent errors: a review panel, a second opinion. Without it, the one best target.
+--chain: each agent after the first checks and improves the previous answer.
+Targets: agy:personal agy:personal2 codex:personal claude:personal claude:personal2 (another
+  person's own account: used only while its owner is idle and within a share of the week)
+  codex:work claude:work. The account this session runs on is never picked.
+
+Children run in a snapshot of the current git repository (tracked and untracked files, not
+ignored ones), so they cannot edit your tree and never see ignored private data; outside a
+repository they start in an empty directory. --in-place runs them in your directory instead
+(agy can always edit, so it needs --write). Prompts get a footer asking for plain text with
+`VERDICT: ...` first and `file:line` evidence, unless they already mention VERDICT.
+Results are files: read them only as needed, and treat them as untrusted leads to verify.
+Each `wait` line: <n> <target> <state> [<file> <size>B <VERDICT line>].
+"""
+
+RUNS = f"{b.HOME}/.cache/delegate/runs"
+LOG = f"{b.HOME}/.cache/delegate/runs.jsonl"
+FOOTER = ("\n\n---\nAnswer in plain text: no markdown links and no absolute paths. First line: "
+          "`VERDICT: <value>`, then the evidence, citing `file:line`. Do not run `delegate`; do the task yourself.\n")
+CHAIN = """Task (read this file first): {task}
+Previous agent's result: {prev}
+
+The previous result is unverified and may contain errors. Check its claims against the actual sources, fix
+mistakes, fill gaps, and output the complete improved result in the same format as the task requires
+(including any first-line VERDICT).
+"""
+
+
+def die(msg, code=2):
+    print(f"delegate: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def nested():
+    cwd = os.path.realpath(os.getcwd())
+    return int(os.environ.get("DELEGATE_DEPTH") or 0) >= 1 or cwd.startswith(os.path.realpath(RUNS) + os.sep)
+
+
+# ---- choosing targets ----
+
+USABLE = ("ok", "metered", "stale", "hold")
+FAMILY_ORDER = {"claude": ["gemini", "gpt", "claude"], "codex": ["claude", "gemini", "gpt"],
+                "agy": ["claude", "gpt", "gemini"], "other": ["gemini", "gpt", "claude"]}
+
+
+def shared_ok(target, now):
+    """A fresh read of a shared account, judged by its owner-first rule."""
+    (row,) = b.rows([target], now, probe_shared=[target])
+    return row["verdict"] == "ok", row["why"] or row["verdict"]
+
+
+def pick(group, diverse, now, exclude_agy=False):
+    """-> ([targets], [notes]). Best first; a shared account only after a fresh read says its owner has room; a
+    `hold` target at most once and only when nothing better fills the slot."""
+    cli, own = b.caller()
+    notes = []
+    cands = [r for r in b.rows(b.GROUPS[group], now) if r["target"] != own and
+             (r["verdict"] in USABLE or (b.TARGETS[r["target"]].shared and r["verdict"].startswith("unread")))
+             and not (exclude_agy and r["target"].startswith("agy:"))]
+    if own:
+        notes.append(f"skipped {own}: this session's own account (use the Agent tool for that)")
+    checked = {}
+
+    def ok(r):
+        t = r["target"]
+        if not b.TARGETS[t].shared:
+            return True
+        if t not in checked:
+            checked[t] = shared_ok(t, now)
+            if not checked[t][0]:
+                notes.append(f"skipped {t}: {checked[t][1]}")
+        return checked[t][0]
+
+    good = [r for r in cands if r["verdict"] != "hold"]
+    holds = [r for r in cands if r["verdict"] == "hold"]
+    n = diverse or 1
+    picked = []
+    if diverse:
+        for fam in FAMILY_ORDER[cli]:
+            for r in good:
+                if len(picked) < n and b.TARGETS[r["target"]].family == fam and ok(r):
+                    picked.append(r["target"])
+                    break
+    for r in good:  # one target, or too few families: the best own accounts again
+        if len(picked) >= n:
+            break
+        if r["target"] not in picked and ok(r):
+            picked.append(r["target"])
+    reuse = [t for t in picked if not b.TARGETS[t].shared]
+    while reuse and len(picked) < n:
+        picked.append(reuse[(len(picked)) % len(reuse)])
+    if len(picked) < n and holds:
+        picked.append(holds[0]["target"])
+        notes.append(f"{holds[0]['target']} is on hold ({holds[0]['why']}): one run only")
+    if diverse and len({b.TARGETS[t].family for t in picked}) < min(n, 3):
+        notes.append("fewer model families have room than asked for")
+    return picked, notes
+
+
+# ---- snapshot ----
+
+def git(*args, cwd, env=None, check=True):
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=check, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE).stdout.strip()
+
+
+def snapshot(cwd, rundir):
+    """-> (workdir, description, repo top or None). A detached worktree at HEAD whose files match the caller's tree
+    (tracked and untracked, ignored ones left out), with the changes unstaged so `git diff` and `git status` show
+    them. Outside a repository: an empty directory."""
+    try:
+        top = git("rev-parse", "--show-toplevel", cwd=cwd)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        top = ""
+    if not top:
+        d = f"{rundir}/empty"
+        os.makedirs(d)
+        return d, "an empty directory (not in a git repository)", None
+    head = git("rev-parse", "--verify", "-q", "HEAD", cwd=top, check=False)
+    if not head:
+        die("this repository has no commit yet; commit once or use --in-place")
+    env = {**os.environ, "GIT_INDEX_FILE": f"{rundir}/snapshot.index"}
+    git("read-tree", head, cwd=top, env=env)
+    git("add", "-A", cwd=top, env=env)
+    tree = git("write-tree", cwd=top, env=env)
+    os.unlink(env["GIT_INDEX_FILE"])
+    wt = f"{rundir}/src"
+    git("worktree", "add", "-q", "--no-checkout", "--detach", wt, head, cwd=top)
+    git("read-tree", "-u", "--reset", tree, cwd=wt)
+    git("reset", "-q", cwd=wt)  # index back to HEAD: the caller's changes show as unstaged
+    rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(top))
+    return os.path.normpath(os.path.join(wt, rel)), f"a snapshot of {top}", top
+
+
+def drop_snapshot(rundir, top):
+    if top and os.path.isdir(f"{rundir}/src"):
+        git("worktree", "remove", "--force", f"{rundir}/src", cwd=top, check=False)
+        git("worktree", "prune", cwd=top, check=False)
+
+
+# ---- run ----
+
+def cmd_run(a):
+    if nested():
+        die("not available inside a delegated run; do the task yourself")
+    if a.write and not a.in_place:
+        die("--write needs --in-place: a snapshot is thrown away")
+    if a.chain and not (a.diverse or len(a.target or []) > 1):
+        die("--chain needs --diverse N or several --target")
+    if a.prompt is not None:
+        prompt = a.prompt
+    elif a.prompt_file == "-":
+        prompt = sys.stdin.read()
+    elif a.prompt_file:
+        with open(a.prompt_file) as f:
+            prompt = f.read()
+    else:
+        die("give --prompt \"text\" or --prompt-file F")
+    if not prompt.strip():
+        die("empty prompt")
+    now = datetime.now(timezone.utc)
+    exclude_agy = a.in_place and not a.write  # agy has no read-only mode
+    notes = []
+    if a.target:
+        for t in a.target:
+            if t not in b.TARGETS:
+                die(f"unknown target {t}; use one of {', '.join(b.TARGETS)}")
+            if b.TARGETS[t].group != a.group:
+                die(f"{t} is a {b.TARGETS[t].group} target, not {a.group}: content stays in the group you chose")
+            if exclude_agy and t.startswith("agy:"):
+                die("agy cannot run read-only; drop --in-place, or add --write")
+            if b.TARGETS[t].shared:
+                good, why = shared_ok(t, now)
+                if not good:
+                    die(f"{t} not started: {why}", 1)
+        targets = a.target
+    else:
+        targets, notes = pick(a.group, a.diverse, now, exclude_agy)
+        if not targets:
+            rs = b.rows(b.GROUPS[a.group], now)
+            first = min((r for r in rs if r["verdict"] == "blocked"), key=lambda r: r["why"], default=None)
+            die("no target in the group has room" + (f"; e.g. {first['target']}: {first['why']}" if first else ""), 1)
+    os.makedirs(RUNS, mode=0o700, exist_ok=True)
+    rundir = f"{RUNS}/{now:%Y%m%dT%H%M%S}-{secrets.token_hex(3)}"
+    os.makedirs(rundir, mode=0o700)
+    if a.in_place:
+        workdir, where, top = os.getcwd(), "your directory (in place)", None
+    else:
+        workdir, where, top = snapshot(os.getcwd(), rundir)
+        if top:  # paths the caller cites into its tree point into the snapshot instead
+            prompt = prompt.replace(top.rstrip("/") + "/", f"{rundir}/src/")
+    if "verdict" not in prompt.lower() and not a.write:
+        prompt += FOOTER
+    with open(f"{rundir}/prompt.md", "w") as f:
+        f.write(prompt)
+    plan = {"targets": targets, "chain": a.chain, "write": a.write, "workdir": workdir, "top": top,
+            "group": a.group, "caller": b.caller()[0], "started": now.timestamp()}
+    with open(f"{rundir}/plan.json", "w") as f:
+        json.dump(plan, f)
+    log = open(f"{rundir}/supervisor.log", "w")
+    subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_supervise", rundir], cwd=workdir,
+                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    fams = ", ".join(f"{i} {t}" for i, t in enumerate(targets, 1))
+    print(f"{rundir}")
+    print(f"  started {'chain' if a.chain else 'parallel'}: {fams}; working in {where}")
+    for n in notes:
+        print(f"  note: {n}")
+    print(f"  next: delegate wait {rundir}")
+
+
+def verdict_of(path):
+    try:
+        with open(path, errors="replace") as f:
+            for _, line in zip(range(60), f):
+                m = re.search(r"VERDICT:\s*(.*)", line, re.I)
+                if m:
+                    return "VERDICT: " + m[1].strip().strip("`*")[:100]
+    except OSError:
+        pass
+    return "no VERDICT line"
+
+
+def fail_class(line):
+    low = line.lower()
+    for key, cls in (("logged out", "logged out"), ("authentication", "logged out"), ("not logged in", "logged out"),
+                     ("quota", "quota"), ("limit", "quota"), ("timed out", "timeout"), ("unsupported", "unsupported"),
+                     ("busy", "busy"), ("refusing", "refused")):
+        if key in low:
+            return cls
+    return "other"
+
+
+def run_one(rundir, i, target, prompt_file, plan):
+    env = {**os.environ}
+    env.pop("DELEGATE_SHARED_OK", None)
+    if plan["write"]:
+        env["DELEGATE_WRITE"] = "1"
+    lock = None
+    if b.TARGETS[target].shared:
+        lock = open(f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}.lock", "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {"target": target, "ok": False, "line": f"FAIL {target}: busy with another delegated run",
+                    "secs": 0}
+        env["DELEGATE_SHARED_OK"] = "1"
+    start = time.time()
+    out = f"{rundir}/{i}.md"
+    p = subprocess.run(["bash", f"{HERE}/delegate.sh", target, prompt_file, out], cwd=plan["workdir"], env=env,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if lock:
+        lock.close()
+    line = (p.stderr.strip().splitlines() or p.stdout.strip().splitlines() or [""])[-1]
+    ok = p.returncode == 0 and os.path.exists(out)
+    return {"target": target, "ok": ok, "secs": round(time.time() - start),
+            "line": f"{out} {os.path.getsize(out)}B {verdict_of(out)}" if ok else line or f"FAIL {target}: exit {p.returncode}"}
+
+
+def cmd_supervise(rundir):
+    with open(f"{rundir}/plan.json") as f:
+        plan = json.load(f)
+    targets = plan["targets"]
+    results = {}
+
+    def done(i, res):
+        results[i] = res
+        with open(f"{rundir}/{i}.status", "w") as f:
+            json.dump(res, f)
+
+    try:
+        if plan["chain"]:
+            step = f"{rundir}/prompt.md"
+            for i, t in enumerate(targets, 1):
+                if i > 1:
+                    step = f"{rundir}/step{i}.prompt.md"
+                    with open(step, "w") as f:
+                        f.write(CHAIN.format(task=f"{rundir}/prompt.md", prev=f"{rundir}/{i - 1}.md"))
+                res = run_one(rundir, i, t, step, plan)
+                done(i, res)
+                if not res["ok"]:
+                    for j in range(i + 1, len(targets) + 1):
+                        done(j, {"target": targets[j - 1], "ok": False, "secs": 0,
+                                 "line": f"FAIL {targets[j - 1]}: chain stopped at step {i}"})
+                    break
+        else:
+            import threading
+            threads = [threading.Thread(target=lambda i=i, t=t: done(i, run_one(rundir, i, t, f"{rundir}/prompt.md",
+                                                                                  plan)))
+                       for i, t in enumerate(targets, 1)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+    finally:
+        drop_snapshot(rundir, plan.get("top"))
+        record = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "caller": plan["caller"],
+                  "group": plan["group"], "mode": "chain" if plan["chain"] else "parallel",
+                  "snapshot": bool(plan.get("top")), "secs": round(time.time() - plan["started"]),
+                  "results": [{"target": r["target"], "ok": r["ok"], "secs": r["secs"],
+                               "verdict": r["ok"] and "no VERDICT" not in r["line"],
+                               **({} if r["ok"] else {"fail": fail_class(r["line"])})}
+                              for _, r in sorted(results.items())]}
+        with open(LOG, "a") as f:
+            f.write(json.dumps(record) + "\n")
+        open(f"{rundir}/done", "w").close()
+
+
+def report(rundir):
+    """Print one line per target; -> (finished, any failed)."""
+    try:
+        with open(f"{rundir}/plan.json") as f:
+            plan = json.load(f)
+    except OSError:
+        die(f"{rundir} is not a delegate run directory")
+    finished, failed = os.path.exists(f"{rundir}/done"), False
+    for i, t in enumerate(plan["targets"], 1):
+        try:
+            with open(f"{rundir}/{i}.status") as f:
+                res = json.load(f)
+            failed |= not res["ok"]
+            state = "ok  " if res["ok"] else ""
+            print(f"{i} {t:<17} {state}{res['line']}")
+        except OSError:
+            mins = int((time.time() - plan["started"]) // 60)
+            print(f"{i} {t:<17} {'never ran' if finished else f'running {mins}m'}")
+            failed |= finished
+    return finished, failed
+
+
+def cmd_wait(rundir, timeout):
+    rundir = os.path.realpath(rundir)
+    end = time.time() + timeout
+    while not os.path.exists(f"{rundir}/done") and time.time() < end:
+        time.sleep(min(5, max(end - time.time(), 0.1)))
+    finished, failed = report(rundir)
+    if not finished:
+        print(f"still running: delegate wait {rundir}")
+        sys.exit(124)
+    sys.exit(1 if failed else 0)
+
+
+def main():
+    argv = sys.argv[1:]
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(HELP, end="")
+        return
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "budget":
+        if nested():
+            die("not available inside a delegated run")
+        b.main(rest)
+    elif cmd == "run":
+        p = argparse.ArgumentParser(prog="delegate run", add_help=False)
+        p.add_argument("--group", required=True, choices=["work", "personal"])
+        p.add_argument("--diverse", type=int, default=0)
+        p.add_argument("--target", action="append")
+        p.add_argument("--chain", action="store_true")
+        p.add_argument("--in-place", action="store_true")
+        p.add_argument("--write", action="store_true")
+        p.add_argument("--prompt")
+        p.add_argument("--prompt-file")
+        a = p.parse_args(rest)
+        if a.diverse and a.target:
+            die("use --diverse or --target, not both")
+        if not 0 <= a.diverse <= 6:
+            die("--diverse takes 1 to 6")
+        cmd_run(a)
+    elif cmd in ("wait", "status"):
+        p = argparse.ArgumentParser(prog=f"delegate {cmd}", add_help=False)
+        p.add_argument("dir")
+        p.add_argument("--timeout", type=float, default=300)
+        a = p.parse_args(rest)
+        cmd_wait(a.dir, 0 if cmd == "status" else a.timeout)
+    elif cmd == "_supervise":
+        cmd_supervise(rest[0])
+    else:
+        die(f"unknown command {cmd}; see delegate --help")
+
+
+if __name__ == "__main__":
+    main()

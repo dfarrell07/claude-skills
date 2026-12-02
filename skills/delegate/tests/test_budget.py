@@ -85,11 +85,57 @@ class Assess(unittest.TestCase):
         self.assertEqual(b.assess([week(10, 2 * H)], NOW, orchestrator=True)[0], "ok")  # ends near zero
 
 
+class Shared(unittest.TestCase):
+    """Another person's account: totals only, owner idle, inside a share of the week that grows as it passes."""
+
+    def test_idle_owner_early_in_the_week(self):
+        verdict, _, why = b.shared_assess([week(90, b.WEEK - H)], NOW)  # no 5h window: none open, owner idle
+        self.assertEqual(verdict, "ok")
+        self.assertIn("10% used of a 25% share", why)
+
+    def test_owner_working_blocks(self):
+        verdict, _, why = b.shared_assess([five(79, 3 * H), week(95, b.WEEK - H)], NOW)
+        self.assertEqual(verdict, "blocked")
+        self.assertIn("owner active", why)
+        self.assertEqual(b.shared_assess([five(80, 3 * H), week(95, b.WEEK - H)], NOW)[0], "ok")
+
+    def test_share_grows_through_the_week(self):
+        self.assertEqual(b.shared_assess([week(70, b.WEEK - H)], NOW)[0], "blocked")  # 30% used on day 1
+        self.assertEqual(b.shared_assess([week(55, b.WEEK / 2)], NOW)[0], "ok")       # 45% of a 50% share
+        self.assertEqual(b.shared_assess([week(45, b.WEEK / 2)], NOW)[0], "blocked")
+        self.assertEqual(b.shared_assess([week(30, H)], NOW)[0], "ok")                # last hour: up to 75%
+        self.assertEqual(b.shared_assess([week(20, H)], NOW)[0], "blocked")           # owner keeps a quarter
+
+    def test_fails_closed_without_a_weekly_reading(self):
+        self.assertEqual(b.shared_assess([], NOW)[0], "blocked")
+        self.assertEqual(b.shared_assess([five(100, b.H5)], NOW)[0], "blocked")
+        self.assertEqual(b.shared_assess([b.Pool("week", 90, b.WEEK, None)], NOW)[0], "blocked")
+
+    def test_a_model_only_window_is_not_the_account(self):
+        opus = b.Pool("week opus", 5, b.WEEK, NOW + b.WEEK - H, "opus")
+        self.assertEqual(b.shared_assess([week(95, b.WEEK - H), opus], NOW)[0], "ok")
+
+    def test_caller_on_the_shared_account_gets_the_stricter_rule(self):
+        pools = [five(70, 2 * H), week(95, b.WEEK - H)]  # 30% used: over the shared limit already
+        self.assertEqual(b.judge("claude:personal2", pools, NOW)[0], "blocked")
+        pools = [week(80, timedelta(days=6))]  # inside the owner's share, but behind this session's own pace line
+        self.assertEqual(b.judge("claude:personal2", pools, NOW, own="claude:personal2")[0], "hold")
+
+
 class Order(unittest.TestCase):
     def test_verdict_then_ratio(self):
         got = b.order([("a", "hold", 0.5, ""), ("b", "ok", 1.1, ""), ("c", "blocked", None, ""),
-                       ("d", "ok", 3.0, ""), ("e", "not set up", None, "")])
-        self.assertEqual([x[0] for x in got], ["d", "b", "a", "c", "e"])
+                       ("d", "ok", 3.0, ""), ("e", "not set up", None, ""), ("f", "metered", None, "")])
+        self.assertEqual([x[0] for x in got], ["d", "b", "f", "a", "c", "e"])
+
+    def test_own_accounts_before_a_shared_one(self):
+        got = b.order([("claude:personal2", "ok", 5.0, ""), ("claude:personal", "ok", 1.0, "")])
+        self.assertEqual([x[0] for x in got], ["claude:personal", "claude:personal2"])
+
+    def test_org_billed_targets_are_routable(self):
+        self.assertEqual(b.judge("codex:work", "no usage source: API-key auth", NOW)[0], "metered")
+        self.assertEqual(b.judge("claude:work", "no quota: Vertex", NOW)[0], "metered")
+        self.assertTrue(b.judge("agy:personal2", "logged out: x", NOW)[0].startswith("logged out"))
 
 
 class Local(unittest.TestCase):
@@ -111,6 +157,35 @@ class Local(unittest.TestCase):
         self.assertFalse(b.kick("personal"))  # rerun right after: the pool still reads unstarted
         self.assertTrue(b.kick("personal2"))
         self.assertEqual(len(launched), 2)
+
+    def test_caller_is_the_innermost_cli(self):
+        for k in ("CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT"):
+            os.environ.pop(k, None)
+        os.environ["CLAUDE_CONFIG_DIR"] = f"{self.tmp}/.claude"
+        self.assertEqual(b.caller(), ("other", None))
+        os.environ["CLAUDECODE"] = "1"
+        self.assertEqual(b.caller(), ("claude", "claude:personal"))
+        os.environ["CODEX_THREAD_ID"] = "t"  # codex started from a Claude session's shell
+        self.assertEqual(b.caller(), ("codex", None))
+        os.environ["ANTIGRAVITY_AGENT"] = "1"
+        self.assertEqual(b.caller(), ("agy", None))
+
+    def test_readings_are_cached_and_a_shared_account_is_never_read_unasked(self):
+        calls = []
+        b.collect, saved = (lambda t, now: calls.append(t) or [week(50, b.WEEK)]), b.collect
+        try:
+            got = b.readings(["codex:personal", "claude:personal2"], NOW)
+            self.assertEqual(calls, ["codex:personal"])
+            self.assertTrue(got["claude:personal2"][0].startswith("unread"))
+            b.readings(["codex:personal"], NOW + timedelta(minutes=4))
+            self.assertEqual(calls, ["codex:personal"])  # cached
+            b.readings(["codex:personal"], NOW + timedelta(minutes=6))
+            self.assertEqual(calls, ["codex:personal"] * 2)  # expired
+            got = b.readings(["claude:personal2"], NOW, probe_shared=["claude:personal2"])
+            self.assertEqual(calls[-1], "claude:personal2")
+            self.assertEqual(got["claude:personal2"][0][0].left, 50)
+        finally:
+            b.collect = saved
 
     def test_orchestrator_account(self):
         for env, want in [({"CLAUDE_CONFIG_DIR": f"{self.tmp}/.claude"}, "personal"),

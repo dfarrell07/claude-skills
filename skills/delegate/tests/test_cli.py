@@ -1,0 +1,205 @@
+"""delegate-cli: target choice, snapshots, refusals and wait, offline (stub readings, a throwaway repository)."""
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(HERE, "..", "scripts")
+sys.path.insert(0, SCRIPTS)
+_loader = importlib.machinery.SourceFileLoader("delegate_cli", os.path.join(SCRIPTS, "delegate-cli"))
+_spec = importlib.util.spec_from_loader("delegate_cli", _loader)
+cli = importlib.util.module_from_spec(_spec)
+_loader.exec_module(cli)
+b = cli.b
+
+NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
+
+
+def row(target, verdict="ok", r=1.0, why=""):
+    return {"target": target, "verdict": verdict, "r": r, "why": why, "age": 0, "pools": [], "own": False}
+
+
+class Pick(unittest.TestCase):
+    def setUp(self):
+        self.saved = b.rows, b.caller, cli.shared_ok
+        self.shared = (True, "shared: fine")
+        cli.shared_ok = lambda t, now: self.shared
+        self.as_caller("claude", "claude:personal")
+
+    def tearDown(self):
+        b.rows, b.caller, cli.shared_ok = self.saved
+
+    def as_caller(self, cli_name, own=None):
+        b.caller = lambda: (cli_name, own)
+
+    def readings(self, rows):
+        b.rows = lambda targets, now, *a, **k: [r for r in rows if r["target"] in targets]
+
+    def test_best_single_target_never_the_callers_own_account(self):
+        self.readings([row("claude:personal", r=9), row("agy:personal", r=1.2), row("codex:personal", r=1.1)])
+        got, notes = cli.pick("personal", 0, NOW)
+        self.assertEqual(got, ["agy:personal"])
+        self.assertIn("this session's own account", notes[0])
+
+    def test_diverse_fills_other_families_first(self):
+        rows = [row("agy:personal"), row("codex:personal"), row("claude:personal"),
+                row("claude:personal2", "unread: x")]
+        self.readings(rows)
+        self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal", "codex:personal", "claude:personal2"])
+        self.as_caller("codex")
+        self.assertEqual(cli.pick("personal", 3, NOW)[0], ["claude:personal", "agy:personal", "codex:personal"])
+
+    def test_shared_account_only_after_a_fresh_check(self):
+        self.readings([row("agy:personal"), row("claude:personal2", "unread: x")])
+        self.shared = (False, "shared: owner active")
+        got, notes = cli.pick("personal", 2, NOW)
+        self.assertEqual(got, ["agy:personal", "agy:personal"])  # repeat an own account, never the shared one
+        self.assertTrue(any("owner active" in n for n in notes))
+
+    def test_hold_only_when_nothing_else_and_once(self):
+        self.readings([row("agy:personal", "blocked"), row("codex:personal", "hold", 0.5, "behind")])
+        got, notes = cli.pick("personal", 2, NOW)
+        self.assertEqual(got, ["codex:personal"])
+        self.assertTrue(any("on hold" in n for n in notes))
+
+    def test_work_group_routes_to_metered_targets(self):
+        self.as_caller("other")
+        self.readings([row("codex:work", "metered", None), row("claude:work", "metered", None)])
+        self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:work"])  # caller "other": gemini, gpt, claude order
+
+    def test_in_place_read_only_excludes_agy(self):
+        self.readings([row("agy:personal", r=5), row("codex:personal")])
+        self.assertEqual(cli.pick("personal", 0, NOW, exclude_agy=True)[0], ["codex:personal"])
+
+
+class Snapshot(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.repo = f"{self.tmp}/repo"
+        os.makedirs(f"{self.repo}/sub")
+        g = lambda *a: subprocess.run(["git", "-C", self.repo, *a], check=True, capture_output=True)
+        g("init", "-q")
+        for name, text in (("kept.txt", "old\n"), ("gone.txt", "x\n"), (".gitignore", "secret.txt\n"),
+                           ("sub/a.txt", "a\n")):
+            with open(f"{self.repo}/{name}", "w") as f:
+                f.write(text)
+        g("add", "-A")
+        g("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init")
+        with open(f"{self.repo}/kept.txt", "w") as f:
+            f.write("new\n")
+        os.unlink(f"{self.repo}/gone.txt")
+        for name in ("new.txt", "secret.txt"):
+            with open(f"{self.repo}/{name}", "w") as f:
+                f.write(name)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_untracked_and_changed_files_but_no_ignored_ones(self):
+        rundir = f"{self.tmp}/run"
+        os.makedirs(rundir)
+        workdir, where, top = cli.snapshot(f"{self.repo}/sub", rundir)
+        src = f"{rundir}/src"
+        self.assertEqual(workdir, f"{src}/sub")
+        self.assertEqual(os.path.realpath(top), os.path.realpath(self.repo))
+        with open(f"{src}/kept.txt") as f:
+            self.assertEqual(f.read(), "new\n")
+        self.assertTrue(os.path.exists(f"{src}/new.txt"))
+        self.assertFalse(os.path.exists(f"{src}/secret.txt"))
+        self.assertFalse(os.path.exists(f"{src}/gone.txt"))
+        diff = subprocess.run(["git", "-C", src, "status", "--porcelain"], capture_output=True, text=True).stdout
+        self.assertIn(" M kept.txt", diff)  # changes show as unstaged, as in the caller's tree
+        self.assertIn(" D gone.txt", diff)
+        self.assertIn("?? new.txt", diff)
+        # The caller's own tree and index are untouched.
+        st = subprocess.run(["git", "-C", self.repo, "status", "--porcelain"], capture_output=True, text=True).stdout
+        self.assertIn(" M kept.txt", st)
+        cli.drop_snapshot(rundir, top)
+        self.assertFalse(os.path.exists(src))
+        wts = subprocess.run(["git", "-C", self.repo, "worktree", "list"], capture_output=True, text=True).stdout
+        self.assertEqual(len(wts.splitlines()), 1)
+
+    def test_outside_a_repository_an_empty_directory(self):
+        os.makedirs(f"{self.tmp}/plain")
+        rundir = f"{self.tmp}/run2"
+        os.makedirs(rundir)
+        workdir, where, top = cli.snapshot(f"{self.tmp}/plain", rundir)
+        self.assertIsNone(top)
+        self.assertEqual(os.listdir(workdir), [])
+
+
+class Refusals(unittest.TestCase):
+    def run_cli(self, *args, env=None, cwd=None):
+        return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
+                              capture_output=True, text=True, env={**os.environ, **(env or {})}, cwd=cwd)
+
+    def test_nested_run_is_refused(self):
+        p = self.run_cli("run", "--group", "personal", "--prompt", "x", env={"DELEGATE_DEPTH": "1"})
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("inside a delegated run", p.stderr)
+
+    def test_group_is_required_and_kept(self):
+        p = self.run_cli("run", "--prompt", "x")
+        self.assertEqual(p.returncode, 2)
+        p = self.run_cli("run", "--group", "personal", "--target", "codex:work", "--prompt", "x")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("work target", p.stderr)
+
+    def test_write_needs_in_place_and_agy_cannot_be_read_only_in_place(self):
+        p = self.run_cli("run", "--group", "personal", "--write", "--prompt", "x")
+        self.assertIn("--write needs --in-place", p.stderr)
+        p = self.run_cli("run", "--group", "personal", "--in-place", "--target", "agy:personal", "--prompt", "x")
+        self.assertIn("agy cannot run read-only", p.stderr)
+
+
+class Wait(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        with open(f"{self.dir}/plan.json", "w") as f:
+            json.dump({"targets": ["agy:personal", "codex:personal"], "started": 0}, f)
+        with open(f"{self.dir}/1.status", "w") as f:
+            json.dump({"target": "agy:personal", "ok": True, "line": "x/1.md 3B VERDICT: ok"}, f)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def wait(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
+            cli.cmd_wait(self.dir, 0)
+        return e.exception.code, out.getvalue()
+
+    def test_still_running_is_124_with_partial_results(self):
+        code, out = self.wait()
+        self.assertEqual(code, 124)
+        self.assertIn("VERDICT: ok", out)
+        self.assertIn("running", out)
+
+    def test_finished_exit_reflects_failures(self):
+        with open(f"{self.dir}/2.status", "w") as f:
+            json.dump({"target": "codex:personal", "ok": False, "line": "FAIL codex:personal: quota"}, f)
+        open(f"{self.dir}/done", "w").close()
+        self.assertEqual(self.wait()[0], 1)
+        with open(f"{self.dir}/2.status", "w") as f:
+            json.dump({"target": "codex:personal", "ok": True, "line": "y"}, f)
+        self.assertEqual(self.wait()[0], 0)
+
+    def test_verdict_and_failure_classes(self):
+        with open(f"{self.dir}/a.md", "w") as f:
+            f.write("thinking...\n**VERDICT: `REAL`**\n")
+        self.assertEqual(cli.verdict_of(f"{self.dir}/a.md"), "VERDICT: REAL")
+        self.assertEqual(cli.fail_class("FAIL agy:personal: Authentication required"), "logged out")
+        self.assertEqual(cli.fail_class("FAIL codex:personal: You have hit your limit"), "quota")
+
+
+if __name__ == "__main__":
+    unittest.main()

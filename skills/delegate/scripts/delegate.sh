@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one prompt on one agent CLI under one account; write the final answer to a file.
 # Usage: delegate.sh <tool>:<account> <prompt-file> [out-file]
-#   tool:    agy | codex (claude is refused unless DELEGATE_ALLOW_CLAUDE=1)
+#   tool:    agy | codex | claude
 #   account: work | personal | personal2
 # Prints only the output path and size, so callers never pay for the answer
 # until they choose to read it. On failure prints FAIL, leaves no out-file and
@@ -9,7 +9,8 @@
 # Optional env:
 #   DELEGATE_MODEL, DELEGATE_EFFORT (low|medium|high|xhigh|max). Unset: per-target defaults
 #     below, trying fallback models in order. Setting DELEGATE_MODEL uses only that model.
-#   DELEGATE_ALLOW_CLAUDE=1   claude targets are refused unless set: claude orchestrates, delegate is for weaker models
+#   DELEGATE_SHARED_OK=1   set only by `delegate run` after it checks a shared account's headroom (claude:personal2)
+#   DELEGATE_MAX_USD   spend cap for a shared-account run (default 1)
 #   DELEGATE_WRITE=1   allow edits (default read-only; agy always runs with edits allowed)
 #   DELEGATE_TIMEOUT   seconds before the run is killed (default 1800; agy 3000, since high effort takes ~17 min)
 set -Eeuo pipefail
@@ -20,8 +21,14 @@ prompt_file=${2:?prompt file}
 [[ $target == *:* ]] || { echo "target must be <tool>:<account>" >&2; exit 2; }
 [[ -r $prompt_file ]] || { echo "cannot read $prompt_file" >&2; exit 2; }
 tool=${target%%:*} account=${target#*:}
-[[ $tool != claude || ${DELEGATE_ALLOW_CLAUDE:-} == 1 ]] || {
-  echo "refusing claude target $target: claude runs delegate, it is not a sub-agent. Set DELEGATE_ALLOW_CLAUDE=1 only if the user named it" >&2; exit 2; }
+# A delegated agent never delegates again: depth is passed down, and children also find a refusing `delegate` first
+# on PATH in case their CLI drops the variable.
+((${DELEGATE_DEPTH:-0} < 1)) || { echo "refusing: already inside a delegated run" >&2; exit 2; }
+# claude:personal2 is another person's own account: only `delegate run` may start it, after its owner-first checks.
+shared=''; [[ $target == claude:personal2 ]] && shared=1
+[[ -z $shared || ${DELEGATE_SHARED_OK:-} == 1 ]] || {
+  echo "refusing $target: a shared account is started only by \`delegate run\`, which checks its owner's headroom" >&2; exit 2; }
+[[ -z $shared || -z ${DELEGATE_WRITE:-} ]] || { echo "refusing $target: shared-account runs are read-only" >&2; exit 2; }
 out=${3:-$(mktemp "${TMPDIR:-/tmp}/delegate-${tool}-${account}-XXXXXX.md")}
 err="$out.err"
 mkdir -p "$(dirname "$out")"
@@ -43,10 +50,21 @@ case $tool:$account in
   codex:work)  dmodels="gpt-6.1-sol gpt-5.6-luna" deffort=high ;;    # sol needs budget; luna is the fallback
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="haiku"                    deffort=high ;;
+  claude:personal2) dmodels="claude-sonnet-5-5"   deffort=low; dtimeout=900 ;;  # shared: short and cheap
   claude:*)    dmodels="claude-sonnet-5-5"        deffort=medium ;;
   *)           unsupported "unknown tool" ;;
 esac
 timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-1800}}
+[[ -z $shared ]] || ((timeout_s <= 900)) || timeout_s=900
+
+# Nothing of the caller's session reaches the child: Claude Code's messaging socket and token, session ids, account
+# and backend; Codex and agy session markers. The claude branch sets what its own account needs.
+vertex_project=${ANTHROPIC_VERTEX_PROJECT_ID:-} vertex_region=${CLOUD_ML_REGION:-}
+while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|CLOUD_ML_REGION$|CODEX_(THREAD_ID|SESSION_ID|TOOL_CALL_ID|CI)$)' || true)
+here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
+[[ -x $here/nodelegate/delegate ]] || unsupported "$here/nodelegate/delegate missing or not executable"
+export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
+unset DELEGATE_SHARED_OK
 if [[ -n $model ]]; then models=("$model"); else read -ra models <<<"$dmodels"; effort=${effort:-${deffort:-}}; fi
 exec 3>&2 # the trap can fire while the tool's own stderr redirect is still active
 trap 'trap - ERR; echo "FAIL $target: ...$({ tail -c 300 "$err"; head -c 300 "$out"; } 2>/dev/null | tr -s "[:space:]" " ")" >&3 || true; rm -f "$out"' ERR
@@ -71,7 +89,7 @@ case $tool in
     esac
     need_dir "$dir"
     # Never a browser: a logged-out agy opens a sign-in page on every run (see nobrowser/xdg-open).
-    nobrowser=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)/nobrowser
+    nobrowser=$here/nobrowser
     [[ -x $nobrowser/xdg-open && -x $nobrowser/open ]] || unsupported "$nobrowser shims missing or not executable"
     # Empty, not unset: an unset WAYLAND_DISPLAY makes libwayland fall back to wayland-0 (GNOME's live display).
     unset DISPLAY
@@ -100,12 +118,14 @@ case $tool in
     fi
     [[ -n $model ]] && opts+=(--model "$model")
     [[ -n $effort ]] && opts+=(--effort "$effort")
-    # The child must not think it is the parent session or reuse its account.
-    unset CLAUDE_CONFIG_DIR "${!CLAUDE_CODE_MESSAGING@}" "${!CLAUDE_CODE_SESSION@}" CLAUDE_CODE_CHILD_SESSION
+    # A shared account's run is capped in money as well as time.
+    [[ -z $shared ]] || opts+=(--max-budget-usd "${DELEGATE_MAX_USD:-1}")
     export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
            CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1
     case $account in
-      work)      export CLAUDE_CODE_USE_VERTEX=1 ;;
+      work)      export CLAUDE_CODE_USE_VERTEX=1
+                 [[ -z $vertex_project ]] || export ANTHROPIC_VERTEX_PROJECT_ID=$vertex_project
+                 [[ -z $vertex_region ]] || export CLOUD_ML_REGION=$vertex_region ;;
       # Named, not unset: on macOS an unset CLAUDE_CONFIG_DIR is a separate (maybe logged-out) Keychain login.
       personal)  export CLAUDE_CODE_USE_VERTEX=0 CLAUDE_CONFIG_DIR=$HOME/.claude ;;
       personal2) export CLAUDE_CODE_USE_VERTEX=0 CLAUDE_CONFIG_DIR=$HOME/.claude-per2 ;;

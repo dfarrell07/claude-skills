@@ -60,17 +60,19 @@ commits it locally there and never pushes.
 
 ## /delegate
 
-Run a task on another agent CLI (agy, codex; never claude unless named) or a
-built-in subagent, picked from live quota. The answer goes to a file and only
-its path is printed. codex and claude runs are read-only unless
-`DELEGATE_WRITE=1`; agy always runs with edits allowed. Agents read everything
-under the working directory, git-ignored files too, and a run never mixes work
-and personal accounts. `parallel` runs N agents on one prompt; `chain` has each
-verify and improve the previous result.
+Hand a self-contained task to agents on other models and accounts (agy/Gemini,
+codex/GPT, other Claude accounts), picked from live quota, from any agent:
+the `delegate` command works in Claude, Codex and agy sessions. Runs start in
+the background in a snapshot of the repository (no git-ignored files, no edits
+to your tree) and print a run directory; results stay in files. `--group` keeps
+work and personal content apart, `--diverse N` asks N model families at once,
+and a shared account is used only while its owner has room.
 
 ```text
-/delegate [parallel|chain] [tool:account ...] <task>
-/delegate budget   # where work should go now, per account
+delegate budget                       # who has room now and when each pool resets
+delegate run --group personal --diverse 3 --prompt "Review plans/x.md ..."
+delegate wait <run dir>
+/delegate [--diverse N | --target T ...] [--chain] <task>    # in Claude Code
 ```
 
 ## /peers

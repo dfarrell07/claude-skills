@@ -22,23 +22,44 @@ expect() {  # <what> <want>; each check reads only the call just made (the log i
 for acct in personal personal2; do
   want=$HOME/.claude; [[ $acct == personal2 ]] && want=$HOME/.claude-per2
   : >"$STUB_LOG"
-  DELEGATE_ALLOW_CLAUDE=1 bash "$root/skills/delegate/scripts/delegate.sh" "claude:$acct" "$tmp/prompt" "$tmp/out-$acct" >/dev/null || true
+  DELEGATE_SHARED_OK=1 bash "$root/skills/delegate/scripts/delegate.sh" "claude:$acct" "$tmp/prompt" "$tmp/out-$acct" >/dev/null || true
   expect "delegate claude:$acct run" "$want"
   : >"$STUB_LOG"
-  python3 -I "$root/skills/delegate/scripts/budget.py" "claude:$acct" >/dev/null
+  python3 -I "$root/skills/delegate/scripts/budget.py" --fresh "claude:$acct" >/dev/null
+  # budget never reads a shared account (each read is a request on its owner's account); a run's own check does.
+  [[ $acct == personal2 ]] && want="NOT CALLED"
   expect "budget claude:$acct" "$want"
 done
-# Unknown tools fail fast with `unsupported` (exit 2); a bad multi.sh mode leaves no run directory.
+# Unknown tools fail fast with `unsupported` (exit 2).
 rc=0; err=$(bash "$root/skills/delegate/scripts/delegate.sh" foo:work "$tmp/prompt" "$tmp/out-foo" 2>&1) || rc=$?
 if [[ $rc == 2 && $err == "unsupported: foo:work"* ]]; then echo "ok   unknown tool unsupported"; else echo "FAIL unknown tool: rc=$rc $err"; fail=1; fi
-mkdir "$tmp/t"; rc=0; TMPDIR=$tmp/t bash "$root/skills/delegate/scripts/multi.sh" bogus "$tmp/prompt" codex:work 2>/dev/null || rc=$?
-if [[ $rc == 2 && -z $(ls -A "$tmp/t") ]]; then echo "ok   bad mode leaves no run dir"; else echo "FAIL bad mode: rc=$rc"; fail=1; fi
 # A failing tool gives exactly one FAIL line (both fallback models fail), leaves no out-file and terminates.
 mkdir -p "$tmp/home/.codex"
 printf '#!/bin/sh\necho "line one\nYou have hit your limit" >&2; exit 1\n' >"$tmp/bin/codex"; chmod +x "$tmp/bin/codex"
 rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-codex" 2>&1) || rc=$?
 if [[ $rc == 1 && $(grep -c . <<<"$err") == 1 && $err == "FAIL codex:work: "*"hit your limit"* && ! -e $tmp/out-codex ]]; then
   echo "ok   failed run prints one FAIL line"; else echo "FAIL failed run: rc=$rc $err"; fail=1; fi
+# Nothing of the caller's session reaches a child (messaging token, session ids, account, backend, markers), the
+# child cannot delegate again, and a shared account is never started outside `delegate run`.
+cat >"$tmp/bin/codex" <<'STUB'
+#!/usr/bin/env bash
+out=; while (($#)); do [[ $1 == -o ]] && out=$2; shift; done
+{ env | cut -d= -f1; echo "delegate=$(command -v delegate)"; } >"$out"
+STUB
+chmod +x "$tmp/bin/codex"
+mkdir -p "$tmp/home/.codex-personal"
+CLAUDECODE=1 CLAUDE_CODE_MESSAGING_TOKEN=secret CLAUDE_CODE_SESSION_ID=s ANTHROPIC_VERTEX_PROJECT_ID=p \
+  CODEX_THREAD_ID=t ANTIGRAVITY_AGENT=1 DELEGATE_SHARED_OK=1 \
+  bash "$root/skills/delegate/scripts/delegate.sh" codex:personal "$tmp/prompt" "$tmp/out-env" >/dev/null
+leaked=$(grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|CODEX_THREAD_ID|DELEGATE_SHARED_OK)' "$tmp/out-env" || true)
+if [[ -z $leaked ]] && grep -qx DELEGATE_DEPTH "$tmp/out-env" && grep -q '^delegate=.*/nodelegate/delegate$' "$tmp/out-env"
+then echo "ok   child env carries no session and cannot delegate"; else echo "FAIL child env: ${leaked//$'\n'/ }"; fail=1; fi
+rc=0; err=$(DELEGATE_DEPTH=1 bash "$root/skills/delegate/scripts/delegate.sh" codex:personal "$tmp/prompt" 2>&1) || rc=$?
+if [[ $rc == 2 && $err == *"inside a delegated run"* ]]; then echo "ok   no delegation at depth 1"; else echo "FAIL depth: rc=$rc $err"; fail=1; fi
+rc=0; err=$(bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" 2>&1) || rc=$?
+if [[ $rc == 2 && $err == *"shared account"* ]]; then echo "ok   shared account needs delegate run"; else echo "FAIL shared: rc=$rc $err"; fail=1; fi
+rc=0; err=$(DELEGATE_SHARED_OK=1 DELEGATE_WRITE=1 bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" 2>&1) || rc=$?
+if [[ $rc == 2 && $err == *"read-only"* ]]; then echo "ok   shared account is read-only"; else echo "FAIL shared write: rc=$rc $err"; fail=1; fi
 # A logged-out agy opens a sign-in page through xdg-open or $BROWSER on every call; no agy run may reach a browser.
 mkdir -p "$tmp/home/.gemini" "$tmp/home/.gemini-per2"
 # Recorders stand in for every opener, and the displays are fake, so even a regression opens nothing real.
@@ -63,7 +84,7 @@ for acct in personal personal2; do
   if [[ $rc == 1 && $err == "FAIL agy:$acct: "*"Authentication required"* && ! -e $tmp/out-agy-$acct && $(grep -c . "$STUB_LOG.runs") == 1 ]]
   then echo "ok   agy:$acct signed out fails once"; else echo "FAIL agy:$acct signed out: rc=$rc runs=$(grep -c . "$STUB_LOG.runs") $err"; fail=1; fi
   out=$(DISPLAY=:99 WAYLAND_DISPLAY=delegate-test BROWSER=$tmp/bin/xdg-open \
-    timeout 60 python3 -I "$root/skills/delegate/scripts/budget.py" "agy:$acct") || true
+    timeout 60 python3 -I "$root/skills/delegate/scripts/budget.py" --fresh "agy:$acct") || true
   [[ $out == *"logged out: run"* ]] || { echo "FAIL agy:$acct budget does not say logged out: $out"; fail=1; }
   if [[ ! -e $tmp/opened && ! -s $STUB_LOG ]]; then echo "ok   agy:$acct never opens a browser"
   else echo "FAIL agy:$acct reached a browser: $(cat "$tmp/opened" "$STUB_LOG" 2>/dev/null)"; fail=1; fi
@@ -71,7 +92,7 @@ done
 # A copy that lost the shims' exec bits must refuse to run agy rather than fall through to a real opener.
 cp -R "$root/skills/delegate/scripts" "$tmp/copy"; chmod -x "$tmp/copy/nobrowser/xdg-open"
 rc=0; err=$(DELEGATE_TIMEOUT=20 timeout 60 bash "$tmp/copy/delegate.sh" agy:personal "$tmp/prompt" "$tmp/out-copy" 2>&1) || rc=$?
-out=$(timeout 60 python3 -I "$tmp/copy/budget.py" agy:personal) || true
+out=$(timeout 60 python3 -I "$tmp/copy/budget.py" --fresh agy:personal) || true
 if [[ $rc == 2 && $err == unsupported:*shims* && $out == *"error: RuntimeError"* && ! -e $tmp/opened ]]; then
   echo "ok   missing shims refuse agy"; else echo "FAIL missing shims: rc=$rc $err | $out"; fail=1; fi
 exit $fail
