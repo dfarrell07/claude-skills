@@ -156,7 +156,7 @@ for a in "$@"; do [ "$prev" = -m ] && m=$a; [ "$prev" = -o ] && out=$a; prev=$a;
 echo "$m" >>"$STUB_LOG.models"
 case $m in
   gpt-new) echo "ERROR: The 'gpt-new' model is not supported when using Codex with a ChatGPT account." >&2; exit 1 ;;
-  gpt-mid) printf 'user: does the model is not supported text matter? model_not_found\nexec ls\na\nb\nc\nd\nERROR: You have hit your usage limit\n' >&2; exit 1 ;;
+  gpt-mid) printf 'user: does the model is not supported text matter? model_not_found\nERROR: You have hit your usage limit\n' >&2; exit 1 ;;
   *) echo "VERDICT: ok" >"$out" ;;
 esac
 STUB

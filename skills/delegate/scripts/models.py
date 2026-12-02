@@ -123,6 +123,9 @@ def listed(tool, account, now):
         return cached.get("models")
     got = codex_list(account) if tool == "codex" and account in CODEX_HOME else agy_list() if tool == "agy" else None
     with updating() as s:  # a failed listing is cached too, briefly, so a hung CLI does not delay every run
+        stored = s.get("lists", {}).get(key) or {}
+        if not got and stored.get("models") and stored.get("at", 0) >= now - LIST_TTL:
+            return stored["models"]  # a parallel run listed it meanwhile: keep that
         s.setdefault("lists", {})[key] = {"at": now, "models": got or []}
         if got:
             old = set(s.get("seen", {}).get(key, []))
@@ -138,14 +141,14 @@ def listed(tool, account, now):
 def candidates(target, fallbacks=(), now=None):
     now = now or time.time()
     tool, account = target.split(":", 1)
-    if target in budget.TARGETS and not budget.available(target):
-        return []
+    if account == "personal2" and budget.machine_profile() != "personal":
+        return []  # another person's account: personal machines only
     try:
         got = listed(tool, account, now) or []
     except OSError:
         got = []
     s = load()
-    denied = s.get("denied", {}).get(target, {})
+    denied = s.get("denied", {}).get(target, {}) if tool == "codex" else {}  # only codex refusals are recorded
 
     def live(m):
         return m not in denied or now - denied[m] > DENY_DAYS * 86400
