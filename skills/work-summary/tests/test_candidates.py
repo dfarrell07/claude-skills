@@ -82,6 +82,175 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn('same commits also in 1 other checkout(s): /scratch/repo-copy', digest)
         self.assertIn('    - ' + 'a' * 40 + ' Fix the parser\n    - ' + 'b' * 40 + ' Add tests', digest)
 
+    def commit_digest(self, commits):
+        data = capture()
+        data['metadata']['repositories'] = [r for r in data['metadata']['repositories'] if r['path'] in commits]
+        data['commits'] = commits
+        return candidates(data)
+
+    def test_same_hash_in_two_clones_counts_once(self):
+        row = commit('a', 'Fix the parser')
+        digest = self.commit_digest({'/work/repo': [row], '/scratch/repo-copy': [dict(row)]})
+        self.assertIn('(1 repositories, 1 commits)', digest)
+        self.assertEqual(digest.count('a' * 40 + ' Fix the parser'), 1)
+        self.assertIn('- /work/repo (remote org/repo): 1 commits', digest)
+
+    def test_amended_copy_with_a_new_hash_counts_once_and_prefers_newest(self):
+        amended = dict(commit('b', 'Fix the parser\n\nbody'), committed_at='2026-10-12T00:00:00Z')
+        digest = self.commit_digest({'/work/repo': [commit('a', 'Fix the parser')], '/scratch/repo-copy': [amended]})
+        self.assertIn('(1 repositories, 1 commits)', digest)
+        self.assertIn('- /scratch/repo-copy (remote org/repo): 1 commits', digest)
+        self.assertIn('b' * 40 + ' Fix the parser', digest)
+        self.assertNotIn('a' * 40, digest)
+
+    def test_amended_copies_committed_together_prefer_canonical_path(self):
+        digest = self.commit_digest({'/scratch/repo-copy': [commit('b', 'Fix the parser')],
+                                     '/work/repo': [commit('a', 'Fix the parser')]})
+        self.assertIn('(1 repositories, 1 commits)', digest)
+        self.assertIn('a' * 40 + ' Fix the parser', digest)
+        self.assertNotIn('b' * 40, digest)
+
+    def test_same_work_in_unrelated_repositories_is_kept_in_each(self):
+        data = capture()
+        data['metadata']['repositories'][1] = {'path': '/work/other', 'identities': ['me@example.test'],
+                                               'remotes': [{'kind': 'github', 'host': 'github.com',
+                                                            'repo': 'org/other', 'name': 'origin'}]}
+        data['commits'] = {'/work/repo': [commit('a', 'Bump Go to 1.25')],
+                           '/work/other': [commit('d', 'Bump Go to 1.25')]}
+        digest = candidates(data)
+        self.assertIn('(2 repositories, 2 commits)', digest)
+        self.assertIn('- /work/repo (remote org/repo): 1 commits', digest)
+        self.assertIn('- /work/other (remote org/other): 1 commits', digest)
+        self.assertNotIn('same commits also in', digest)
+
+    def test_partly_overlapping_clones_fold_into_one_repository(self):
+        newer = dict(commit('c', 'Three'), authored_at='2026-10-12T00:00:00Z', committed_at='2026-10-12T00:00:00Z')
+        digest = self.commit_digest({'/work/repo': [commit('a', 'One'), commit('b', 'Two')],
+                                     '/scratch/repo-copy': [commit('a', 'One'), commit('b', 'Two'), newer]})
+        self.assertIn('(1 repositories, 3 commits)', digest)
+        self.assertIn('- /work/repo (remote org/repo): 3 commits', digest)
+        # A checkout with commits of its own is listed by its own block, not as a pure duplicate.
+        self.assertNotIn('same commits also in', digest)
+        self.assertIn('  - more commits in /scratch/repo-copy (cite with that path):\n    - ' + 'c' * 40 + ' Three',
+                      digest)
+        for sha in 'abc':
+            self.assertEqual(digest.count(sha * 40), 1)
+
+    def test_distinct_commits_are_untouched(self):
+        other = dict(commit('c', 'Fix the lexer'), authored_at='2026-10-12T00:00:00Z', committed_at='2026-10-12T00:00:00Z')
+        digest = self.commit_digest({'/work/repo': [commit('a', 'Fix the parser'), commit('b', 'Add tests'), other]})
+        self.assertIn('(1 repositories, 3 commits)', digest)
+        for sha in 'abc':
+            self.assertIn(sha * 40, digest)
+
+    def test_header_counts_unique_commits_across_clones(self):
+        rows = [commit('a', 'One'), commit('b', 'Two')]
+        digest = self.commit_digest({'/work/repo': rows, '/scratch/repo-copy': [dict(r) for r in rows]})
+        self.assertIn('## Local commits you authored (1 repositories, 2 commits)', digest)
+
+    def checkout_digest(self, remotes, commits):
+        data = capture()
+        data['metadata']['repositories'] = [{'path': path, 'identities': ['me@example.test'], 'remotes': rows}
+                                            for path, rows in remotes.items()]
+        data['commits'] = commits
+        return candidates(data)
+
+    @staticmethod
+    def later(sha, message, day):
+        return dict(commit(sha, message), authored_at=f'2026-10-{day}T00:00:00Z', committed_at=f'2026-10-{day}T00:00:00Z')
+
+    def test_checkouts_without_remotes_and_one_name_stay_apart(self):
+        digest = self.checkout_digest({'/home/u/a/test': [], '/home/u/b/test': []},
+                                      {'/home/u/a/test': [commit('a', 'Parser work')],
+                                       '/home/u/b/test': [self.later('b', 'Unrelated notes', 12)]})
+        self.assertIn('(2 repositories, 2 commits)', digest)
+        self.assertIn('- /home/u/a/test (no remote): 1 commits', digest)
+        self.assertIn('- /home/u/b/test (no remote): 1 commits', digest)
+
+    def test_checkouts_without_remotes_sharing_a_hash_fold(self):
+        digest = self.checkout_digest({'/home/u/a/test': [], '/home/u/b/test': []},
+                                      {'/home/u/a/test': [commit('a', 'Parser work')],
+                                       '/home/u/b/test': [commit('a', 'Parser work')]})
+        self.assertIn('(1 repositories, 1 commits)', digest)
+
+    def test_host_only_remotes_do_not_join_checkouts(self):
+        def aur():
+            return [{'kind': 'other', 'host': 'aur.archlinux.org', 'repo': None, 'name': 'origin'}]
+        digest = self.checkout_digest({'/src/pkg-one': aur(), '/src/pkg-two': aur()},
+                                      {'/src/pkg-one': [commit('a', 'Update to 1.2')],
+                                       '/src/pkg-two': [self.later('b', 'Update to 3.4', 12)]})
+        self.assertIn('(2 repositories, 2 commits)', digest)
+        self.assertNotIn('more commits in', digest)
+
+    def test_extra_remotes_do_not_bridge_projects(self):
+        def gh(repo, name='origin'):
+            return {'kind': 'github', 'host': 'github.com', 'repo': repo, 'name': name}
+        digest = self.checkout_digest(
+            {'/src/lighthouse': [gh('org/lighthouse'), gh('org/shipyard', 'shipyard')],
+             '/src/shipyard': [gh('org/shipyard')], '/src/subm': [gh('org/subm'), gh('org/shipyard', 'shipyard')]},
+            {'/src/lighthouse': [commit('a', 'LH fix')], '/src/shipyard': [self.later('b', 'Shipyard fix', 12)],
+             '/src/subm': [self.later('d', 'Subm fix', 13)]})
+        self.assertIn('(3 repositories, 3 commits)', digest)
+        self.assertNotIn('more commits in', digest)
+
+    def test_fork_and_upstream_clones_sharing_history_count_amended_copies_once(self):
+        digest = self.checkout_digest(
+            {'/src/repo': [{'kind': 'github', 'host': 'github.com', 'repo': 'org/repo', 'name': 'origin'}],
+             '/review/repo-fork': [{'kind': 'github', 'host': 'github.com', 'repo': 'me/repo', 'name': 'origin'}]},
+            {'/src/repo': [commit('a', 'Shared'), commit('b', 'Fix parser')],
+             '/review/repo-fork': [commit('a', 'Shared'), dict(commit('e', 'Fix parser'), committed_at='2026-10-12T00:00:00Z'),
+                                   self.later('f', 'Fork only', 13)]})
+        self.assertIn('(1 repositories, 3 commits)', digest)
+        self.assertNotIn('b' * 40, digest)
+        for sha in 'aef':
+            self.assertEqual(digest.count(sha * 40), 1)
+
+    @staticmethod
+    def remote(repo, host='github.com'):
+        return [{'kind': 'github', 'host': host, 'repo': repo, 'name': 'origin'}]
+
+    def test_fork_clone_at_a_plain_path_does_not_label_upstream_work(self):
+        upstream = '/src/go/src/github.com/org/repo'
+        digest = self.checkout_digest({'/src/repo': self.remote('me/repo'), upstream: self.remote('org/repo')},
+                                      {'/src/repo': [commit('a', 'Shared')],
+                                       upstream: [commit('a', 'Shared'), self.later('b', 'Upstream fix', 12)]})
+        self.assertIn(f'- {upstream} (remote me/repo, org/repo): 2 commits', digest)
+        self.assertNotIn('side project or fork?', digest)
+
+    def test_checkout_without_a_remote_does_not_hide_its_remote_clone(self):
+        data = capture()
+        data['metadata'].update(since_at='2026-09-01T00:00:00Z', to_at='2026-11-01T00:00:00Z')
+        data['metadata']['repositories'] = [
+            {'path': '/src/r', 'identities': ['me@example.test'], 'remotes': []},
+            {'path': '/src/r2', 'identities': ['me@example.test'], 'remotes': self.remote('org/r')}]
+        data['commits'] = {'/src/r': [commit('a', 'One')], '/src/r2': [commit('a', 'One'), self.later('b', 'Two', 12)]}
+        digest = candidates(data)
+        self.assertNotIn('small repositories without a remote', digest)
+        self.assertIn('- /src/r2 (remote org/r): 2 commits', digest)
+
+    def test_same_owner_and_name_on_different_hosts_stay_apart(self):
+        digest = self.checkout_digest(
+            {'/src/gh/notes': self.remote('me2/notes'), '/src/gl/notes': self.remote('me2/notes', 'gitlab.com')},
+            {'/src/gh/notes': [commit('a', 'Update')], '/src/gl/notes': [commit('b', 'Update')]})
+        self.assertIn('(2 repositories, 2 commits)', digest)
+
+    def test_origins_differing_only_in_case_fold(self):
+        rebased = dict(commit('b', 'Fix'), committed_at='2026-10-12T00:00:00Z')
+        digest = self.checkout_digest({'/src/a/repo': self.remote('Org/Repo'), '/src/b/repo': self.remote('org/repo')},
+                                      {'/src/a/repo': [commit('a', 'Fix')], '/src/b/repo': [rebased]})
+        self.assertIn('(1 repositories, 1 commits)', digest)
+        self.assertNotIn('a' * 40, digest)
+
+    def test_more_commits_in_another_checkout_note_the_rest(self):
+        digest = self.checkout_digest(
+            {'/src/repo': capture()['metadata']['repositories'][0]['remotes'],
+             '/src/repo-worktree': capture()['metadata']['repositories'][0]['remotes']},
+            {'/src/repo': [commit('a', 'Main')],
+             '/src/repo-worktree': [self.later(f'{i:02x}', f'Work {i}', 10 + i % 5) for i in range(16, 40)]})
+        self.assertIn('(1 repositories, 25 commits)', digest)
+        self.assertIn('  - more commits in /src/repo-worktree (cite with that path):', digest)
+        self.assertIn("    - (+4 more commits; jq '.commits[\"/src/repo-worktree\"]' data.json lists them)", digest)
+
     def test_jira_updates_without_comments_and_pushed_prs_are_not_lost(self):
         data = capture()
         data['jira'] = {'metadata': {'status': 'ok'}, 'activity': [], 'issues': [
