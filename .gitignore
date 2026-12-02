@@ -13,16 +13,15 @@ package-lock.json
 .DS_Store
 Thumbs.db
 
-# Career advocate plaintext: never committed (carry it between computers sealed in private/)
+# Career advocate plaintext: never committed (carry it between computers with make private-sync)
 skills/career-advocate/private/
 
 # Python
 __pycache__/
 
-# Plaintext never belongs in private/: only what private.py check allows
+# private/ holds only its code and the key list; archives live on the private-data branch
 /private/*
 !/private/README.md
 !/private/recipients
 !/private/private.py
 !/private/test_private.py
-!/private/*.tar.gz.age

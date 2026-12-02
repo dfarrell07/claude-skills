@@ -1,4 +1,4 @@
-.PHONY: help lint test unit-test triage-test shellcheck markdownlint yamllint gitlint work-summary work-summary-test peers-test delegate-test private-test private-check private-seal private-open
+.PHONY: help lint test unit-test triage-test shellcheck markdownlint yamllint gitlint work-summary work-summary-test peers-test delegate-test private-test
 
 help:
 	@echo "Available targets:"
@@ -14,10 +14,9 @@ help:
 	@echo "  work-summary-test - Run offline work summary regression tests"
 	@echo "  peers-test    - Run offline peers tests"
 	@echo "  delegate-test - Budget timing rules and each account's Claude config dir (offline)"
-	@echo "  private-test  - Seal/open round trip with throwaway keys (offline)"
-	@echo "  private-check - Tracked private/ files are ciphertext for recipients"
-	@echo "  private-seal  - Encrypt SRC into private/NAME.tar.gz.age (FORCE=1: replace one from elsewhere)"
-	@echo "  private-open  - Decrypt private/NAME.tar.gz.age into a new DEST with a YubiKey"
+	@echo "  private-test  - Private data lifecycle with throwaway keys and a scratch remote (offline)"
+	@echo "  private-sync NAME=x [DIR=]  - Open a newer archive or seal local changes (private/README.md)"
+	@echo "  private-status | -seal | -open | -verify | -rekey | -squash | -check  - The rest of it"
 
 lint: shellcheck markdownlint yamllint
 
@@ -67,13 +66,6 @@ delegate-test:
 private-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I private/test_private.py
 
-private-check:
-	@python3 -I private/private.py check
-
-private-seal:
-	@test -n "$(NAME)" && test -n "$(SRC)" || { echo "usage: make private-seal NAME=<name> SRC=<dir> [FORCE=1]" >&2; exit 2; }
-	@python3 -I private/private.py seal "$(NAME)" "$(SRC)" $(if $(filter 1,$(FORCE)),--force)
-
-private-open:
-	@test -n "$(NAME)" && test -n "$(DEST)" || { echo "usage: make private-open NAME=<name> DEST=<new dir>" >&2; exit 2; }
-	@python3 -I private/private.py open "$(NAME)" "$(DEST)"
+# private-<command> runs `private/private.py <command> [NAME] [DIR] [--force]`; see private/README.md
+private-%:
+	@python3 -I private/private.py $* $(NAME) $(DIR) $(if $(filter 1,$(FORCE)),--force)
