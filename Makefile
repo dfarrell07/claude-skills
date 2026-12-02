@@ -13,7 +13,7 @@ help:
 	@echo "  work-summary  - Generate work summary (last 7 days, or DAYS=N)"
 	@echo "  work-summary-test - Run offline work summary regression tests"
 	@echo "  peers-test    - Run offline peers tests"
-	@echo "  delegate-test - Budget timing rules and each account's Claude config dir (offline)"
+	@echo "  delegate-test - Budget rules, target choice, snapshots, child env and config dirs (offline)"
 	@echo "  private-test  - Private data lifecycle with throwaway keys and a scratch remote (offline)"
 	@echo "  private-sync NAME=x [DIR=]  - Open a newer archive or seal local changes (private/README.md)"
 	@echo "  private-status              - What sync would do for every archive"
@@ -63,6 +63,7 @@ peers-test:
 
 delegate-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_budget.py
+	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_cli.py
 	@bash skills/delegate/tests/test_config_dir.sh
 
 private-test:

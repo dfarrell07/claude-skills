@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Where delegated work should go now: live usage per target, judged by the timing rules.
 
-Usage: budget.py [personal|work|<tool>:<account>|subagent ...]   (default: personal and work)
-Prints each group's targets best first (`ok` > `hold` > `blocked`, then pace ratio R), each followed by its
-pools: percent LEFT, reset time (UTC) and time until reset. Asks each CLI for its own usage, so reading usage
-spends no model tokens and reads no credential file. Starts any unstarted agy weekly clock with one tiny background
-prompt.
+Usage: budget.py [--json] [--fresh] [personal|work|<tool>:<account> ...]   (default: personal and work)
+Prints each group's targets best first (`ok` > `metered` > `hold` > `blocked`, then pace ratio R), each followed by
+its pools: percent LEFT, reset time (UTC) and time until reset. Readings are cached for 5 minutes (`--fresh` rereads).
+Asks each CLI for its own usage and reads no credential file; a Claude reading is a one-word haiku run. A shared
+account is read only when a run is about to use it. Starts any unstarted agy weekly clock with one tiny prompt.
 """
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -24,9 +23,41 @@ H5, WEEK = timedelta(hours=5), timedelta(days=7)
 FLOOR_5H, FLOOR_5H_ORCH = 10, 25  # a 5h pool is blocked at or below this percent left; hold below twice it
 HOLD_BELOW, HOLD_BELOW_ORCH = 0.9, 1.0  # R below this: behind pace
 UNSTARTED_SLACK = timedelta(minutes=2)
-GROUPS = {"personal": ["agy:personal", "agy:personal2", "codex:personal", "subagent"],
-          "work": ["codex:work"]}
-KICK_MODEL = "gemini-3.8-flash"
+
+
+@dataclass(frozen=True)
+class Target:
+    id: str
+    group: str  # data boundary: content goes only to targets of the group the caller chose
+    family: str  # model family, for independent errors
+    shared: bool = False  # another person's own account: they come first (shared_assess)
+
+    @property
+    def tool(self):
+        return self.id.split(":")[0]
+
+    @property
+    def account(self):
+        return self.id.split(":")[1]
+
+
+TARGETS = {t.id: t for t in [
+    Target("agy:personal", "personal", "gemini"),
+    Target("agy:personal2", "personal", "gemini"),
+    Target("codex:personal", "personal", "gpt"),
+    Target("claude:personal", "personal", "claude"),
+    Target("claude:personal2", "personal", "claude", shared=True),
+    Target("codex:work", "work", "gpt"),
+    Target("claude:work", "work", "claude"),
+]}
+GROUPS = {g: [t.id for t in TARGETS.values() if t.group == g] for g in ("personal", "work")}
+# A shared account may take a run only while its owner is idle and well inside a share of the week that grows as the
+# week passes, so capacity they will not use is spent before it lapses and they always keep most of what is left.
+SHARED_5H_MAX_USED = 20  # percent; above this the owner is probably working
+SHARED_WEEK_BASE, SHARED_WEEK_SLOPE = 25, 50  # weekly cap = base + slope * elapsed fraction (25% -> 75%)
+SHARED_PROBE_MAX_AGE = 120  # seconds: a shared run starts only on a reading this fresh
+METERED = ("no usage source", "no quota")  # billed per token to an org: no quota to read, but routable
+KICK_MODEL = "gemini-4-hydrogen"  # fastest to answer of the Gemini 4 models (11 s vs 19-57 s, 2026-12-02)
 KICK_COOLDOWN = 15 * 60  # seconds; a kicked pool still reads 100% and looks unstarted for a while
 
 
@@ -88,12 +119,33 @@ def assess(pools, now, orchestrator=False):
     return ("hold" if r is not None and r < hold else "ok"), r, name
 
 
-RANK = {"ok": 0, "hold": 1, "blocked": 2}
+def shared_assess(pools, now):
+    """(verdict, R, reason) for another person's account, from a reading that succeeded. Totals only: usage can't be
+    attributed, so the caps hold whoever spent it. A missing 5h window means none is open (the owner is idle)."""
+    pools = [fresh(p, now) for p in pools if p.model is None]
+    weeks = [p for p in pools if p.window > H5 and p.reset]
+    if not weeks:
+        return "blocked", None, "shared: no weekly reading"
+    for p in pools:
+        if p.window <= H5 and 100 - p.left > SHARED_5H_MAX_USED:
+            return "blocked", None, f"shared: owner active ({p.name} {100 - p.left:.0f}% used), rolls over in " \
+                                    f"{until(p.reset, now)}"
+    w = min(weeks, key=lambda p: p.left)
+    elapsed = min(max(1 - (w.reset - now) / w.window, 0), 1)
+    cap = SHARED_WEEK_BASE + SHARED_WEEK_SLOPE * elapsed
+    if 100 - w.left > cap:
+        return "blocked", None, f"shared: {w.name} {100 - w.left:.0f}% used > {cap:.0f}% share so far"
+    return "ok", pace(w, now), f"shared: {w.name} {100 - w.left:.0f}% used of a {cap:.0f}% share so far"
+
+
+RANK = {"ok": 0, "metered": 1, "hold": 2, "stale": 2, "blocked": 3}
 
 
 def order(results):
-    """results: [(target, verdict, R, reason)] -> best first. Status-only targets (str verdict) go last."""
-    return sorted(results, key=lambda x: (RANK.get(x[1], 3), -(x[2] or 0)))
+    """results: [(target, verdict, R, reason)] -> best first; the user's own accounts before a shared one of the same
+    verdict. Status-only targets (other verdicts) go last."""
+    return sorted(results, key=lambda x: (RANK.get(x[1], 9), TARGETS[x[0]].shared if x[0] in TARGETS else False,
+                                          -(x[2] or 0)))
 
 
 def routed(tool, pool):
@@ -325,65 +377,184 @@ def orchestrator_account():
     return {os.path.realpath(d): a for d, a in known.items()}.get(cfg)
 
 
-def collect(target, now):
-    """-> (target, tool, [Pool] or status string)."""
-    if target == "subagent":
+def caller():
+    """(CLI running this, the claude target it spends or None). Each CLI marks the shells it runs (measured
+    2026-12-02); a CLI started from another one's shell inherits the outer marker too, so the inner ones win."""
+    if os.environ.get("ANTIGRAVITY_AGENT"):
+        return "agy", None
+    if os.environ.get("CODEX_THREAD_ID"):
+        return "codex", None
+    if os.environ.get("CLAUDECODE") == "1":
         acct = orchestrator_account()
-        if acct is None:
-            return target, "claude", "session not on a personal account"
-        tool, account = "claude", acct
-    else:
-        tool, account = target.split(":")
+        return "claude", acct and f"claude:{acct}"
+    return "other", None
+
+
+# Readings are cached so `budget` is cheap to run often; a shared account is read only when a run is about to use it.
+CACHE_TTL = 300
+
+
+def cache_path():
+    return f"{HOME}/.cache/delegate/readings.json"
+
+
+def to_json(pools):
+    if isinstance(pools, str):
+        return pools
+    return [{"name": p.name, "left": p.left, "window": p.window.total_seconds(),
+             "reset": p.reset and p.reset.timestamp(), "model": p.model} for p in pools]
+
+
+def from_json(v):
+    if isinstance(v, str):
+        return v
+    return [Pool(p["name"], p["left"], timedelta(seconds=p["window"]),
+                 p["reset"] and datetime.fromtimestamp(p["reset"], timezone.utc), p["model"]) for p in v]
+
+
+def load_cache():
     try:
-        return target, tool, {"claude": claude, "codex": codex, "agy": agy}[tool](account, now)
+        with open(cache_path()) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(cache):
+    path = cache_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(cache, f)
+    os.replace(tmp, path)
+
+
+def collect(target, now):
+    """-> [Pool] or a status string."""
+    t = TARGETS[target]
+    try:
+        return {"claude": claude, "codex": codex, "agy": agy}[t.tool](t.account, now)
     except Exception as e:  # one broken CLI must not hide the others
-        return target, tool, f"error: {type(e).__name__}: {str(e)[:80]}"
+        return f"error: {type(e).__name__}: {str(e)[:80]}"
 
 
-def report(title, collected, now):
+def judge(target, pools, now, own=None):
+    """-> (verdict, R, reason). `own`: the claude target the caller itself spends (its subagents too)."""
+    t = TARGETS[target]
+    if isinstance(pools, str):
+        return ("metered", None, pools) if pools.startswith(METERED) else (pools, None, "")
+    mine = [p for p in pools if routed(t.tool, p)]
+    if t.shared:
+        verdict, r, why = shared_assess(mine, now)
+        if verdict == "ok" and target == own:  # the caller runs on the shared account: stricter rule wins
+            verdict, r, why2 = assess(mine, now, orchestrator=True)
+            why = why2 if verdict != "ok" else why
+        return verdict, r, why
+    return assess(mine, now, orchestrator=target == own)
+
+
+def readings(targets, now, refresh=False, probe_shared=()):
+    """{target: (pools or status, age in seconds)}. Cached readings younger than CACHE_TTL are reused unless
+    `refresh`. A shared account is never read here unless named in `probe_shared` (each read is a real request on
+    the owner's account); otherwise its last reading is returned with its age, or a status saying it is unread."""
+    cache, stamp = load_cache(), now.timestamp()
+    want = []
+    for t in targets:
+        c = cache.get(t)
+        if TARGETS[t].shared:
+            if t in probe_shared:
+                want.append(t)
+        elif refresh or not c or stamp - c["at"] > CACHE_TTL:
+            want.append(t)
+    if want:
+        with ThreadPoolExecutor(len(want)) as ex:
+            for t, got in zip(want, ex.map(lambda t: collect(t, now), want)):
+                cache[t] = {"at": stamp, "pools": to_json(got)}
+        save_cache(cache)
+        for t in want:
+            got = from_json(cache[t]["pools"])
+            if TARGETS[t].tool == "agy" and not isinstance(got, str) and kicks("agy", got, now):
+                kick(TARGETS[t].account)
+    out = {}
+    for t in targets:
+        c = cache.get(t)
+        if c is None:
+            out[t] = ("unread: a shared account is read only when a run is about to use it", None)
+        else:
+            out[t] = (from_json(c["pools"]), stamp - c["at"])
+    return out
+
+
+def rows(targets, now, refresh=False, probe_shared=()):
+    """[{target, verdict, r, why, pools, age}] best first."""
+    _, own = caller()
+    got = readings(targets, now, refresh, probe_shared)
+    res = []
+    for t in targets:
+        pools, age = got[t]
+        verdict, r, why = judge(t, pools, now, own)
+        if TARGETS[t].shared and age is not None and age > SHARED_PROBE_MAX_AGE and verdict == "ok":
+            verdict = "stale"  # display only; a run re-reads it first
+        res.append({"target": t, "verdict": verdict, "r": r, "why": why, "age": age,
+                    "pools": [] if isinstance(pools, str) else pools, "own": t == own})
+    ordered = order([(x["target"], x["verdict"], x["r"], x["why"]) for x in res])
+    by = {x["target"]: x for x in res}
+    return [by[t] for t, *_ in ordered]
+
+
+
+def print_rows(title, rs, now):
     print(f"{title}:")
-    results, pools_of = [], {}
-    for target, tool, pools in collected:
-        if isinstance(pools, str):
-            results.append((target, pools, None, ""))
+    for x in rs:
+        t = TARGETS[x["target"]]
+        tags = [t.family] + (["shared"] if t.shared else []) + (["this session"] if x["own"] else [])
+        if x["age"] is not None and x["age"] > 60:
+            tags.append(f"read {int(x['age'] // 60)}m ago")
+        label = f"{x['target']:<17}"
+        if x["verdict"] not in RANK:
+            print(f"  {'-':<7} {label} {x['verdict']}")
             continue
-        mine = [p for p in pools if routed(tool, p)]
-        results.append((target, *assess(mine, now, orchestrator=target == "subagent")))
-        pools_of[target] = [p for p in pools if routed(tool, p) or p.model]  # model-only pools: shown, not judged
-    for target, verdict, r, why in order(results):
-        if verdict not in RANK:
-            print(f"  {target:<16} {verdict}")
-            continue
-        print(f"  {verdict:<7} {target:<16} R={'-' if r is None else f'{r:.2f}':<6} {why}")
-        for p in sorted(pools_of[target], key=lambda p: p.reset or now + timedelta(days=999)):
+        r = "-" if x["r"] is None else f"{x['r']:.2f}"
+        print(f"  {x['verdict']:<7} {label} R={r:<6} {x['why']}  [{', '.join(tags)}]")
+        for p in sorted([p for p in x["pools"] if routed(t.tool, p) or p.model],
+                        key=lambda p: p.reset or now + timedelta(days=999)):
             when = f"{p.reset:%Y-%m-%dT%H:%MZ}  {until(p.reset, now)}" if p.reset else "unknown"
             tag = " (model only)" if p.model else " unstarted" if unstarted(p, now) else ""
             print(f"            {p.name:<22} {p.left:>3.0f}%  {when}{tag}")
-    return any(isinstance(c[2], str) and c[2].startswith("error") for c in collected)
 
 
-def main():
-    args = sys.argv[1:] or ["personal", "work"]
+def rows_json(rs):
+    return [{**{k: v for k, v in x.items() if k != "pools"}, "family": TARGETS[x["target"]].family,
+             "shared": TARGETS[x["target"]].shared, "pools": to_json(x["pools"])} for x in rs]
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    as_json, refresh = "--json" in args, "--fresh" in args
+    args = [a for a in args if a not in ("--json", "--fresh")] or ["personal", "work"]
     groups = []  # (title, targets)
     for a in args:
         if a in GROUPS:
             groups.append((f"{a} group", GROUPS[a]))
-        elif a == "subagent" or re.fullmatch(r"(claude|codex|agy):(work|personal|personal2)", a):
+        elif a in TARGETS:
             groups.append((a, [a]))
         else:
-            sys.exit(f"bad argument {a}: use personal, work, subagent or <claude|codex|agy>:<work|personal|personal2>")
+            sys.exit(f"bad argument {a}: use --json, --fresh, personal, work or one of {', '.join(TARGETS)}")
     now = datetime.now(timezone.utc)
     targets = list(dict.fromkeys(t for _, ts in groups for t in ts))
-    with ThreadPoolExecutor(len(targets)) as ex:
-        got = {c[0]: c for c in ex.map(lambda t: collect(t, now), targets)}
-    kicked = [t for t, tool, pools in got.values()
-              if not isinstance(pools, str) and kicks(tool, pools, now) and kick(t.split(":")[1])]
-    note = f"  kicked: {', '.join(kicked)} (started the weekly clock)" if kicked else ""
-    print(f"now {now:%Y-%m-%dT%H:%MZ}{note}")
-    failed = False
-    for title, ts in groups:
-        failed |= report(title, [got[t] for t in ts], now)
-    sys.exit(1 if failed else 0)
+    got = {x["target"]: x for x in rows(targets, now, refresh)}
+    if as_json:
+        print(json.dumps({"now": now.isoformat(), "groups": {title: rows_json([got[t] for t in order_of(ts, got)])
+                                                             for title, ts in groups}}, indent=1))
+    else:
+        print(f"now {now:%Y-%m-%dT%H:%MZ}")
+        for title, ts in groups:
+            print_rows(title, [got[t] for t in order_of(ts, got)], now)
+    sys.exit(1 if any(x["verdict"].startswith("error") for x in got.values()) else 0)
+
+
+def order_of(ts, got):
+    return [t for t, *_ in order([(t, got[t]["verdict"], got[t]["r"], "") for t in ts])]
 
 
 if __name__ == "__main__":
