@@ -1,7 +1,7 @@
 # Delegation every agent uses
 
 Status: built in claude-skills, 2026-12-02; laptop-setup integration (PATH command, baseline bullet) follows.
-Reviewed in two rounds by Claude, GPT and Gemini 4 (neon, hydrogen) reviewers.
+Design reviewed in two rounds and code in one by Claude, GPT and Gemini 4 (neon, hydrogen) reviewers.
 
 ## Problem
 
@@ -54,11 +54,13 @@ Reviewed in two rounds by Claude, GPT and Gemini 4 (neon, hydrogen) reviewers.
 - `--chain` replaces multi.sh's chain mode; multi.sh is gone.
 - `run` detaches (new session) and prints the run directory at once; `wait` blocks up to `--timeout` (300 s) and
   exits 124 while running, so any shell tool timeout is safe; `status` never blocks.
-- Children run in a **snapshot**: a detached worktree whose files are the caller's tracked and untracked files (a
-  temporary index, `add -A`), not ignored ones, with the changes unstaged so `git diff` shows them; removed when the
-  run ends. Outside a repository: an empty directory. Cwd-absolute paths in the prompt are rewritten into the
-  snapshot. `--in-place` opts out; `--write` needs it; agy is skipped in place without `--write`. Best effort, not a
-  sandbox: a child can still read absolute paths elsewhere.
+- Children run in a **snapshot**: a standalone repository (no worktree, so it shares no refs, stash, config or hooks
+  with the caller; it borrows the caller's objects read-only through `alternates` and has copies of its branches and
+  tags) whose files are the caller's tracked and untracked files (a temporary index, `add -A`), not ignored ones, at
+  HEAD with the changes unstaged so `git diff` shows them; removed when the run ends, or swept if a run was killed.
+  Outside a repository: an empty directory. Cwd-absolute paths in the prompt are rewritten into the snapshot.
+  `--in-place` opts out; `--write` needs it; agy is skipped in place without `--write`. Best effort, not a sandbox:
+  a child can still read absolute paths elsewhere.
 - A footer asks for plain text, `VERDICT:` first and `file:line` evidence, unless the prompt mentions VERDICT.
 - **Recursion guard**: `DELEGATE_DEPTH=1` in children, a refusing `delegate` first on their PATH, and a refusal when
   the cwd is under the run root.
@@ -84,8 +86,10 @@ never an estimate of the owner's needs:
 - Start only on a reading under 2 minutes old with the 5h window at most 20% used (absent: none open, owner idle) and
   weekly use at most 25% + 50% × the elapsed fraction of the week: the owner always keeps at least a quarter, and
   most of what is left early on, while capacity they won't use is spent before it lapses.
-- A run is read-only, Sonnet at low effort, at most 15 minutes and `--max-budget-usd 1`, one at a time (`flock`).
-  delegate.sh refuses the shared account unless `delegate run` started it.
+- A run is read-only, Sonnet at low effort, at most 15 minutes and `--max-budget-usd 1` (the caller's environment
+  can lower these, never raise them), one at a time (`flock`, held by the child too). It is re-read just before it
+  starts, so a later chain step never runs on an old reading. delegate.sh refuses it unless `delegate run` started it.
+- The weekly cap also applies to the owner's Sonnet-only weekly window, since shared runs use Sonnet.
 - Any read error, missing weekly window or logged-out state blocks it.
 - A session running on the shared account gets both its own floors and the owner rule; the stricter wins.
 

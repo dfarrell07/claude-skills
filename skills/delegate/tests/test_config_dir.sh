@@ -2,6 +2,7 @@
 # delegate.sh and budget.py must name CLAUDE_CONFIG_DIR for every Claude account: on macOS an unset one is a
 # separate Keychain login from the explicit ~/.claude that cper uses. A stub `claude` records what it was given.
 set -Eeuo pipefail
+unset DELEGATE_DEPTH  # the tests may themselves run inside a delegated run
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -60,6 +61,37 @@ rc=0; err=$(bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$
 if [[ $rc == 2 && $err == *"shared account"* ]]; then echo "ok   shared account needs delegate run"; else echo "FAIL shared: rc=$rc $err"; fail=1; fi
 rc=0; err=$(DELEGATE_SHARED_OK=1 DELEGATE_WRITE=1 bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" 2>&1) || rc=$?
 if [[ $rc == 2 && $err == *"read-only"* ]]; then echo "ok   shared account is read-only"; else echo "FAIL shared write: rc=$rc $err"; fail=1; fi
+# The caller's environment cannot loosen a shared account's caps: model, effort, spend and time are clamped.
+cat >"$tmp/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >"$STUB_LOG.args"
+echo ok
+STUB
+chmod +x "$tmp/bin/claude"
+DELEGATE_SHARED_OK=1 DELEGATE_MODEL=opus DELEGATE_EFFORT=max DELEGATE_MAX_USD=50 DELEGATE_TIMEOUT=99999 \
+  bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" "$tmp/out-shared" >/dev/null
+args=$(cat "$STUB_LOG.args")
+if [[ $args == *"--max-budget-usd 1 "* && $args == *"--model claude-sonnet-5-5 "* && $args == *"--effort low "* &&
+      $args != *opus* && $args == *"--tools Read,Grep,Glob,WebFetch,WebSearch"* ]]
+then echo "ok   shared caps cannot be raised"; else echo "FAIL shared caps: $args"; fail=1; fi
+DELEGATE_SHARED_OK=1 DELEGATE_MAX_USD=0.25 bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 \
+  "$tmp/prompt" "$tmp/out-shared" >/dev/null
+if [[ $(cat "$STUB_LOG.args") == *"--max-budget-usd 0.25 "* ]]; then echo "ok   shared cap can be lowered"
+else echo "FAIL shared cap lower: $(cat "$STUB_LOG.args")"; fail=1; fi
+rc=0; err=$(DELEGATE_TIMEOUT=0 bash "$root/skills/delegate/scripts/delegate.sh" codex:personal "$tmp/prompt" 2>&1) || rc=$?
+if [[ $rc == 2 && $err == *"bad DELEGATE_TIMEOUT"* ]]; then echo "ok   timeout 0 refused"; else echo "FAIL timeout 0: rc=$rc $err"; fail=1; fi
+# A killed run finishes: the child is stopped, every target reads FAIL, the snapshot is removed, and wait returns.
+printf '#!/bin/sh\nsleep 60\n' >"$tmp/bin/codex"; chmod +x "$tmp/bin/codex"
+mkdir -p "$tmp/repo" && git -C "$tmp/repo" init -q && echo x >"$tmp/repo/f" && git -C "$tmp/repo" add f &&
+  git -C "$tmp/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm i
+run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal \
+  --target codex:personal --prompt "VERDICT: x" | head -1)
+sleep 2
+pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$run/plan.json")
+kill "$pid"
+rc=0; out=$(python3 -I "$root/skills/delegate/scripts/delegate-cli" wait "$run" --timeout 20) || rc=$?
+if [[ $rc == 1 && $out == *"FAIL codex:personal"* && ! -e $run/src ]] && ! pgrep -f "$tmp/bin/codex" >/dev/null
+then echo "ok   killed run finishes and cleans up"; else echo "FAIL killed run: rc=$rc $out $(ls "$run")"; fail=1; fi
 # A logged-out agy opens a sign-in page through xdg-open or $BROWSER on every call; no agy run may reach a browser.
 mkdir -p "$tmp/home/.gemini" "$tmp/home/.gemini-per2"
 # Recorders stand in for every opener, and the displays are fake, so even a regression opens nothing real.

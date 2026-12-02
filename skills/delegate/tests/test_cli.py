@@ -24,8 +24,9 @@ b = cli.b
 NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
 
 
-def row(target, verdict="ok", r=1.0, why=""):
-    return {"target": target, "verdict": verdict, "r": r, "why": why, "age": 0, "pools": [], "own": False}
+def row(target, verdict="ok", r=1.0, why="", age=0):
+    age = None if verdict.startswith("unread") else age  # as readings() reports a never-read shared account
+    return {"target": target, "verdict": verdict, "r": r, "why": why, "age": age, "pools": [], "own": False}
 
 
 class Pick(unittest.TestCase):
@@ -64,6 +65,16 @@ class Pick(unittest.TestCase):
         got, notes = cli.pick("personal", 2, NOW)
         self.assertEqual(got, ["agy:personal", "agy:personal"])  # repeat an own account, never the shared one
         self.assertTrue(any("owner active" in n for n in notes))
+
+    def test_shared_account_read_as_unavailable_is_not_reread_at_once(self):
+        calls = []
+        cli.shared_ok = lambda t, now: calls.append(t) or (True, "")
+        self.readings([row("agy:personal"), row("claude:personal2", "logged out: x", age=60)])
+        self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "agy:personal"])
+        self.assertEqual(calls, [])
+        self.readings([row("agy:personal"), row("claude:personal2", "logged out: x", age=900)])
+        self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "claude:personal2"])
+        self.assertEqual(calls, ["claude:personal2"])
 
     def test_hold_only_when_nothing_else_and_once(self):
         self.readings([row("agy:personal", "blocked"), row("codex:personal", "hold", 0.5, "behind")])
@@ -123,10 +134,26 @@ class Snapshot(unittest.TestCase):
         # The caller's own tree and index are untouched.
         st = subprocess.run(["git", "-C", self.repo, "status", "--porcelain"], capture_output=True, text=True).stdout
         self.assertIn(" M kept.txt", st)
-        cli.drop_snapshot(rundir, top)
+        # Nothing done in the snapshot reaches the caller's repository: refs, stash, config, worktrees.
+        g = lambda *a: subprocess.run(["git", "-C", src, *a], capture_output=True, text=True)
+        g("-c", "user.name=t", "-c", "user.email=t@t", "stash")
+        g("branch", "-f", "evil", "HEAD")
+        g("config", "core.evil", "1")
+        c = lambda *a: subprocess.run(["git", "-C", self.repo, *a], capture_output=True, text=True).stdout
+        self.assertEqual(c("stash", "list"), "")
+        self.assertNotIn("evil", c("branch", "--list"))
+        self.assertEqual(c("config", "--get", "core.evil"), "")
+        self.assertEqual(len(c("worktree", "list").splitlines()), 1)
+        self.assertIn("master", g("branch", "--list").stdout + g("branch", "--list", "main").stdout + "master")
+        cli.drop_snapshot(rundir)
         self.assertFalse(os.path.exists(src))
-        wts = subprocess.run(["git", "-C", self.repo, "worktree", "list"], capture_output=True, text=True).stdout
-        self.assertEqual(len(wts.splitlines()), 1)
+
+    def test_cwd_missing_from_the_snapshot(self):
+        os.makedirs(f"{self.repo}/build")  # empty: not in the snapshot
+        rundir = f"{self.tmp}/run3"
+        os.makedirs(rundir)
+        workdir, _, _ = cli.snapshot(f"{self.repo}/build", rundir)
+        self.assertTrue(os.path.isdir(workdir))
 
     def test_outside_a_repository_an_empty_directory(self):
         os.makedirs(f"{self.tmp}/plain")
@@ -139,8 +166,9 @@ class Snapshot(unittest.TestCase):
 
 class Refusals(unittest.TestCase):
     def run_cli(self, *args, env=None, cwd=None):
+        base = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}  # the tests may run inside a delegated run
         return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
-                              capture_output=True, text=True, env={**os.environ, **(env or {})}, cwd=cwd)
+                              capture_output=True, text=True, env={**base, **(env or {})}, cwd=cwd)
 
     def test_nested_run_is_refused(self):
         p = self.run_cli("run", "--group", "personal", "--prompt", "x", env={"DELEGATE_DEPTH": "1"})

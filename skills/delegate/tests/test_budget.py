@@ -115,6 +115,17 @@ class Shared(unittest.TestCase):
         opus = b.Pool("week opus", 5, b.WEEK, NOW + b.WEEK - H, "opus")
         self.assertEqual(b.shared_assess([week(95, b.WEEK - H), opus], NOW)[0], "ok")
 
+    def test_the_sonnet_window_counts_since_shared_runs_use_sonnet(self):
+        sonnet = b.Pool("week sonnet", 50, b.WEEK, NOW + b.WEEK - H, "sonnet")
+        verdict, _, why = b.shared_assess([week(95, b.WEEK - H), sonnet], NOW)
+        self.assertEqual(verdict, "blocked")
+        self.assertIn("week sonnet", why)
+        self.assertEqual(b.shared_assess([sonnet], NOW)[0], "blocked")  # an account-wide week is still required
+
+    def test_5h_window_without_a_reset_blocks(self):
+        self.assertEqual(b.shared_assess([b.Pool("session 5h", 50, b.H5, None), week(95, b.WEEK - H)], NOW)[0],
+                         "blocked")
+
     def test_caller_on_the_shared_account_gets_the_stricter_rule(self):
         pools = [five(70, 2 * H), week(95, b.WEEK - H)]  # 30% used: over the shared limit already
         self.assertEqual(b.judge("claude:personal2", pools, NOW)[0], "blocked")
@@ -165,9 +176,11 @@ class Local(unittest.TestCase):
         self.assertEqual(b.caller(), ("other", None))
         os.environ["CLAUDECODE"] = "1"
         self.assertEqual(b.caller(), ("claude", "claude:personal"))
-        os.environ["CODEX_THREAD_ID"] = "t"  # codex started from a Claude session's shell
-        self.assertEqual(b.caller(), ("codex", None))
+        os.environ["CODEX_THREAD_ID"] = "t"  # codex and Claude nested: Claude's own account is still never a target
+        self.assertEqual(b.caller(), ("codex", "claude:personal"))
         os.environ["ANTIGRAVITY_AGENT"] = "1"
+        self.assertEqual(b.caller(), ("agy", "claude:personal"))
+        del os.environ["CLAUDECODE"]
         self.assertEqual(b.caller(), ("agy", None))
 
     def test_readings_are_cached_and_a_shared_account_is_never_read_unasked(self):
@@ -250,6 +263,17 @@ class Parsers(unittest.TestCase):
         self.assertEqual([(p.name, round(p.left), p.window, p.model) for p in pools],
                          [("session 5h", 17, b.H5, None), ("week", 60, b.WEEK, None), ("week opus", 10, b.WEEK, "opus")])
         self.assertEqual([p.name for p in pools if b.routed("claude", p)], ["session 5h", "week"])
+
+    def test_claude_probe_fails_closed_on_anything_odd(self):
+        rl = '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":%s}}'
+        week_ok = '{"seven_day":{"utilization":0.1,"resetsAt":1796720400}}'
+        err = '{"type":"result","is_error":true,"result":"API Error: 500"}'
+        self.assertTrue(b.parse_claude_probe(rl % week_ok + "\n" + err).startswith("error"))
+        null5h = '{"seven_day":{"utilization":0.1,"resetsAt":1796720400},"five_hour":{"utilization":null}}'
+        self.assertTrue(b.parse_claude_probe(rl % null5h).startswith("error"))
+        rejected = '{"seven_day":{"utilization":0.5,"resetsAt":1796720400,"status":"rejected"}}'
+        (p,) = b.parse_claude_probe(rl % rejected)
+        self.assertEqual(p.left, 0)
 
     def test_claude_probe_failures(self):
         self.assertTrue(b.parse_claude_probe(fixture("claude-probe-loggedout.jsonl")).startswith("logged out"))
