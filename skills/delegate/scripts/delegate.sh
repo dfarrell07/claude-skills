@@ -60,12 +60,13 @@ need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
 
 # Defaults per target (see references/models.md for what each account can use).
 case $tool:$account in
+# These lists are fallbacks: models.py picks the newest models each account lists (Claude: aliases that track releases).
   agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=3000 ;;  # both draw on the Gemini pools
-  codex:work)  dmodels="gpt-6.1-sol gpt-5.6-luna" deffort=high ;;    # sol needs budget; luna is the fallback
+  codex:work)  dmodels="gpt-6.2-sol gpt-5.6-luna" deffort=high ;;    # the newest needs budget; luna is the fallback
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="haiku"                    deffort=high ;;
-  claude:personal2) dmodels="claude-sonnet-5-5"   deffort=low; dtimeout=900 ;;  # shared: short and cheap
-  claude:*)    dmodels="claude-sonnet-5-5"        deffort=medium ;;
+  claude:personal2) dmodels="sonnet"              deffort=low; dtimeout=900 ;;  # shared: short and cheap
+  claude:*)    dmodels="sonnet"                   deffort=medium ;;
   *)           unsupported "unknown tool" ;;
 esac
 timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-1800}}
@@ -86,6 +87,11 @@ here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || unsupported "$here/nodelegate/delegate missing or not executable"
 export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
 unset DELEGATE_SHARED_OK
+if [[ -z $model && -z $shared && $tool != claude ]]; then  # the newest models the account lists, if it can tell
+  found=$(python3 -I "$here/models.py" "$target" 2>/dev/null) || found=''
+  # Its static list stays after them as the fallback, without repeats.
+  [[ -z $found ]] || dmodels=$(printf '%s\n' $found $dmodels | awk '!seen[$0]++' | xargs)
+fi
 if [[ -n $model ]]; then models=("$model"); else read -ra models <<<"$dmodels"; effort=${effort:-${deffort:-}}; fi
 exec 3>&2 # the trap can fire while the tool's own stderr redirect is still active
 trap 'trap - ERR; echo "FAIL $target: ...$({ tail -c 300 "$err"; head -c 300 "$out"; } 2>/dev/null | tr -s "[:space:]" " ")" >&3 || true; rm -f "$out"' ERR
@@ -166,10 +172,17 @@ if [[ $tool == agy ]] && grep -qs 'Authentication required' "$out" "$err"; then 
 # Try each candidate model until one produces an answer; the last failure is reported. A signed-out account fails
 # the same way for every model, so stop there.
 ok='' loggedout=''
+# A refused model is remembered for a week (models.py), so a new model costs one refusal, not one per run.
+denied_re='does not have access|model_not_found|does not exist|[Ii]nvalid model|not available on your vertex|[Uu]nknown model'
 for m in "${models[@]}"; do
   if launch "$m"; then ok=1; break; fi
   [[ -z $loggedout ]] || break
+  if [[ -n $m && -z $model ]] && { grep -qsE "$denied_re" "$err" || head -c 400 "$out" 2>/dev/null | grep -qE "$denied_re"; }; then
+    python3 -I "$here/models.py" --record "$target" "$m" denied 2>/dev/null || true
+  fi
 done
+[[ -z $ok || -n $model || -n $shared || $tool == claude ]] ||
+  python3 -I "$here/models.py" --record "$target" "${m:-}" ok 2>/dev/null || true
 [[ -n $ok ]] || false
 rm -f "$err"
 echo "$out $(wc -c <"$out")B"

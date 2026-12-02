@@ -23,7 +23,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
 
   delegate budget [--json] [--fresh] [personal|work|<target>...]
       Who has room now and when each pool resets (cached 5 min). Unused quota lapses at reset.
-  delegate run --group work|personal [--diverse N | --target T ...] [--chain]
+  delegate run --group work|personal [--diverse N | --target T ...] [--chain] [--effort E]
                [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 124 = still running, wait again)
@@ -34,6 +34,9 @@ delegate: hand a self-contained task to agents on other models and accounts.
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
+--effort low|medium|high|xhigh: reasoning effort for every agent. Default: each account's (medium;
+  high on work accounts). low for lookups and summaries, high for audits and hard reviews. Models
+  are each account's newest (Claude aliases, Codex's own ranking, the newest Gemini generation).
 Targets: agy:personal agy:personal2 codex:personal claude:personal claude:personal2 codex:work
   claude:work. The account this session runs on is never picked. The personal2 accounts are
   another person's and exist only on personal machines; claude:personal2 is used only while its
@@ -309,7 +312,7 @@ def cmd_run(a):
             f.write(prompt)
         plan = {"targets": targets, "chain": a.chain, "write": a.write, "workdir": workdir, "group": a.group,
                 "caller": b.caller()[0], "started": now.timestamp(),
-                "keep_model": len({b.TARGETS[t].tool for t in targets}) == 1}
+                "keep_model": len({b.TARGETS[t].tool for t in targets}) == 1, "effort": a.effort}
         write_json(f"{rundir}/plan.json", plan)
         with open(f"{rundir}/supervisor.log", "w") as log:
             proc = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_supervise", rundir],
@@ -401,6 +404,8 @@ def run_one(rundir, i, target, prompt_file, plan):
                                                                           plan.get("keep_model"))}
     if plan["write"]:
         env["DELEGATE_WRITE"] = "1"
+    if plan.get("effort"):
+        env["DELEGATE_EFFORT"] = plan["effort"]  # delegate.sh ignores it on a shared account
     lock = None
     if not b.available(target):
         return {"target": target, "ok": False, "line": f"FAIL {target}: not on a work machine", "secs": 0}
@@ -571,6 +576,7 @@ def main():
         p.add_argument("--diverse", type=int, default=0)
         p.add_argument("--target", action="append")
         p.add_argument("--chain", action="store_true")
+        p.add_argument("--effort", choices=["low", "medium", "high", "xhigh"])
         p.add_argument("--in-place", action="store_true")
         p.add_argument("--write", action="store_true")
         p.add_argument("--prompt")

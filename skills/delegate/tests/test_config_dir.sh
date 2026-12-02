@@ -38,7 +38,7 @@ rc=0; err=$(bash "$root/skills/delegate/scripts/delegate.sh" foo:work "$tmp/prom
 if [[ $rc == 2 && $err == "unsupported: foo:work"* ]]; then echo "ok   unknown tool unsupported"; else echo "FAIL unknown tool: rc=$rc $err"; fail=1; fi
 # A failing tool gives exactly one FAIL line (both fallback models fail), leaves no out-file and terminates.
 mkdir -p "$tmp/home/.codex"
-printf '#!/bin/sh\necho call >>"$STUB_LOG.codex"; echo "line one\nYou have hit your limit" >&2; exit 1\n' >"$tmp/bin/codex"
+printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho call >>"$STUB_LOG.codex"; echo "line one\nYou have hit your limit" >&2; exit 1\n' >"$tmp/bin/codex"
 chmod +x "$tmp/bin/codex"
 rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-codex" 2>&1) || rc=$?
 # Both of codex:work's models are tried: a failing tool must not end the script before the fallback.
@@ -76,7 +76,7 @@ chmod +x "$tmp/bin/claude"
 DELEGATE_SHARED_OK=1 DELEGATE_MODEL=opus DELEGATE_EFFORT=max DELEGATE_MAX_USD=50 DELEGATE_TIMEOUT=99999 \
   bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" "$tmp/out-shared" >/dev/null
 args=$(cat "$STUB_LOG.args")
-if [[ $args == *"--max-budget-usd 1 "* && $args == *"--model claude-sonnet-5-5 "* && $args == *"--effort low "* &&
+if [[ $args == *"--max-budget-usd 1 "* && $args == *"--model sonnet "* && $args == *"--effort low "* &&
       $args != *opus* && $args == *"--tools Read,Grep,Glob,WebFetch,WebSearch"* ]]
 then echo "ok   shared caps cannot be raised"; else echo "FAIL shared caps: $args"; fail=1; fi
 DELEGATE_SHARED_OK=1 DELEGATE_MAX_USD=0.25 bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 \
@@ -116,7 +116,7 @@ for opener in xdg-open open sensible-browser x-www-browser www-browser gnome-ope
 done
 cat >"$tmp/bin/agy" <<'STUB'
 #!/bin/sh
-echo run >>"$STUB_LOG.runs"
+[ "$1" = models ] || echo run >>"$STUB_LOG.runs"  # model listings (models.py) are not runs, but must not open one either
 for o in xdg-open open sensible-browser x-www-browser www-browser gnome-open kde-open; do $o https://example.invalid/login; done
 "${BROWSER:-xdg-open}" https://example.invalid/login
 # WAYLAND_DISPLAY must be set and empty: unset, libwayland falls back to wayland-0.

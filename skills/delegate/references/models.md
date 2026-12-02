@@ -1,28 +1,38 @@
 # Models and defaults per account
 
-Verified 2026-10-27 with tiny "reply ok" calls. Availability changes with budgets, org policy and releases, so
-re-probe before trusting a denial. The defaults live in `scripts/delegate.sh` (the `case $tool:$account` block).
-`DELEGATE_MODEL` bypasses them and uses only that model; `DELEGATE_EFFORT` overrides the default effort.
+Models are picked at run time, newest first, so delegation follows new releases without edits
+(`scripts/models.py`):
 
-## Defaults
+- **claude**: aliases, which Claude Code resolves to the newest release: `sonnet` on personal accounts, `haiku` on
+  work (the org's Vertex allow-list has nothing else).
+- **codex**: the account's own list (`codex debug models`, local, about 0.25 s), in the provider's priority order: the
+  two newest, then the last model that answered, then delegate.sh's static fallbacks.
+- **agy**: `agy models` (one list for every agy account): the newest Gemini generation first, its variants in the
+  measured order `neon`, `hydrogen`, `carbon` (`PREFER`); a variant not in that list comes after them.
+- A model the account refuses is skipped for 7 days, then tried again, so a new model costs at most one refusal a week
+  and access granted later is picked up. Lists are cached 6 hours in `~/.cache/delegate/models.json`.
+- `delegate budget` names models first listed this week. Compare a new Gemini variant against the default on one real
+  task before adding it to `PREFER`; Codex and Claude rank their own.
+- If listing fails, delegate.sh uses the static lists in its `case $tool:$account` block. `DELEGATE_MODEL` bypasses
+  all of this and uses only that model. Shared accounts always get their fixed cheap defaults.
 
-- `agy:personal`, `agy:personal2`: `gemini-4-neon`, then `gemini-4-hydrogen`, medium. agy tokens are plentiful and
-  wasted on weak models, so use the strongest Gemini. `agy /usage` shows two pools, each 5-hour and weekly: Gemini
-  models and Claude/GPT models. A 429 "Individual quota reached" names the reset; the fallback covers a per-model
-  denial. On 2026-12-02 agy had dropped `gemini-4-argon` and `gemini-3.8-flash` (every run failed with "invalid model
-  selection"); see the agy section for the replacement measurement.
-- `codex:personal`: `gpt-6-luna`, medium. The free personal account has one 30-day window with few tokens, so keep
-  prompts tight.
-- `codex:work`: `gpt-6.1-sol`, then `gpt-5.6-luna`, high. Sol when the budget allows; luna is what the work project can use.
-- `claude:personal`: `claude-sonnet-5-5`, medium. `claude:personal2` (shared): `claude-sonnet-5-5`, low, 15 minutes and
-  `--max-budget-usd 1` at most (`DELEGATE_MAX_USD`). `claude:work`: `haiku`, high, the only model the org policy
-  allows.
-- `agy:work` and `codex:personal2`: not set up (no login on this machine).
+## Defaults by account and task
 
-A failed model falls through to the next candidate; the last error is what `FAIL` prints. Work is normally out of
-budget, so `codex:work` usually lands on `gpt-5.6-luna`; sol's 403 costs about 25 seconds (codex retries), so set
-`DELEGATE_MODEL=gpt-5.6-luna` to skip it when you know. High effort is the work default because it is cheap to ask
-for; on a trivial prompt it changed nothing measurable, so whether it helps is unproven.
+| Target | Model (2026-12-02) | Effort | Why |
+| --- | --- | --- | --- |
+| `agy:*` | `gemini-4-neon`, then `gemini-4-hydrogen` | medium | plentiful quota; neon gave the best review |
+| `codex:personal` | `gpt-6-luna` (the account lists only luna models) | medium | free account, scarce 30-day pool |
+| `codex:work` | `gpt-6.2-sol` (newest; answered on 2026-12-02) | high | org-billed; review quality matters |
+| `claude:personal` | `sonnet` (Sonnet 5.5) | medium | the orchestrator's own pool: Sonnet costs a fraction of Opus |
+| `claude:personal2` | `sonnet` | low | another person's account: 15 min, $1 at most |
+| `claude:work` | `haiku` | high | the only model the org allows |
+
+`delegate run --effort low|medium|high|xhigh` sets the effort for every agent in the run (not on a shared account):
+`low` for lookups, summaries and "find where X is", the default for reviews and second opinions, `high` for audits,
+security reviews and hard debugging. Effort, not a bigger model, is the knob: it costs only on the tasks that need it.
+On a trivial prompt high effort changed nothing measurable (codex:work, 2026-10-27).
+
+A failed model falls through to the next candidate; the last error is what `FAIL` prints.
 
 ## agy (Antigravity)
 
@@ -46,9 +56,8 @@ for; on a trivial prompt it changed nothing measurable, so whether it helps is u
 ## codex
 
 - Personal (`~/.codex-personal`, free account) offers `gpt-6-luna`, `gpt-5.6-terra`, `gpt-5.6-luna`. All cheap tier.
-- Work (`~/.codex`) lists more (`gpt-6.1-sol`, `gpt-6-astra`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-5.6-sol`, `gpt-5.5`, ...)
-  but the project returned 403 "does not have access" for every one of those and for `gpt-6-luna` and `gpt-5.6-terra`.
-  `gpt-5.6-luna` works at low, medium, high, xhigh and max.
+- Work (`~/.codex`) lists eleven, `gpt-6.2-sol` first. On 2026-10-27 the project refused all but `gpt-5.6-luna`; on
+  2026-12-02 `gpt-6.2-sol` answered, so access changes: models.py retries refused models weekly.
 - `codex debug models` with `CODEX_HOME` set prints the full list with supported efforts.
 - Efforts: low, medium, high, xhigh, max (some models add ultra, and `minimal` is rejected).
 
