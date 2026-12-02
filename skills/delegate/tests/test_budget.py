@@ -1,6 +1,4 @@
 """Timing rules and parsers in budget.py, on real CLI output captured 2026-11-24 and a fixed clock."""
-import contextlib
-import io
 import json
 import os
 import shutil
@@ -159,17 +157,7 @@ class Parsers(unittest.TestCase):
         reply = {"error": {"message": "chatgpt authentication required to read rate limits"}}
         self.assertTrue(b.parse_codex(reply).startswith("no usage source"))
 
-    def test_claude_weekly_only(self):
-        pools = b.parse_claude(fixture("claude-usage.txt"), NOW)
-        self.assertEqual([(p.name, p.left, p.window) for p in pools],
-                         [("week all models", 89.0, b.WEEK), ("week Fable", 100.0, b.WEEK)])
-        self.assertEqual(pools[0].reset, datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc))
-
-    def test_a_single_model_limit_does_not_block_the_target(self):
-        out = fixture("claude-usage.txt").replace("Current week (Fable): 0% used", "Current week (Fable): 100% used")
-        pools = b.parse_claude(out, NOW)
-        self.assertEqual([p.model for p in pools], [None, "Fable"])
-        self.assertEqual(b.assess([p for p in pools if b.routed("claude", p)], NOW)[0], "ok")
+    def test_codex_model_limit_does_not_block_the_target(self):
         reply = {"result": {"rateLimitsByLimitId": {"codex": {"primary": {
             "usedPercent": 10, "windowDurationMins": 43200, "resetsAt": 1795716627}}, "x": {"limitName": "gpt-x",
             "primary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 1795716627}}}}}
@@ -177,22 +165,22 @@ class Parsers(unittest.TestCase):
         self.assertEqual([p.name for p in pools if b.routed("codex", p)], ["30d"])
         self.assertEqual(pools[1].name, "gpt-x 7d")
 
-    def test_claude_session_row(self):
-        out = "Current session: 70% used · resets 4am (America/New_York)\n"
-        (p,) = b.parse_claude(out, NOW)
-        self.assertEqual((p.name, p.left, p.window), ("session 5h", 30.0, b.H5))
+    def test_claude_probe_weekly_only(self):
+        (p,) = b.parse_claude_probe(fixture("claude-probe.jsonl"))
+        self.assertEqual((p.name, round(p.left), p.window, p.model), ("week", 78, b.WEEK, None))
+        self.assertEqual(p.reset, datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc))
 
-    def test_claude_usage_without_limits_is_not_an_error(self):
-        # Since late 2026, `claude -p /usage` prints only the usage breakdown, with no limit rows.
-        out = "You are currently using your subscription to power your Claude Code usage\n\nWhat's contributing"
-        status = b.parse_claude(out, NOW)
-        self.assertEqual(status, "usage not reported (no limit rows)")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertFalse(b.report("t", [("subagent", "claude", status)], NOW))
+    def test_claude_probe_5h_and_model_windows(self):
+        pools = b.parse_claude_probe(fixture("claude-probe-5h.jsonl"))
+        self.assertEqual([(p.name, round(p.left), p.window, p.model) for p in pools],
+                         [("session 5h", 17, b.H5, None), ("week", 60, b.WEEK, None), ("week opus", 10, b.WEEK, "opus")])
+        self.assertEqual([p.name for p in pools if b.routed("claude", p)], ["session 5h", "week"])
 
-    def test_claude_without_subscription(self):
-        self.assertTrue(b.parse_claude(fixture("claude-usage-nosub.txt"), NOW).startswith("no subscription"))
-        self.assertTrue(b.parse_claude("", NOW).startswith("error"))
+    def test_claude_probe_failures(self):
+        self.assertTrue(b.parse_claude_probe(fixture("claude-probe-loggedout.jsonl")).startswith("logged out"))
+        self.assertTrue(b.parse_claude_probe("").startswith("error"))
+        self.assertTrue(b.parse_claude_probe('{"type":"result","is_error":true,"result":"API Error: 529"}')
+                        .startswith("error: API Error"))
 
 
 if __name__ == "__main__":
