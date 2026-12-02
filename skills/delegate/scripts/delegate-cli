@@ -350,22 +350,41 @@ CHILD_LOCK = threading.Lock()
 STOPPING = threading.Event()
 
 
-def kill_sessions(pids):
-    """Each child is delegate.sh leading a process group of its own; it passes the TERM on to its tool."""
+def kill_sessions(pids, grace=15):
+    """Each child is delegate.sh leading a process group of its own; it passes the TERM on to its tool and waits for
+    it. Returns once they have all exited, or after `grace` seconds."""
+    pids = list(pids)
     for pid in pids:
         try:
             os.killpg(pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
             pass
+    end = time.time() + grace
+    while pids and time.time() < end:
+        pids = [p for p in pids if group_alive(p)]
+        if pids:
+            time.sleep(0.2)
+
+
+def group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 def child_pids(rundir):
+    """Pids a killed supervisor left behind; the files are removed, so a pid is never signalled twice."""
     out = []
     for name in os.listdir(rundir):
         if name.endswith(".pid"):
             try:
                 with open(f"{rundir}/{name}") as f:
                     out.append(int(f.read().strip()))
+                os.unlink(f"{rundir}/{name}")
             except (OSError, ValueError):
                 pass
     return out
@@ -510,9 +529,10 @@ def report(rundir):
             mins = int((time.time() - plan["started"]) // 60)
             print(f"{i} {t:<17} {'FAIL: the run was killed' if finished else f'running {mins}m'}")
             failed |= finished
-    if gone:  # the supervisor was killed outright: stop what it left running, then clean up
+    if gone:  # the supervisor was killed outright: stop what it left running, then clean up, once
         kill_sessions(child_pids(rundir))
         drop_snapshot(rundir)
+        open(f"{rundir}/done", "w").close()
     return finished, failed
 
 
