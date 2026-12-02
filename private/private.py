@@ -445,6 +445,47 @@ def encrypt(data, recipients):
     return result.stdout
 
 
+RECIPIENT = re.compile(r'^(?:#\s*Recipient:\s*)?(age1[0-9a-z]+)\s*$', re.MULTILINE)
+
+
+def own_recipients(identity=None):
+    """The recipients of the keys this person holds: the identity file's (a YubiKey stub names its own), or
+    the plugged-in YubiKeys'. Refused when none can be found."""
+    if identity is not None:
+        try:
+            text = Path(identity).read_text(errors='replace')
+        except OSError as error:
+            raise Refused(f'{identity}: {error.strerror or error}')
+        stub = 'AGE-PLUGIN-YUBIKEY-' in text
+        found = set(RECIPIENT.findall(text)) if stub else set()
+        if found:
+            return found
+        cmd = ['age-plugin-yubikey', '--list'] if stub else ['age-keygen', '-y', str(identity)]
+    else:
+        cmd = ['age-plugin-yubikey', '--list']
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refused(f'{cmd[0]}: {error}')
+    found = set(RECIPIENT.findall(result.stdout)) if result.returncode == 0 else set()
+    if not found:
+        detail = result.stderr.strip()[:200]
+        where = (f'could not read the public key of {identity}' if cmd[0] == 'age-keygen' else
+                 'no YubiKey found: plug in your YubiKey (Linux: pcscd running)'
+                 + ('' if identity else ' or pass IDENTITY=<file>'))
+        raise Refused(f'{where}, so private/recipients cannot be checked' + (f' ({detail})' if detail else ''))
+    return found
+
+
+def holds_a_recipient(recipients, identity=None):
+    """Refuse to seal to a list that leaves out every key this person holds: they could not open their own
+    archive, and the listed keys' owners could (a fork that kept someone else's recipients)."""
+    if not own_recipients(identity) & set(recipients):
+        raise Refused('none of your keys is in private/recipients, so you could not open this archive and the '
+                      'listed keys\' owners could. In a fork, replace recipients with only your own keys '
+                      '(private/README.md, Keys); otherwise plug in a listed YubiKey')
+
+
 def decrypt(name, cipher, identity=None):
     with tempfile.TemporaryDirectory() as scratch:
         source = Path(scratch) / f'{name}{SUFFIX}'
@@ -488,9 +529,10 @@ def report(verb, name, folder, cipher, manifest, recipients=None):
         print(f'  recipients      {len(recipients)} keys, fingerprint {fingerprint(recipients)}')
 
 
-def _seal(name, folder=None, force=False):
+def _seal(name, folder=None, force=False, identity=None):
     recipients, state = recipients_of(), load_state(name)
     pushed_recipients(recipients)
+    holds_a_recipient(recipients, identity)
     folder, current = resolve_dir(name, folder, state), read_archive(name)
     if not folder.is_dir() or folder.is_symlink() or is_empty(folder):
         raise Refused(f'{folder}: not a directory with data in it')
@@ -606,7 +648,7 @@ def sync(name, folder=None, identity=None):
     if local is None:
         return _open(name, folder, identity=identity, adopt=True)
     if cipher is None or (edited and not pulled):
-        return _seal(name, folder)
+        return _seal(name, folder, identity=identity)
     if not pulled and not edited:
         print(f'{name}: up to date ({folder})')
         return
@@ -619,7 +661,7 @@ def sync(name, folder=None, identity=None):
         return
     if state and comparable(manifest) == comparable(state.get('manifest')):  # resealed (rekey), same content
         save_state(name, sha256(cipher), folder, state['manifest'])
-        return _seal(name, folder)
+        return _seal(name, folder, identity=identity)
     raise Refused(f'{name}: the archive and {folder} both changed ({describe(changed_files(manifest, local))}). '
                   f'Open the archive elsewhere (make private-open NAME={name} DIR=<new dir>), merge it into '
                   f'{folder}, then make private-seal NAME={name} FORCE=1'
@@ -722,7 +764,7 @@ def main(argv=None):
             p.add_argument('dir', nargs='?')
         if cmd in ('seal', 'open'):
             p.add_argument('--force', action='store_true')
-        if cmd in ('sync', 'open', 'verify', 'rekey'):
+        if cmd in ('sync', 'seal', 'open', 'verify', 'rekey'):
             p.add_argument('-i', '--identity', type=Path, help='age identity file instead of a plugged-in YubiKey')
     a = parser.parse_args(argv)
     try:
@@ -730,7 +772,7 @@ def main(argv=None):
             sync(a.name, a.dir, a.identity)
         elif a.cmd == 'seal':
             fetch()
-            _seal(a.name, a.dir, a.force)
+            _seal(a.name, a.dir, a.force, a.identity)
         elif a.cmd == 'open':
             fetch()
             _open(a.name, a.dir, a.force, a.identity)

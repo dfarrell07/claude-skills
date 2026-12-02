@@ -35,6 +35,10 @@ Each computer remembers, in its own git directory and never pushed, which
 archive and which files it last sealed or opened. That memory gives these
 guarantees:
 
+- `seal` and `sync` refuse to seal unless a key you hold (a plugged-in
+  YubiKey, or `IDENTITY=<file>`) is in `recipients`. That stops a fork that
+  kept someone else's list; adding your key to their list does not (see
+  Keys).
 - `seal` refuses to replace an archive this computer has not seen.
 - `open` refuses to replace data that was never sealed.
 - When both sides changed, `sync` lists the changed files and stops. To
@@ -111,6 +115,11 @@ It also prints the list's fingerprint, which is computed as in the Health
 repository. The note kept with the spare keys should match it.
 
 ## Keys
+
+In a fork, `recipients` still lists the upstream owner's keys, and an archive
+opens with any listed key. Before your first seal, replace every line with
+your own keys (at least two), and fork `main` only (or delete the
+`private-data` branch).
 
 Change keys in this order, so no computer seals to a stale list. Both `seal`
 and `rekey` refuse a `recipients` that differs from `origin/main`'s.
