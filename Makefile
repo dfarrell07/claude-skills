@@ -16,7 +16,9 @@ help:
 	@echo "  delegate-test - Budget timing rules and each account's Claude config dir (offline)"
 	@echo "  private-test  - Private data lifecycle with throwaway keys and a scratch remote (offline)"
 	@echo "  private-sync NAME=x [DIR=]  - Open a newer archive or seal local changes (private/README.md)"
-	@echo "  private-status | -seal | -open | -verify | -rekey | -squash | -check  - The rest of it"
+	@echo "  private-status              - What sync would do for every archive"
+	@echo "  private-seal|open NAME=x [DIR=] [FORCE=1], private-verify NAME=x, private-rekey,"
+	@echo "  private-squash, private-check  - The rest of the lifecycle (IDENTITY=file instead of a YubiKey)"
 
 lint: shellcheck markdownlint yamllint
 
@@ -66,6 +68,11 @@ delegate-test:
 private-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I private/test_private.py
 
-# private-<command> runs `private/private.py <command> [NAME] [DIR] [--force]`; see private/README.md
-private-%:
-	@python3 -I private/private.py $* $(NAME) $(DIR) $(if $(filter 1,$(FORCE)),--force)
+# make private-<command> [NAME=x] [DIR=y] [FORCE=1] [IDENTITY=file] runs private/private.py <command>; see
+# private/README.md. Variables count only on the command line, never from the environment.
+PRIVATE := sync status seal open verify rekey squash check
+.PHONY: $(addprefix private-,$(PRIVATE))
+cli = $(if $(filter command line,$(origin $(1))),$($(1)))
+$(addprefix private-,$(PRIVATE)): private-%:
+	@python3 -I private/private.py $* $(call cli,NAME) $(call cli,DIR) $(if $(filter 1,$(call cli,FORCE)),--force) \
+	  $(if $(call cli,IDENTITY),-i $(call cli,IDENTITY))

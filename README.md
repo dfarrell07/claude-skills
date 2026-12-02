@@ -13,6 +13,10 @@ other agent CLIs, and finding other Claude sessions.
 Each skill's `SKILL.md` is the full reference. `make test` runs the linters and
 every offline test.
 
+Skills keep personal data outside this public repository and sync it between
+computers only as YubiKey ciphertext, through `make private-sync`; see
+[private/README.md](private/README.md).
+
 ## /work-summary
 
 Draft a ranked, link-selective list of recent work for a 1:1, or a quarterly
