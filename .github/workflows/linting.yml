@@ -82,6 +82,9 @@ jobs:
         with:
           python-version: '3.10'
 
+      - name: Install age
+        run: sudo apt-get update && sudo apt-get install -y age
+
       - name: Run offline unit tests
         run: make unit-test
 

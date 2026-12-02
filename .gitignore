@@ -18,3 +18,11 @@ skills/career-advocate/private/
 
 # Python
 __pycache__/
+
+# Plaintext never belongs in private/: only what private.py check allows
+/private/*
+!/private/README.md
+!/private/recipients
+!/private/private.py
+!/private/test_private.py
+!/private/*.tar.gz.age
