@@ -143,4 +143,33 @@ rc=0; err=$(DELEGATE_TIMEOUT=20 timeout 60 bash "$tmp/copy/delegate.sh" agy:pers
 out=$(timeout 60 python3 -I "$tmp/copy/budget.py" --fresh agy:personal) || true
 if [[ $rc == 2 && $err == unsupported:*shims* && $out == *"error: RuntimeError"* && ! -e $tmp/opened ]]; then
   echo "ok   missing shims refuse agy"; else echo "FAIL missing shims: rc=$rc $err | $out"; fail=1; fi
+# Model choice: codex lists gpt-new first; it is refused (remembered for a week), gpt-mid hits a quota error whose
+# transcript quotes refusal phrases (not remembered), and the static fallback answers.
+cat >"$tmp/bin/codex" <<'STUB'
+#!/bin/sh
+if [ "$1" = debug ]; then
+  echo '{"models":[{"slug":"gpt-new","visibility":"list","priority":1},{"slug":"gpt-mid","visibility":"list","priority":2},{"slug":"gpt-5.6-luna","visibility":"list","priority":3}]}'
+  exit 0
+fi
+m=''; prev=''; out=''
+for a in "$@"; do [ "$prev" = -m ] && m=$a; [ "$prev" = -o ] && out=$a; prev=$a; done
+echo "$m" >>"$STUB_LOG.models"
+case $m in
+  gpt-new) echo "ERROR: The 'gpt-new' model is not supported when using Codex with a ChatGPT account." >&2; exit 1 ;;
+  gpt-mid) printf 'user: does the model is not supported text matter? model_not_found\nexec ls\na\nb\nc\nd\nERROR: You have hit your usage limit\n' >&2; exit 1 ;;
+  *) echo "VERDICT: ok" >"$out" ;;
+esac
+STUB
+chmod +x "$tmp/bin/codex"; : >"$STUB_LOG.models"
+state=$tmp/home/.cache/delegate/models.json
+: >"$state"  # forget the failed listing the earlier codex stub left cached
+rc=0; err=$(timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-models" 2>&1) || rc=$?
+if [[ $rc == 0 && $(tr '\n' ' ' <"$STUB_LOG.models") == "gpt-new gpt-mid gpt-5.6-luna " ]] &&
+   jq -e '.denied["codex:work"] | has("gpt-new") and (has("gpt-mid") | not)' "$state" >/dev/null &&
+   jq -e '.good["codex:work"] == "gpt-5.6-luna"' "$state" >/dev/null; then
+  : >"$STUB_LOG.models"
+  timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-models2" >/dev/null 2>&1 || true
+  if [[ $(tr '\n' ' ' <"$STUB_LOG.models") == "gpt-mid gpt-5.6-luna " ]]; then echo "ok   newest models first, a refusal remembered"
+  else echo "FAIL refused model retried: $(cat "$STUB_LOG.models")"; fail=1; fi
+else echo "FAIL model choice: rc=$rc tried=$(tr '\n' ' ' <"$STUB_LOG.models") $err $(cat "$state" 2>/dev/null)"; fail=1; fi
 exit $fail

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 import models as m  # noqa: E402
 
@@ -19,75 +20,111 @@ gemini-pro-orchestrator-neon\tOrchestrator (Neon)
 claude-opus-5-5-low\tClaude Opus 5.5 (Low)
 """
 DAY = 86400
+T = 10 * DAY  # a clock well past the epoch
 
 
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.saved = m.STATE, m.codex_list, m.agy_list
+        self.saved = m.STATE, m.codex_list, m.agy_list, m.budget.machine_profile
         m.STATE = f"{self.tmp}/models.json"
         self.codex = ["gpt-7-sol", "gpt-6.2-sol", "gpt-5.6-luna"]
         m.codex_list = lambda account: list(self.codex)
         m.agy_list = lambda: m.agy_ids(AGY)
+        m.budget.machine_profile = lambda: "personal"
 
     def tearDown(self):
-        m.STATE, m.codex_list, m.agy_list = self.saved
+        m.STATE, m.codex_list, m.agy_list, m.budget.machine_profile = self.saved
         shutil.rmtree(self.tmp)
 
 
 class Ranking(Base):
-    def test_agy_newest_generation_then_measured_order_then_new_names(self):
+    def test_agy_measured_variants_first_newest_generation_first(self):
         self.assertEqual(m.agy_ids(AGY), ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-xenon"])
-        self.assertEqual(m.agy_ids(AGY + "gemini-5-argon-low\tGemini 5 Argon\n")[0], "gemini-5-argon")
+        self.assertEqual(m.agy_ids(AGY + "gemini-5-neon-low\tGemini 5 Neon\n")[0], "gemini-5-neon")
+        # A new generation's unmeasured cheap tier never displaces the measured best.
+        self.assertEqual(m.agy_ids(AGY + "gemini-4.1-flash-low\tFlash\n"),
+                         ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4.1-flash", "gemini-4-xenon"])
         self.assertEqual(m.agy_ids("Error: Please sign in"), [])
 
     def test_claude_uses_aliases_that_track_releases(self):
-        self.assertEqual(m.candidates("claude:personal"), ["sonnet"])
-        self.assertEqual(m.candidates("claude:work"), ["haiku"])
+        self.assertEqual(m.candidates("claude:personal", (), T), ["sonnet"])
+        self.assertEqual(m.candidates("claude:work", (), T), ["haiku"])
 
     def test_codex_follows_the_accounts_priority(self):
-        self.assertEqual(m.candidates("codex:work", 1000), ["gpt-7-sol", "gpt-6.2-sol"])
+        self.assertEqual(m.candidates("codex:work", (), T), ["gpt-7-sol", "gpt-6.2-sol"])
 
-    def test_no_list_means_no_opinion(self):
+    def test_fallbacks_follow_the_list_minus_retired_models(self):
+        self.assertEqual(m.candidates("codex:work", ["gpt-5.6-luna", "gpt-4-old"], T),
+                         ["gpt-7-sol", "gpt-6.2-sol", "gpt-5.6-luna", "gpt-4-old"])  # the last one always stays
+        self.assertEqual(m.candidates("agy:personal", ["gemini-3.8-flash", "gemini-4-hydrogen"], T),
+                         ["gemini-4-neon", "gemini-4-hydrogen"])
+
+    def test_no_list_means_the_fallbacks(self):
         m.codex_list = lambda account: None
-        self.assertEqual(m.candidates("codex:work"), [])
+        self.assertEqual(m.candidates("codex:work", ["a", "b"], T), ["a", "b"])
+
+    def test_another_persons_account_on_a_work_machine_gets_nothing(self):
+        m.budget.machine_profile = lambda: "work"
+        self.assertEqual(m.candidates("agy:personal2", ["gemini-4-neon"], T), [])
 
 
 class Memory(Base):
     def test_refusal_skipped_for_a_week_then_retried(self):
-        m.record("codex:work", "gpt-7-sol", "denied", 1000)
-        m.record("codex:work", "gpt-6.2-sol", "denied", 1000)
-        self.assertEqual(m.candidates("codex:work", 1000 + DAY), ["gpt-5.6-luna"])
-        self.assertEqual(m.candidates("codex:work", 1000 + 8 * DAY), ["gpt-7-sol", "gpt-6.2-sol"])
+        m.record("codex:work", "gpt-7-sol", "denied", T)
+        m.record("codex:work", "gpt-6.2-sol", "denied", T)
+        self.assertEqual(m.candidates("codex:work", ["gpt-6.2-sol", "gpt-5.6-luna"], T + DAY), ["gpt-5.6-luna"])
+        self.assertEqual(m.candidates("codex:work", (), T + 8 * DAY), ["gpt-7-sol", "gpt-6.2-sol"])
+
+    def test_a_refused_last_fallback_is_still_tried(self):
+        for model in self.codex:
+            m.record("codex:work", model, "denied", T)
+        self.assertEqual(m.candidates("codex:work", ["gpt-5.6-luna"], T + DAY), ["gpt-5.6-luna"])
 
     def test_last_good_model_stays_as_fallback(self):
-        m.record("codex:work", "gpt-5.6-luna", "ok", 1000)
-        self.assertEqual(m.candidates("codex:work", 1000), ["gpt-7-sol", "gpt-5.6-luna"])
-        m.record("codex:work", "gpt-7-sol", "denied", 1000)
-        m.record("codex:work", "gpt-7-sol", "ok", 2000)  # access granted later: no longer skipped
-        self.assertEqual(m.candidates("codex:work", 2000)[0], "gpt-7-sol")
+        m.record("codex:work", "gpt-5.6-luna", "ok", T)
+        self.assertEqual(m.candidates("codex:work", (), T), ["gpt-7-sol", "gpt-6.2-sol", "gpt-5.6-luna"])
+        m.record("codex:work", "gpt-7-sol", "denied", T)
+        m.record("codex:work", "gpt-7-sol", "ok", T + 1)  # access granted later: no longer skipped
+        self.assertEqual(m.candidates("codex:work", (), T + 1)[0], "gpt-7-sol")
 
-    def test_lists_are_cached(self):
+    def test_lists_are_cached_and_failures_briefly(self):
         calls = []
         m.codex_list = lambda account: calls.append(account) or list(self.codex)
-        m.candidates("codex:work", 1000)
-        m.candidates("codex:work", 1000 + 3600)
-        self.assertEqual(calls, ["work"])
-        m.candidates("codex:work", 1000 + m.LIST_TTL + 1)
-        self.assertEqual(calls, ["work", "work"])
+        m.candidates("codex:work", (), T)
+        m.candidates("codex:work", (), T + 3600)
+        self.assertEqual(len(calls), 1)
+        m.candidates("codex:work", (), T + m.LIST_TTL + 1)
+        self.assertEqual(len(calls), 2)
+        m.codex_list = lambda account: calls.append(account) or None
+        m.candidates("codex:personal", (), T)
+        m.candidates("codex:personal", (), T + 60)
+        self.assertEqual(len(calls), 3)
+        m.candidates("codex:personal", (), T + m.FAIL_TTL + 1)
+        self.assertEqual(len(calls), 4)
 
     def test_new_releases_reported_for_a_week_not_on_first_sight(self):
-        m.candidates("codex:work", 1000)
-        self.assertEqual(m.fresh_news(1000), {})
+        m.candidates("codex:work", (), T)
+        self.assertEqual(m.fresh_news(T), {})
         self.codex = ["gpt-7.1-sol"] + self.codex
-        m.candidates("codex:work", 1000 + m.LIST_TTL + 1)
-        self.assertEqual(m.fresh_news(1000 + DAY), {"codex:work": ["gpt-7.1-sol"]})
-        self.assertEqual(m.fresh_news(1000 + 9 * DAY), {})
+        m.candidates("codex:work", (), T + m.LIST_TTL + 1)
+        self.assertEqual(m.fresh_news(T + DAY), {"codex:work": ["gpt-7.1-sol"]})
+        self.assertEqual(m.fresh_news(T + 9 * DAY), {})
+
+    def test_records_from_parallel_runs_are_all_kept(self):
+        with m.updating() as s:
+            m_state_before = dict(s)
+        m.record("codex:work", "gpt-7-sol", "denied", T)
+        m.record("agy:personal", "gemini-4-neon", "ok", T)
+        s = m.load()
+        self.assertEqual(m_state_before, {})
+        self.assertIn("gpt-7-sol", s["denied"]["codex:work"])
+        self.assertEqual(s["good"]["agy:personal"], "gemini-4-neon")
 
     def test_corrupt_state_is_ignored(self):
         with open(m.STATE, "w") as f:
             f.write("[")
-        self.assertEqual(m.candidates("codex:work", 1000), ["gpt-7-sol", "gpt-6.2-sol"])
+        self.assertEqual(m.candidates("codex:work", (), T), ["gpt-7-sol", "gpt-6.2-sol"])
 
 
 if __name__ == "__main__":

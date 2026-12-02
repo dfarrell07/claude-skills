@@ -7,10 +7,14 @@ Models are picked at run time, newest first, so delegation follows new releases 
   work (the org's Vertex allow-list has nothing else).
 - **codex**: the account's own list (`codex debug models`, local, about 0.25 s), in the provider's priority order: the
   two newest, then the last model that answered, then delegate.sh's static fallbacks.
-- **agy**: `agy models` (one list for every agy account): the newest Gemini generation first, its variants in the
-  measured order `neon`, `hydrogen`, `carbon` (`PREFER`); a variant not in that list comes after them.
-- A model the account refuses is skipped for 7 days, then tried again, so a new model costs at most one refusal a week
-  and access granted later is picked up. Lists are cached 6 hours in `~/.cache/delegate/models.json`.
+- **agy**: `agy models` (one list for every agy account): the measured variants `neon`, `hydrogen`, `carbon`
+  (`PREFER`), newest generation first, so a new generation's neon is adopted at once; then variants not measured yet,
+  which never displace the measured best (a new cheap tier is not a better default).
+- delegate.sh's static list follows, minus models the account no longer lists; its last entry is always tried.
+- A model codex refuses ("The 'x' model is not supported ...", matched only in codex's last error lines) is skipped for
+  7 days, then tried again, so a new model costs at most one refusal a week and access granted later is picked up.
+  agy's errors cannot tell an unknown model from an unsupported effort, so for agy its list decides. Lists are cached 6
+  hours, a failed listing 10 minutes, in `~/.cache/delegate/models.json`.
 - `delegate budget` names models first listed this week. Compare a new Gemini variant against the default on one real
   task before adding it to `PREFER`; Codex and Claude rank their own.
 - If listing fails, delegate.sh uses the static lists in its `case $tool:$account` block. `DELEGATE_MODEL` bypasses
@@ -22,10 +26,10 @@ Models are picked at run time, newest first, so delegation follows new releases 
 | --- | --- | --- | --- |
 | `agy:*` | `gemini-4-neon`, then `gemini-4-hydrogen` | medium | plentiful quota; neon gave the best review |
 | `codex:personal` | `gpt-6-luna` (the account lists only luna models) | medium | free account, scarce 30-day pool |
-| `codex:work` | `gpt-6.2-sol` (newest; answered on 2026-12-02) | high | org-billed; review quality matters |
+| `codex:work` | `gpt-6.2-sol` (newest; answered on 2026-12-02) | medium | org-billed: `--effort high` for audits |
 | `claude:personal` | `sonnet` (Sonnet 5.5) | medium | the orchestrator's own pool: Sonnet costs a fraction of Opus |
 | `claude:personal2` | `sonnet` | low | another person's account: 15 min, $1 at most |
-| `claude:work` | `haiku` | high | the only model the org allows |
+| `claude:work` | `haiku` | high | the only model the org allows; cheap enough for high |
 
 `delegate run --effort low|medium|high|xhigh` sets the effort for every agent in the run (not on a shared account):
 `low` for lookups, summaries and "find where X is", the default for reviews and second opinions, `high` for audits,

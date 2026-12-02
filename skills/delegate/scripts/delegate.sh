@@ -62,7 +62,7 @@ need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
 case $tool:$account in
 # These lists are fallbacks: models.py picks the newest models each account lists (Claude: aliases that track releases).
   agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=3000 ;;  # both draw on the Gemini pools
-  codex:work)  dmodels="gpt-6.2-sol gpt-5.6-luna" deffort=high ;;    # the newest needs budget; luna is the fallback
+  codex:work)  dmodels="gpt-6.2-sol gpt-5.6-luna" deffort=medium ;;  # org-billed: --effort high for audits
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="haiku"                    deffort=high ;;
   claude:personal2) dmodels="sonnet"              deffort=low; dtimeout=900 ;;  # shared: short and cheap
@@ -87,10 +87,11 @@ here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || unsupported "$here/nodelegate/delegate missing or not executable"
 export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
 unset DELEGATE_SHARED_OK
-if [[ -z $model && -z $shared && $tool != claude ]]; then  # the newest models the account lists, if it can tell
-  found=$(python3 -I "$here/models.py" "$target" 2>/dev/null) || found=''
-  # Its static list stays after them as the fallback, without repeats.
-  [[ -z $found ]] || dmodels=$(printf '%s\n' $found $dmodels | awk '!seen[$0]++' | xargs)
+if [[ -z $model && -z $shared && $tool != claude ]]; then
+  # The newest models the account lists, then the static list; models refused this week left out (models.py).
+  # shellcheck disable=SC2086  # the static list is space-separated words
+  found=$(python3 -I "$here/models.py" "$target" $dmodels 2>/dev/null) || found=''
+  [[ -z $found ]] || dmodels=$found
 fi
 if [[ -n $model ]]; then models=("$model"); else read -ra models <<<"$dmodels"; effort=${effort:-${deffort:-}}; fi
 exec 3>&2 # the trap can fire while the tool's own stderr redirect is still active
@@ -163,7 +164,7 @@ case $tool in
       *) unsupported "unknown account" ;;
     esac
     run claude -p "${opts[@]}" -- "$prompt" </dev/null >"$out" 2>"$err" ;;
-esac || return 1
+esac || { rc=$?; echo "delegate: $tool ${model:-default} exited $rc" >>"$err"; return 1; }
 # Some CLIs exit 0 and write API/quota errors to stdout as the "answer"; a signed-out agy prints its login prompt.
 if [[ $tool == agy ]] && grep -qs 'Authentication required' "$out" "$err"; then loggedout=1; return 1; fi
 [[ -s $out ]] && ! head -c 40 "$out" | grep -qE "^(API Error|You've hit your)"
@@ -172,12 +173,15 @@ if [[ $tool == agy ]] && grep -qs 'Authentication required' "$out" "$err"; then 
 # Try each candidate model until one produces an answer; the last failure is reported. A signed-out account fails
 # the same way for every model, so stop there.
 ok='' loggedout=''
-# A refused model is remembered for a week (models.py), so a new model costs one refusal, not one per run.
-denied_re='does not have access|model_not_found|does not exist|[Ii]nvalid model|not available on your vertex|[Uu]nknown model'
+# A model codex refuses is remembered for a week (models.py), so a new model costs one refusal, not one per run. Only
+# codex's own last error lines count, never the transcript or the prompt, and only phrases about the model (measured:
+# "ERROR: The 'x' model is not supported when using Codex with a ChatGPT account."). agy gives the same error for an
+# unknown model as for an unsupported effort, so its own model list decides instead (models.py).
+denied_re="model is not supported|model_not_found|does not have access to (the )?model|model .{0,60}does not exist"
 for m in "${models[@]}"; do
   if launch "$m"; then ok=1; break; fi
   [[ -z $loggedout ]] || break
-  if [[ -n $m && -z $model ]] && { grep -qsE "$denied_re" "$err" || head -c 400 "$out" 2>/dev/null | grep -qE "$denied_re"; }; then
+  if [[ $tool == codex && -n $m && -z $model ]] && tail -n 4 "$err" 2>/dev/null | grep -qE "$denied_re"; then
     python3 -I "$here/models.py" --record "$target" "$m" denied 2>/dev/null || true
   fi
 done

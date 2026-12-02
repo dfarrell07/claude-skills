@@ -34,9 +34,9 @@ delegate: hand a self-contained task to agents on other models and accounts.
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
---effort low|medium|high|xhigh: reasoning effort for every agent. Default: each account's (medium;
-  high on work accounts). low for lookups and summaries, high for audits and hard reviews. Models
-  are each account's newest (Claude aliases, Codex's own ranking, the newest Gemini generation).
+--effort low|medium|high|xhigh: reasoning effort for every agent (default medium; work Claude,
+  which only has haiku, high). low for lookups and summaries, high for audits and hard reviews.
+  Models are each account's newest (Claude aliases, Codex's ranking, measured Gemini variants).
 Targets: agy:personal agy:personal2 codex:personal claude:personal claude:personal2 codex:work
   claude:work. The account this session runs on is never picked. The personal2 accounts are
   another person's and exist only on personal machines; claude:personal2 is used only while its
