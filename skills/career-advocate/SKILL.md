@@ -143,6 +143,11 @@ mkdir -p -m 700 "$STORE" && git -C "$STORE" init -q
 
    It stops when a draft subsection matches no criterion, and warns about
    criteria the draft lacks or leaves unrated. Ask one question at a time, highest value first.
+   Ask for what the person alone knows: their account, decisions and who can
+   confirm a claim. Don't ask for details a record holds (dates, links, decks);
+   record them as `look up: <record and what to find>`, find them yourself where
+   you can reach the record, and give the person the rest as one list at the
+   end, not question by question.
    Record each answer in that question's `answer` field in `questions.json`;
    that is what stops it being asked again. Record what the person recalls plus
    `look up: <what's missing>` for the rest; `questions.md` lists such answers
