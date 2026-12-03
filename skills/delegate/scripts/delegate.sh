@@ -86,8 +86,8 @@ fi
 # would switch the account a CLI bills; the SSH agent and GitHub tokens. gh gets an empty config, so no stored login
 # either (nor git's gh credential helper): children never push or comment. The claude branch sets what its own
 # account needs.
-vertex_project=${ANTHROPIC_VERTEX_PROJECT_ID:-} vertex_region=${CLOUD_ML_REGION:-}
-while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$)' || true)
+vertex_project=${ANTHROPIC_VERTEX_PROJECT_ID:-} vertex_region=${CLOUD_ML_REGION:-} vertex_adc=${GOOGLE_APPLICATION_CREDENTIALS:-}
+while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$)' || true)
 nogh=$HOME/.cache/delegate/no-gh
 mkdir -p "$nogh" && chmod 700 "$nogh"
 export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
@@ -171,6 +171,7 @@ case $tool in
                  else
                    [[ -z $vertex_project ]] || export ANTHROPIC_VERTEX_PROJECT_ID=$vertex_project
                    [[ -z $vertex_region ]] || export CLOUD_ML_REGION=$vertex_region
+                   [[ -z $vertex_adc ]] || export GOOGLE_APPLICATION_CREDENTIALS=$vertex_adc
                  fi
                  export CLAUDE_CODE_USE_VERTEX=1 ;;
       # Named, not unset: on macOS an unset CLAUDE_CONFIG_DIR is a separate (maybe logged-out) Keychain login.

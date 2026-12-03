@@ -165,13 +165,13 @@ class Shared(unittest.TestCase):
     def test_child_env_drops_credentials_that_switch_accounts(self):
         saved = dict(os.environ)
         try:
-            os.environ.update(OPENAI_API_KEY="k", ANTHROPIC_API_KEY="k", SSH_AUTH_SOCK="/s", GH_TOKEN="g",
+            os.environ.update(OPENAI_API_KEY="k", ANTHROPIC_API_KEY="k", SSH_AUTH_SOCK="/s", GH_TOKEN="g", AGY_ADC_AUTH="1",
                               CLAUDE_CODE_SESSION_ID="s", ANTIGRAVITY_AGENT="1", KEEP_ME="1")
             env = b.child_env({"CODEX_HOME": "/h"})
         finally:
             os.environ.clear()
             os.environ.update(saved)
-        for k in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK", "GH_TOKEN", "CLAUDE_CODE_SESSION_ID",
+        for k in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK", "GH_TOKEN", "CLAUDE_CODE_SESSION_ID", "AGY_ADC_AUTH",
                   "ANTIGRAVITY_AGENT"):
             self.assertNotIn(k, env)
         self.assertEqual((env["KEEP_ME"], env["CODEX_HOME"]), ("1", "/h"))
