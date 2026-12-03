@@ -38,7 +38,7 @@ DENY_DAYS = 7
 NEW_DAYS = 7
 MAX = 2  # newest listed models per run (each refusal costs up to about 25 s)
 
-CLAUDE = {"personal": ["sonnet"], "work": ["haiku"]}  # work: the org's Vertex allow-list has haiku only
+CLAUDE = {"personal": ["sonnet"], "personal2": ["sonnet"], "work": ["haiku"]}  # work: the org's Vertex allow-list has haiku only
 # Gemini variants, best first, from measurement (references/models.md). One not listed here is never put first: a
 # new generation's cheap tier must not displace the measured best.
 PREFER = ["neon", "hydrogen", "carbon"]

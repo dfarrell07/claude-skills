@@ -96,9 +96,9 @@ METERED_MAX = 2  # org-billed runs per call: no quota stops them, so the count d
 CLI_FAMILY = {"agy": "gemini", "codex": "gpt"}
 
 
-def metered_now(now):
-    """Targets billed per token to an org (no quota to read)."""
-    return {r["target"] for r in b.rows(b.here(list(b.TARGETS)), now) if r["verdict"] == "metered"}
+# Billed per token to the org (no quota to read): every work target. Static, so counting them reads nothing and a
+# failed reading can't make one look unmetered.
+METERED_TARGETS = {t for t, x in b.TARGETS.items() if x.group == "work"}
 
 
 def shared_ok(target, now):
@@ -167,17 +167,22 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
             break
         if r["target"] not in picked and ok(r):
             picked.append(r["target"])
+    metered = METERED_TARGETS
     reuse = [t for t in picked if not b.TARGETS[t].shared]
-    while reuse and len(picked) < n:
+    while reuse and len(picked) < n:  # repeat own accounts; org-billed ones only up to METERED_MAX runs
+        if sum(1 for t in picked if t in metered) >= METERED_MAX:
+            reuse = [t for t in reuse if t not in metered]
+            if not reuse:
+                break
         picked.append(reuse[len(picked) % len(reuse)])
-    metered = {r["target"] for r in cands if r["verdict"] == "metered"}
     if sum(1 for t in picked if t in metered) > METERED_MAX:  # org-billed runs: the first METERED_MAX only
         kept = []
         for t in picked:
             if t not in metered or sum(1 for k in kept if k in metered) < METERED_MAX:
                 kept.append(t)
-        notes.append(f"at most {METERED_MAX} org-billed (metered) runs: {len(picked) - len(kept)} left out")
         picked = kept
+    if len(picked) < n and any(r["target"] in metered for r in good):
+        notes.append(f"at most {METERED_MAX} org-billed (metered) runs per call")
     if len(picked) < n and holds:
         picked.append(holds[0]["target"])
         notes.append(f"{holds[0]['target']} is on hold ({holds[0]['why']}): one run only")
@@ -319,7 +324,7 @@ def cmd_run(a):
             if not good:
                 die(f"{t} not started: {why}", 1)
         targets = a.target
-        if sum(1 for t in targets if t in metered_now(now)) > METERED_MAX:
+        if sum(1 for t in targets if t in METERED_TARGETS) > METERED_MAX:
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
         targets, notes = pick(a.group, a.diverse, now, exclude_agy, exclude_shared=a.write)
