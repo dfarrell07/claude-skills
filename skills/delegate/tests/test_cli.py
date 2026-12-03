@@ -252,6 +252,15 @@ class AutoGroup(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.group(fork, "personal")
 
+    def test_a_work_session_and_gitlab_subgroups_are_floors_too(self):
+        os.environ["AGENT_DATA_GROUP"] = "work"
+        with self.assertRaises(SystemExit):
+            self.group(self.tmp, "personal")
+        os.environ.pop("AGENT_DATA_GROUP")
+        self.facts["work_orgs"] = ["gitlab.com/group/work-sub"]
+        self.assertEqual(self.group(self.repo("git@gitlab.com:group/work-sub/x.git")), "work")
+        self.assertEqual(self.group(self.repo("git@gitlab.com:group/other/x.git")), "personal")  # profile: personal
+
     def test_anything_unknown_never_reads_as_personal(self):
         self.facts["profile"] = "work"
         for extra in ("/srv/mirrors/workorg/x.git", "file:///srv/x.git", "weird"):
