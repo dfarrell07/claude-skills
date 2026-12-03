@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import time
 import shutil
 import subprocess
 import sys
@@ -260,6 +261,103 @@ class AutoGroup(unittest.TestCase):
         self.facts["work_orgs"] = ["gitlab.com/group/work-sub"]
         self.assertEqual(self.group(self.repo("git@gitlab.com:group/work-sub/x.git")), "work")
         self.assertEqual(self.group(self.repo("git@gitlab.com:group/other/x.git")), "personal")  # profile: personal
+
+    def test_a_personal_account_session_in_a_work_repo_delegates_to_work(self):
+        # How agents run today: a personal-account Claude session working in a work repository. The floor decides only
+        # where delegated children run (work accounts); it never refuses the calling session's own account.
+        saved = b.caller, b.rows
+        self.addCleanup(lambda: (setattr(b, "caller", saved[0]), setattr(b, "rows", saved[1])))
+        b.caller = lambda: ("claude", "claude:personal")
+        b.rows = lambda targets, now, *a, **k: [r for r in (row("codex:work", "metered"), row("claude:work", "metered"))
+                                                if r["target"] in targets]
+        os.environ["AGENT_DATA_GROUP"] = "work"
+        work = self.repo("https://github.com/workorg/x")
+        for asked in ("work", "auto"):
+            self.assertEqual(self.group(work, asked), "work", asked)
+        got, _ = cli.pick("work", 2, NOW)
+        self.assertEqual(sorted(got), ["claude:work", "codex:work"])
+        with self.assertRaises(SystemExit):  # only a personal destination for the work content is refused
+            self.group(work, "personal")
+
+    def test_fork_and_alias_edges(self):
+        self.facts["work_orgs"] = ["github.com/workorg", "gitlab.work.example"]
+        self.parents = {"workorg"}
+        self.assertEqual(self.group(self.repo("git@github.com:me/x")), "work")  # host/org entry matches a fork parent
+        self.assertEqual(self.group(self.repo("git@github.com:colleague/x")), "work")  # a collaborator's fork too
+        self.parents = set()
+        self.assertEqual(self.group(self.repo("git@gitlab.work.example:/team/repo.git")), "work")  # absolute scp path
+        saved = cli.ssh_host
+        self.addCleanup(setattr, cli, "ssh_host", saved)
+        cli.ssh_host = lambda alias: {"work.git": "gitlab.work.example"}.get(alias, alias)
+        self.assertEqual(self.group(self.repo("git@work.git:team/repo")), "work")  # a dotted SSH alias
+
+    def test_work_dirs_are_a_floor_whatever_the_remotes_say(self):
+        # ~/src/<folder> trees kept for work hold upstream projects owned by anyone, and personal forks of them
+        evpn = os.path.join(self.tmp, "src", "evpn")
+        os.makedirs(evpn)
+        self.facts["work_dirs"] = [evpn]
+        fork = self.repo("git@github.com:me/frr-metrics-exporter")
+        inside = os.path.join(evpn, "frr-metrics-exporter")
+        os.rename(fork, inside)
+        self.assertEqual(self.group(inside), "work")
+        self.assertEqual(self.group(evpn), "work")  # not a repository, still under a work folder
+        with self.assertRaises(SystemExit):
+            self.group(inside, "personal")
+        self.assertEqual(self.group(inside, "work"), "work")  # what a personal-account session there asks for
+
+    def test_malformed_machine_facts_read_as_empty(self):
+        self.facts.update(work_orgs="workorg", personal_owners=[" me ", 3], work_dirs="/")
+        self.assertEqual(self.group(self.repo("git@github.com:me/x")), "personal")
+
+    def test_an_uninitialized_submodule_counts_from_a_subdirectory(self):
+        sup = self.repo("git@github.com:me/x")
+        with open(os.path.join(sup, ".gitmodules"), "w") as f:
+            f.write('[submodule "a b"]\n\tpath = sub\n\turl = https://github.com/workorg/sub\n')
+        os.makedirs(os.path.join(sup, "deep", "er"))
+        self.assertEqual(self.group(os.path.join(sup, "deep", "er")), "work")
+
+    def test_an_inherited_git_dir_points_nowhere(self):
+        work = self.repo("https://github.com/workorg/x")
+        mine = self.repo("git@github.com:me/x")
+        os.environ["GIT_DIR"] = os.path.join(mine, ".git")
+        self.addCleanup(os.environ.pop, "GIT_DIR", None)
+        self.assertEqual(self.group(work), "work")
+
+    def test_fork_owners_asks_gh_once_and_keeps_only_answers(self):
+        cli.fork_owners = self.saved[2]
+        saved = cli.FORKS
+        self.addCleanup(setattr, cli, "FORKS", saved)
+        cli.FORKS = os.path.join(self.tmp, "forks.json")
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        calls = os.path.join(self.tmp, "calls")
+        gh = os.path.join(bindir, "gh")
+        with open(gh, "w") as f:
+            f.write(f'#!/bin/sh\necho "$@" >> {calls}\n[ -e {self.tmp}/offline ] && exit 1\necho "workorg workorg"\n')
+        os.chmod(gh, 0o755)
+        path = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        os.environ["PATH"] = f"{bindir}:{path}"
+        open(f"{self.tmp}/offline", "w").close()
+        self.assertIsNone(cli.fork_owners("github.com", "me", "x"))  # gh failed: no answer, nothing cached
+        os.unlink(f"{self.tmp}/offline")
+        self.assertEqual(cli.fork_owners("github.com", "me", "x"), {"workorg"})
+        self.assertEqual(cli.fork_owners("github.com", "me", "x"), {"workorg"})  # from the cache
+        with open(calls) as f:
+            self.assertEqual(len(f.read().splitlines()), 2)
+        with open(cli.FORKS) as f:
+            cache = json.load(f)
+        cache["github.com/me/x"]["at"] = time.time() + 3600  # a time in the future is not fresh
+        with open(cli.FORKS, "w") as f:
+            json.dump(cache, f)
+        cli.fork_owners("github.com", "me", "x")
+        with open(calls) as f:
+            self.assertEqual(len(f.read().splitlines()), 3)
+
+    def test_relative_submodule_urls_follow_the_superproject(self):
+        self.assertEqual(cli.relative_url("git@github.com:me/x.git", "../../workorg/sub.git"), "git@github.com:workorg/sub.git")
+        self.assertEqual(cli.relative_url("https://github.com/me/x", "../y"), "https://github.com/me/y")
+        self.assertEqual(cli.relative_url("/srv/x", "../y"), "../y")
 
     def test_anything_unknown_never_reads_as_personal(self):
         self.facts["profile"] = "work"

@@ -29,11 +29,11 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 124 = still running, wait again)
   delegate status <dir>                      (never blocks)
 
---group: `work` for work repositories and work data, `personal` otherwise. Content goes only to
-  that group's accounts. Work is a floor: a repository with a remote (or GitHub fork parent) in a
-  work org or on a work host refuses `personal`. `auto` decides from AGENT_DATA_GROUP (set when
-  this session was started for a task) and the repository's remotes (machine.json work_orgs and
-  personal_owners), refusing when they disagree; with neither, this machine's profile (none: work).
+--group: which accounts the children run on (never this session's own): `work` for work repositories
+  and work data, `personal` otherwise. Work is a floor: `personal` is refused under a machine.json
+  work_dirs folder, in a repository with a remote, submodule or GitHub fork parent in work_orgs,
+  and with AGENT_DATA_GROUP=work. `auto` decides from AGENT_DATA_GROUP and that repository signal,
+  refusing when they disagree; with neither, this machine's profile (none: work).
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
@@ -131,25 +131,24 @@ def ssh_host(alias):
     except (OSError, subprocess.TimeoutExpired):
         return alias
     m = re.search(r"^hostname (\S+)$", out, re.M)
-    return m.group(1).lower() if m else alias
+    return m.group(1) if m else alias
 
 
 def parse_remote(url):
     """-> (host, path segments) for a network remote; None for a local path or anything not understood."""
-    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@]*@)?([^/:]+)(?::\d*)?(/.*)?$", url)
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@]*@)?(\[[^\]]+\]|[^/:]+)(?::\d*)?(/.*)?$", url)
     if m:
-        scheme, host, path = m.group(1).lower(), m.group(2).lower(), m.group(3) or ""
+        scheme, host, path = m.group(1).lower(), m.group(2), m.group(3) or ""
         if scheme == "file":
             return None
-        if "ssh" in scheme and "." not in host:
-            host = ssh_host(host)
+        if "ssh" in scheme:
+            host = ssh_host(host)  # Host aliases (github.com-personal, WorkGit) name another host
     else:
-        m = re.match(r"^(?:[^/@:]+@)?([^/:]+):(?!/)(.*)$", url)  # scp-like host:path
-        if not m or "/" in m.group(1):
+        m = re.match(r"^(?:[^/@:]+@)?(\[[^\]]+\]|[^/:]+):(.*)$", url)  # scp-like host:path, relative or absolute
+        if not m:
             return None
-        host, path = m.group(1).lower(), m.group(2)
-        if "." not in host:
-            host = ssh_host(host)
+        host, path = ssh_host(m.group(1)), m.group(2)
+    host = host.lower()
     segments = [x for x in re.sub(r"\.git/?$", "", path.strip("/")).split("/") if x]
     return (host.removeprefix("www."), [x.lower() for x in segments])
 
@@ -162,15 +161,51 @@ def repo_urls(cwd):
     urls = []
     def add(out):
         urls.extend(line.split()[1] for line in (out or "").splitlines() if len(line.split()) >= 2)
+    def remotes(d):
+        return [line.split()[1] for line in (git_out(d, "remote", "-v") or "").splitlines() if len(line.split()) >= 2]
+    for url in remotes(cwd):  # a local-path remote (a mirror, another checkout): its own remotes, one hop
+        local = url[7:] if url.startswith("file://") else url
+        if os.path.isabs(os.path.expanduser(local)) and os.path.isdir(os.path.expanduser(local)):
+            urls.extend(remotes(os.path.expanduser(local)))
     add(git_out(cwd, "remote", "-v"))
     add(git_out(cwd, "submodule", "foreach", "--quiet", "--recursive", "git remote -v"))
-    for line in (git_out(cwd, "config", "-f", ".gitmodules", "--get-regexp", r"\.url$") or "").splitlines():
-        if len(line.split()) == 2:
-            urls.append(line.split()[1])
-    sup = (git_out(cwd, "rev-parse", "--show-superproject-working-tree") or "").strip()
-    if sup:
+    top = (git_out(cwd, "rev-parse", "--show-toplevel") or "").strip() or cwd
+    for line in (git_out(top, "config", "-f", ".gitmodules", "--get-regexp", r"\.url$") or "").splitlines():
+        url = line.rsplit(None, 1)[-1] if len(line.split()) >= 2 else ""
+        if url.startswith(("./", "../")):  # relative to the superproject's own remotes
+            urls.extend(relative_url(base, url) for base in remotes(top) or [url])
+        elif url:
+            urls.append(url)
+    sup, seen = top, {top}
+    while True:  # every enclosing superproject, not only the nearest
+        sup = (git_out(sup, "rev-parse", "--show-superproject-working-tree") or "").strip()
+        if not sup or sup in seen:
+            break
+        seen.add(sup)
         add(git_out(sup, "remote", "-v"))
-    return [u for u in urls if not u.startswith(("./", "../"))]  # relative submodule URLs follow their superproject
+    return urls
+
+
+def relative_url(base, rel):
+    """A relative submodule URL (../x/y.git) resolved against a remote URL, as git does; unresolvable stays relative,
+    which parse_remote reads as unknown."""
+    m = re.match(r"^(.*?[:/])([^:]*)$", base.rstrip("/")) if ("://" in base or ":" in base) else None
+    if not m:
+        return rel
+    prefix, path = m.group(1), m.group(2).split("/")
+    if "://" in base:  # keep scheme://host/ out of the path
+        h = re.match(r"^([^:]+://[^/]+/)(.*)$", base.rstrip("/"))
+        if not h:
+            return rel
+        prefix, path = h.group(1), h.group(2).split("/")
+    for part in rel.split("/"):
+        if part == "..":
+            if not path:
+                return rel
+            path.pop()
+        elif part not in ("", "."):
+            path.append(part)
+    return prefix + "/".join(path)
 
 
 def fork_owners(host, owner, name):
@@ -183,10 +218,11 @@ def fork_owners(host, owner, name):
         cache = {}
     cache = cache if isinstance(cache, dict) else {}
     hit = cache.get(key)
-    if isinstance(hit, dict) and time.time() - hit.get("at", 0) < FORK_TTL:
+    age = time.time() - hit.get("at", 0) if isinstance(hit, dict) and isinstance(hit.get("at"), (int, float)) else -1
+    if 0 <= age < FORK_TTL and isinstance(hit.get("owners"), list):
         return set(hit.get("owners", []))
     try:
-        p = subprocess.run(["gh", "api", f"repos/{owner}/{name}", "--jq",
+        p = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq",
                             "[.parent.owner.login, .source.owner.login] | map(select(. != null)) | join(\" \")"],
                            capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
@@ -211,11 +247,19 @@ def is_work(host, segments, work):
 def repo_signal(cwd):
     """-> ("work"|"personal"|None, remotes text). Work when any remote (of the repository, its superproject or its
     submodules), or a GitHub fork's parent or source, is in a work org or on a work host. Personal only when every
-    remote is understood, owned by personal_owners, and not a fork of a work repository as far as gh can say; anything
-    unknown (a local path, an odd URL, gh unavailable) says nothing, so `auto` falls back to the machine."""
+    remote is a personal_owners GitHub repository gh confirms is not a fork of a work one. Under a work_dirs folder:
+    work. Anything else unread (a local path, an odd URL) says nothing, so `auto` falls back to the machine."""
     facts = b.machine_facts()
-    work = {o.lower() for o in facts.get("work_orgs") or [] if isinstance(o, str)}
-    mine = {o.lower() for o in facts.get("personal_owners") or [] if isinstance(o, str)}
+    def strings(key):
+        v = facts.get(key)
+        return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
+    work = {o.lower() for o in strings("work_orgs")}
+    mine = {o.lower() for o in strings("personal_owners")}
+    here = os.path.realpath(cwd)
+    for d in strings("work_dirs"):  # ~/src/<folder> trees the machine keeps for work, whatever the remotes say
+        d = os.path.realpath(os.path.expanduser(d))
+        if here == d or here.startswith(d.rstrip("/") + "/"):
+            return "work", f"under {d}"
     urls = repo_urls(cwd)
     if not urls:
         return None, ""
@@ -223,15 +267,18 @@ def repo_signal(cwd):
     text = ", ".join(sorted({f"{p[0]}/{p[1][0]}" if p and p[1] else (p[0] if p else u) for u, p in parsed}))
     if any(p and is_work(p[0], p[1], work) for _, p in parsed):
         return "work", text
-    if any(p is None or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed):
-        return None, text
-    for _, (host, seg) in parsed:
-        if host == "github.com" and work:  # no work list: nothing a fork parent could match
-            owners = fork_owners(host, seg[0], seg[1])
+    unknown = False
+    for _, p in parsed:  # every GitHub remote, mine or a collaborator's: is it a fork of a work repository?
+        if p and p[0] == "github.com" and len(p[1]) >= 2 and work:
+            owners = fork_owners(p[0], p[1][0], p[1][1])
             if owners is None:
-                return None, text + " (fork parent unknown)"
-            if any(is_work(host, [o], work) for o in owners):
+                unknown = True
+            elif any(is_work(p[0], [o, p[1][1]], work) for o in owners):
                 return "work", text + " (fork of " + ", ".join(sorted(owners)) + ")"
+    if unknown:  # with work orgs configured, a possible fork of one is treated as work until gh can say
+        return "work", text + " (gh could not say whether it is a fork of a work repository: treated as work)"
+    if any(p is None or p[0] != "github.com" or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed):
+        return None, text  # personal_owners are GitHub logins, and only there is a fork's parent checked
     return "personal", text
 
 
@@ -763,6 +810,8 @@ def cmd_wait(rundir, timeout):
 
 
 def main():
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):  # the group check and the snapshot see the same repository
+        os.environ.pop(k, None)
     argv = sys.argv[1:]
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(HELP, end="")

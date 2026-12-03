@@ -68,10 +68,10 @@ prompts to `~/.cache/delegate/runs.jsonl`.
 ## When delegating pays
 
 Every child starts cold: about 9k tokens of system and instruction context for a Claude child and 14k for a Codex
-child (measured 2026-12-02), uncached, before it reads anything. So delegating rarely saves total tokens. What it
-saves is your own context and pool: every token you read stays in your context and is re-read (cached, but still
-counted) on every later turn. To keep your context small on your own account and model, a built-in subagent (the
-Agent tool) is cheaper and faster; `delegate` is for another model family or another account's pool.
+child (measured 2026-12-02; agy not yet measured), uncached, before it reads anything. So delegating rarely saves
+total tokens. What it saves is your own context and pool: every token you read stays in your context and is re-read
+(cached, but still counted) on every later turn. To keep your context small on your own account and model, a built-in
+subagent (the Agent tool) is cheaper and faster; `delegate` is for another model family or another account's pool.
 Delegate when the task is self-contained (a short prompt plus repository paths), its result is much smaller than
 the work (a verdict, findings, a diff), it can run unattended, and either:
 
@@ -84,13 +84,13 @@ your working context, takes a longer prompt than its answer, or sits on your cri
 costs more than it saves. When only `metered` (org-billed) targets have room, total tokens are money: keep small work
 yourself. Split by independent units (files, findings, platforms), not by steps of one chain.
 
-**Group.** Work is a floor: in a repository with any remote (or GitHub fork parent) in a work org or on a work host
-(laptop-setup's machine.json `work_orgs`), `--group personal` is refused. `--group auto` takes `AGENT_DATA_GROUP`
-(set when a session is started for a task) and that repository signal (all remotes in `personal_owners`: personal),
-refuses when they disagree, and otherwise uses the machine's profile (none readable: work). Anything it can't read
-(a local-path remote, an odd URL, gh unable to say whether it is a fork) never counts as personal. It sees only the
-current repository (with its superproject and submodules): a prompt that names work files elsewhere needs
-`--group work` from you.
+**Group.** `--group` picks the accounts the children run on, never your own: a personal-account session in a work
+repository keeps working and delegates with `--group work` or `auto`. Work is a floor for where work content goes:
+`--group personal` is refused under a machine.json `work_dirs` folder, in a repository with a remote, submodule,
+superproject or GitHub fork parent in `work_orgs`, and in a session started with `AGENT_DATA_GROUP=work`. `auto` takes
+`AGENT_DATA_GROUP` and that repository signal (personal only when every remote is a `personal_owners` GitHub repo that
+gh confirms is not a fork of a work one), refuses when they disagree, else uses the machine's profile (none: work).
+It sees only the current directory's repository: a prompt naming work files elsewhere needs `--group work`.
 
 ## Prompting
 
