@@ -27,7 +27,8 @@ delegate: hand a self-contained task to agents on other models and accounts.
                [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
   delegate where                              (what this machine can use per group, from cached readings)
-  delegate group [--dir D]                    (prints work or personal: what `run --group auto` decides in D)
+  delegate group [--dir D] [--strict]         (prints work or personal: what `run --group auto` decides in D;
+                                               --strict exits 4 when only this machine's profile says personal)
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 124 = still running, wait again)
   delegate status <dir>                      (never blocks)
 
@@ -973,6 +974,7 @@ def main():
     elif cmd == "group":
         p = argparse.ArgumentParser(prog="delegate group", add_help=False)
         p.add_argument("--dir", default=".")
+        p.add_argument("--strict", action="store_true")
         a = p.parse_args(rest)
         try:  # resolve from inside D, as `run` started there would (git, ssh -G and the nesting check see D)
             os.chdir(os.path.expanduser(a.dir))
@@ -981,6 +983,8 @@ def main():
         if nested():
             die("not available inside a delegated run")
         g, note = resolve_group("auto", os.getcwd())  # a conflict exits 2 with the reason on stderr
+        if a.strict and g == "personal" and PROFILE_GUESS in note:
+            die("--strict: nothing here says personal, only this machine's profile; pass the group explicitly", 4)
         print(note, file=sys.stderr)
         print(g)
     elif cmd in ("wait", "status"):

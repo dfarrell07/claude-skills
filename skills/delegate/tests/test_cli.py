@@ -420,6 +420,17 @@ class AutoGroup(unittest.TestCase):
         self.assertEqual(self.cmd_group("--dir", os.path.join(self.tmp, "missing"))[0], 2)
         self.assertEqual(self.cmd_group("--dir", os.path.join(self.tmp, "missing", ".."))[0], 2)
 
+    def test_group_strict_refuses_a_personal_only_the_profile_gave(self):
+        # profile personal (setUp): a folder with no signal is personal by default, but --strict won't vouch for it
+        self.assertEqual(self.cmd_group("--dir", self.tmp)[:2], (0, "personal\n"))
+        code, out, err = self.cmd_group("--dir", self.tmp, "--strict")
+        self.assertEqual((code, out), (4, ""))
+        self.assertIn("--strict", err)
+        mine = self.repo("git@github.com:me/x.git")  # the repository itself says personal: strict agrees
+        self.assertEqual(self.cmd_group("--dir", mine, "--strict")[:2], (0, "personal\n"))
+        self.facts["profile"] = "work"  # a guessed work is the safe direction: strict allows it
+        self.assertEqual(self.cmd_group("--dir", self.tmp, "--strict")[:2], (0, "work\n"))
+
     def test_work_dirs_are_a_floor_whatever_the_remotes_say(self):
         # ~/src/<folder> trees kept for work hold upstream projects owned by anyone, and personal forks of them
         evpn = os.path.join(self.tmp, "src", "evpn")
