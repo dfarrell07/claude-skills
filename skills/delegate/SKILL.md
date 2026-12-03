@@ -69,7 +69,9 @@ prompts to `~/.cache/delegate/runs.jsonl`.
 
 Every child starts cold: about 9k tokens of system and instruction context for a Claude child and 14k for a Codex
 child (measured 2026-12-02), uncached, before it reads anything. So delegating rarely saves total tokens. What it
-saves is your own context and pool: every token you read stays in your context and is re-read on every later turn.
+saves is your own context and pool: every token you read stays in your context and is re-read (cached, but still
+counted) on every later turn. To keep your context small on your own account and model, a built-in subagent (the
+Agent tool) is cheaper and faster; `delegate` is for another model family or another account's pool.
 Delegate when the task is self-contained (a short prompt plus repository paths), its result is much smaller than
 the work (a verdict, findings, a diff), it can run unattended, and either:
 
@@ -78,7 +80,7 @@ the work (a verdict, findings, a diff), it can run unattended, and either:
 - it needs another model family (panels, second opinions).
 
 Hand over paths without investigating first, or you pay twice. Don't delegate what fits in about 3 tool calls, needs
-your working context, takes a longer prompt than its answer, or sits on your critical path where a 7-17 minute run
+your working context, takes a longer prompt than its answer, or sits on your critical path where a run of minutes
 costs more than it saves. When only `metered` (org-billed) targets have room, total tokens are money: keep small work
 yourself. Split by independent units (files, findings, platforms), not by steps of one chain.
 

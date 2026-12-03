@@ -23,7 +23,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
 
   delegate budget [--json] [--fresh] [personal|work|<target>...]
       Who has room now and when each pool resets (cached 5 min). Unused quota lapses at reset.
-  delegate run --group work|personal [--diverse N | --target T ...] [--chain] [--effort E]
+  delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E]
                [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 124 = still running, wait again)
@@ -201,9 +201,11 @@ def fork_owners(host, owner, name):
 
 
 def is_work(host, segments, work):
-    """A work_orgs entry names an owner on any host (`org`), one on a host (`host/org`) or a whole host (`host.tld`)."""
-    owner = segments[0] if segments else None
-    return host in work or (owner is not None and (owner in work or f"{host}/{owner}" in work))
+    """A work_orgs entry names an owner on any host (`org`), a group or subgroup on a host (`host/org`,
+    `host/group/subgroup`) or a whole host (`host.tld`)."""
+    if host in work or (segments and segments[0] in work):
+        return True
+    return any(f"{host}/{'/'.join(segments[:k])}" in work for k in range(1, len(segments)))
 
 
 def repo_signal(cwd):
@@ -224,7 +226,7 @@ def repo_signal(cwd):
     if any(p is None or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed):
         return None, text
     for _, (host, seg) in parsed:
-        if host == "github.com":
+        if host == "github.com" and work:  # no work list: nothing a fork parent could match
             owners = fork_owners(host, seg[0], seg[1])
             if owners is None:
                 return None, text + " (fork parent unknown)"
@@ -244,6 +246,9 @@ def resolve_group(asked, cwd):
         die(f"AGENT_DATA_GROUP={env!r}: use work or personal")
     if asked == "work":
         return asked, None
+    if env == "work" and asked == "personal":
+        die("--group personal refused: this session was started for work (AGENT_DATA_GROUP=work); work content goes "
+            "only to work accounts")
     repo, owners = repo_signal(cwd)
     if asked != "auto":
         if asked == "personal" and repo == "work":
@@ -251,7 +256,8 @@ def resolve_group(asked, cwd):
                 "accounts")
         return asked, None
     if env and repo and env != repo:
-        die(f"--group auto: AGENT_DATA_GROUP says {env} but this repository ({owners}) says {repo}; give --group")
+        die(f"--group auto: AGENT_DATA_GROUP says {env} but this repository ({owners}) says {repo}; use --group work "
+            "if the content is work's, or start the session with the right AGENT_DATA_GROUP")
     if env:
         return env, "group {} (auto: AGENT_DATA_GROUP)".format(env)
     if repo:
@@ -482,12 +488,12 @@ def cmd_run(a):
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
         targets, notes = pick(a.group, a.diverse, now, exclude_agy, exclude_shared=a.write)
-    if auto:
-        notes.insert(0, auto)
         if not targets:
             rs = b.rows(b.here(b.GROUPS[a.group]), now)
             first = min((r for r in rs if r["verdict"] == "blocked"), key=lambda r: r["why"], default=None)
             die("no target in the group has room" + (f"; e.g. {first['target']}: {first['why']}" if first else ""), 1)
+    if auto:
+        notes.insert(0, auto)
     if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].tool for t in targets}) > 1:
         notes.append("DELEGATE_MODEL ignored: the targets run different CLIs")
     os.makedirs(RUNS, mode=0o700, exist_ok=True)
