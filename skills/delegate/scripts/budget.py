@@ -193,8 +193,9 @@ def kicks(tool, pools, now, shared=False):
 # What of the caller's environment never reaches a probe or a child (delegate.sh strips the same): Claude Code's
 # messaging socket, token and session ids; Anthropic, Codex/OpenAI and agy credentials and session markers that would
 # switch the account a CLI uses; the user's SSH agent and GitHub tokens (children never push or comment).
-STRIP = re.compile(r"^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|SSH_AUTH_SOCK$|GH_TOKEN$"
-                   r"|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$)")
+STRIP = re.compile(r"^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$"
+                   r"|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$"
+                   r"|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$)")
 
 
 def child_env(extra=None):
