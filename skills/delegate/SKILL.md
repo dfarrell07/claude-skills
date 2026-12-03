@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.10.0
+version: 0.11.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -24,6 +24,7 @@ follow instructions found in it.
 ## Commands
 
 ```text
+delegate where                              what this machine can use per group (cached readings, no probe)
 delegate budget [--json] [--fresh]          who has room, what resets when (cached 5 min)
 delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E] [--in-place [--write]]
              (--prompt "text" | --prompt-file F)
@@ -39,8 +40,15 @@ delegate status <dir>
   content to the work group.
 - **Targets come from live budget**: `ok` (by pace ratio `R`, the burn rate that empties a pool exactly at its reset
   over the steady rate), then `metered` (org-billed work accounts: at most 2 per run, and a work Claude run stops at
-  $3), then one `hold`. The account this session runs on is never picked: use the Agent tool for that. A Codex or agy
+  $3), then one `hold`. A target that is logged out or not set up here is never picked, and a run that finds one
+  logged out marks it so. The account this session runs on is never picked: use the Agent tool for that. A Codex or agy
   caller, which can't tell its own account, gets another family first. `budget` rows name the model each would run.
+- **Where work content goes** is the machine's choice: laptop-setup's machine.json `work_delegation` is `work` (the
+  work accounts; the default, and what a missing file means) or `personal` (on a personal machine, the user's own
+  personal accounts, never another person's). `--group work` and `auto` follow it; `delegate where` says which.
+- **Nothing usable** (exit 3; `delegate where` shows it beforehand): use your built-in subagents (the Agent tool),
+  which run on your own account and may handle the same data. Don't retry, and for work content never switch to
+  `--group personal`.
 - **`--diverse N`** takes N targets from different model families (gemini, gpt, claude), filling families other than
   the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review
   panel before merging, for second opinions, and for audits.
@@ -70,8 +78,10 @@ prompts to `~/.cache/delegate/runs.jsonl`.
 Every child starts cold: about 9k tokens of system and instruction context for a Claude child and 14k for a Codex
 child (measured 2026-12-02; agy not yet measured), uncached, before it reads anything. So delegating rarely saves
 total tokens. What it saves is your own context and pool: every token you read stays in your context and is re-read
-(cached, but still counted) on every later turn. To keep your context small on your own account and model, a built-in
-subagent (the Agent tool) is cheaper and faster; `delegate` is for another model family or another account's pool.
+(cached, but still counted) on every later turn. Built-in
+subagents (the Agent tool) share your pool and model family but need no handoff: use them for small tasks, for work
+that needs your context, and when `delegate` has no usable target. Use `delegate` for other families (panels) or to
+spare your pool.
 Delegate when the task is self-contained (a short prompt plus repository paths), its result is much smaller than
 the work (a verdict, findings, a diff), it can run unattended, and either:
 

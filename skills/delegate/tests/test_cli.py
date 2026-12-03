@@ -204,6 +204,63 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(os.listdir(workdir), [])
 
 
+class NoTarget(unittest.TestCase):
+    def test_work_with_nothing_usable_says_built_in_subagents_never_personal(self):
+        msg = cli.no_target("work", "codex:work: logged out")
+        self.assertIn("built-in subagents", msg)
+        self.assertIn("Never use --group personal", msg)
+        self.assertNotIn("Never", cli.no_target("personal", "x"))
+
+    def test_where_reads_only_the_cache(self):
+        saved = b.load_cache, b.here, b.caller, b.collect
+        self.addCleanup(lambda: (setattr(b, "load_cache", saved[0]), setattr(b, "here", saved[1]),
+                                 setattr(b, "caller", saved[2]), setattr(b, "collect", saved[3])))
+        b.collect = lambda *a: self.fail("where must not read an account")
+        b.here = lambda ts: [t for t in ts if t in ("codex:work", "claude:work", "codex:personal", "claude:personal")]
+        b.caller = lambda: ("claude", "claude:personal")
+        b.load_cache = lambda: {"codex:work": {"at": NOW.timestamp(), "pools": "logged out: x"},
+                                "codex:personal": {"at": NOW.timestamp(), "pools": "no usage source: y"},
+                                "claude:personal": {"at": NOW.timestamp() - 7200, "pools": "no quota: z"}}
+        work, personal, rule = cli.where_lines(NOW)
+        self.assertEqual(work, "work: none: use built-in subagents (the Agent tool), never --group personal; "
+                               "unchecked: claude:work")
+        self.assertIn("codex:personal", personal)
+        self.assertIn("claude:personal (this session's own account: never picked; read 2h ago)", personal)
+        self.assertIn("Built-in subagents", rule)
+
+
+class WorkDelegation(unittest.TestCase):
+    """A machine whose work_delegation is personal sends work content to the user's own personal accounts."""
+
+    def setUp(self):
+        self.saved = b.machine_facts, b.rows, b.caller
+        self.facts = {"profile": "personal", "work_delegation": "personal"}
+        b.machine_facts = lambda: self.facts
+        b.caller = lambda: ("claude", "claude:personal")
+        rows = [row(t) for t in ("agy:personal", "codex:personal", "claude:personal", "claude:personal2",
+                                 "agy:personal2", "codex:work")] + [row("claude:work", "metered")]
+        b.rows = lambda targets, now, *a, **k: [r for r in rows if r["target"] in targets]
+
+    def tearDown(self):
+        b.machine_facts, b.rows, b.caller = self.saved
+
+    def test_work_goes_to_own_personal_accounts_never_another_persons(self):
+        got, _ = cli.pick("work", 6, NOW)
+        self.assertEqual(set(got), {"agy:personal", "codex:personal"})  # never claude:personal (own), never personal2
+        self.assertEqual(set(b.group_targets("work")), {"agy:personal", "codex:personal", "claude:personal"})
+
+    def test_anything_but_personal_keeps_work_on_work_accounts(self):
+        for value in (None, "work", "Personal", ["personal"]):
+            self.facts["work_delegation"] = value
+            self.assertEqual(b.group_targets("work"), b.GROUPS["work"], value)
+
+    def test_where_says_where_work_data_goes(self):
+        saved = b.load_cache
+        self.addCleanup(setattr, b, "load_cache", saved)
+        b.load_cache = lambda: {"codex:personal": {"at": NOW.timestamp(), "pools": "no quota: x"}}
+        self.assertTrue(cli.where_lines(NOW)[0].startswith("work data (to your own personal accounts"))
+
+
 class AutoGroup(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -501,7 +558,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         p = self.run_cli("run", "--group", "personal", "--target", "codex:work", "--prompt", "x")
         self.assertEqual(p.returncode, 2)
-        self.assertIn("work target", p.stderr)
+        self.assertIn("does not take personal content", p.stderr)
 
     def test_another_persons_account_refused_off_a_personal_machine(self):
         home = tempfile.mkdtemp()

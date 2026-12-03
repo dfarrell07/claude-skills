@@ -26,13 +26,15 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E]
                [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
+  delegate where                              (what this machine can use per group, from cached readings)
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 124 = still running, wait again)
   delegate status <dir>                      (never blocks)
 
 --group: which accounts the children run on (never this session's own): `work` for work repositories
   and work data, `personal` otherwise. Work is a floor: `personal` is refused under a machine.json
   work_dirs folder, in a repository with a remote, submodule or GitHub fork parent in work_orgs,
-  and with AGENT_DATA_GROUP=work. `auto` decides from AGENT_DATA_GROUP and that repository signal,
+  and with AGENT_DATA_GROUP=work. Work content goes to the work accounts, or where machine.json
+  work_delegation is personal, to your own personal accounts (never another person's). `auto` decides from AGENT_DATA_GROUP and that repository signal,
   refusing when they disagree; with neither, this machine's profile (none: work).
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
@@ -101,7 +103,7 @@ CLI_FAMILY = {"agy": "gemini", "codex": "gpt"}
 
 # Billed per token to the org (no quota to read): every work target. Static, so counting them reads nothing and a
 # failed reading can't make one look unmetered.
-METERED_TARGETS = {t for t, x in b.TARGETS.items() if x.group == "work"}
+METERED_TARGETS = {t for t, x in b.TARGETS.items() if x.group == "work"}  # personal targets have quotas, not bills
 
 
 def shared_ok(target, now):
@@ -331,13 +333,13 @@ def resolve_group(asked, cwd):
     if asked == "work":
         return asked, None
     if env == "work" and asked == "personal":
-        die("--group personal refused: this session was started for work (AGENT_DATA_GROUP=work); work content goes "
-            "only to work accounts")
+        die("--group personal refused: this session was started for work (AGENT_DATA_GROUP=work); use --group work or "
+            "auto, which send work content only where this machine allows")
     repo, owners = repo_signal(cwd)
     if asked != "auto":
         if asked == "personal" and repo == "work":
-            die(f"--group personal refused: this repository is work ({owners}); work content goes only to work "
-                "accounts")
+            die(f"--group personal refused: this repository is work ({owners}); use --group work or auto, "
+                "which send work content only where this machine allows")
         return asked, None
     if env and repo and env != repo:
         die(f"--group auto: AGENT_DATA_GROUP says {env} but this repository ({owners}) says {repo}; use --group work "
@@ -378,7 +380,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
             return True
         return r["verdict"] in USABLE
 
-    cands = [r for r in b.rows(b.here(b.GROUPS[group]), now) if candidate(r)]
+    cands = [r for r in b.rows(b.here(b.group_targets(group)), now) if candidate(r)]
     if own:
         notes.append(f"skipped {own}: this session's own account (use the Agent tool for that)")
     checked = {}
@@ -549,8 +551,8 @@ def cmd_run(a):
         for t in a.target:
             if t not in b.TARGETS:
                 die(f"unknown target {t}; use one of {', '.join(b.TARGETS)}")
-            if b.TARGETS[t].group != a.group:
-                die(f"{t} is a {b.TARGETS[t].group} target, not {a.group}: content stays in the group you chose")
+            if t not in b.group_targets(a.group):
+                die(f"{t} does not take {a.group} content on this machine: content stays in the group you chose")
             if not b.available(t):
                 die(f"{t} is another person's account, used only on personal machines; this is a work machine")
             if exclude_agy and t.startswith("agy:"):
@@ -573,9 +575,9 @@ def cmd_run(a):
     else:
         targets, notes = pick(a.group, a.diverse, now, exclude_agy, exclude_shared=a.write)
         if not targets:
-            rs = b.rows(b.here(b.GROUPS[a.group]), now)
-            first = min((r for r in rs if r["verdict"] == "blocked"), key=lambda r: r["why"], default=None)
-            die("no target in the group has room" + (f"; e.g. {first['target']}: {first['why']}" if first else ""), 1)
+            rs = b.rows(b.here(b.group_targets(a.group)), now)
+            why = "; ".join(f"{r['target']}: {r['why'] or r['verdict']}" for r in rs) or "none set up on this machine"
+            die(no_target(a.group, why), 3)
     if auto:
         notes.insert(0, auto)
     if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].tool for t in targets}) > 1:
@@ -626,6 +628,45 @@ def verdict_of(path):
     except OSError:
         pass
     return "no VERDICT line"
+
+
+def no_target(group, why):
+    """The answer when a group has nothing usable: not an error to retry, and never a reason to switch groups."""
+    other = (" Never use --group personal instead: work content goes only to the accounts delegate picks for it."
+             if group == "work" else "")
+    return (f"no usable {group} target on this machine ({why}). Use your built-in subagents (the Agent tool) instead: "
+            f"they run on your own account, which may handle this data.{other}")
+
+
+def where_lines(now):
+    """-> lines for `delegate where`: per group, the targets this machine can use by their last reading (never a new
+    one: a target with no reading is 'unchecked')."""
+    cache, stamp = b.load_cache(), now.timestamp()
+    own = b.caller()[1]
+    out = []
+    for group in ("work", "personal"):
+        usable, unchecked = [], []
+        for t in b.here(b.group_targets(group)):
+            c = cache.get(t)
+            if c is None:
+                unchecked.append(t)
+                continue
+            verdict = b.judge(t, b.from_json(c["pools"]), now)[0]
+            if verdict in USABLE:
+                age = stamp - c["at"]
+                notes = (["this session's own account: never picked"] if t == own else []) + (
+                    [f"read {int(age // 3600)}h ago"] if age > 3600 else [])
+                usable.append(t + (f" ({'; '.join(notes)})" if notes else ""))
+        line = ", ".join(usable) if usable else "none: use built-in subagents (the Agent tool)"
+        if group == "work" and not usable:
+            line += ", never --group personal"
+        label = group
+        if group == "work" and b.work_delegation() == "personal":
+            label = "work data (to your own personal accounts on this machine: work_delegation personal)"
+        out.append(f"{label}: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else ""))
+    out.append("Built-in subagents share your account and model: use them for small work, work that needs your "
+               "context, or when delegate has no target; delegate for other model families or to spare your quota.")
+    return out
 
 
 def fail_class(line):
@@ -804,6 +845,10 @@ def cmd_supervise(rundir):
                               for _, r in sorted(results.items())]}
         with open(LOG, "a") as f:
             f.write(json.dumps(record) + "\n")
+        for _, r in sorted(results.items()):  # a target that can't sign in: skipped by picks until a fresh reading
+            if not r["ok"] and fail_class(r["line"]) in ("logged out", "unsupported") and r["target"] in b.TARGETS:
+                b.mark_unusable(r["target"], "logged out: a run failed: " + r["line"].split(": ", 1)[-1][:100],
+                                datetime.now(timezone.utc))
         open(f"{rundir}/done", "w").close()
 
 
@@ -875,6 +920,10 @@ def main():
         if not 0 <= a.diverse <= 6:
             die("--diverse takes 1 to 6")
         cmd_run(a)
+    elif cmd == "where":
+        if nested():
+            die("not available inside a delegated run")
+        print("\n".join(where_lines(datetime.now(timezone.utc))))
     elif cmd in ("wait", "status"):
         p = argparse.ArgumentParser(prog=f"delegate {cmd}", add_help=False)
         p.add_argument("dir")

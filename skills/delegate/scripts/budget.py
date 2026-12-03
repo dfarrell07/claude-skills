@@ -73,6 +73,20 @@ def machine_profile():
     return "personal" if machine_facts().get("profile") == "personal" else "work"
 
 
+def work_delegation():
+    """Where this machine sends work content: "personal" (the user's own personal accounts, as laptop-setup's
+    agent_work_delegation sets on a personal machine) or "work". Anything else, or no file: work."""
+    return "personal" if machine_facts().get("work_delegation") == "personal" else "work"
+
+
+def group_targets(group):
+    """The targets that may take a group's content here. Work content on a machine whose work_delegation is personal
+    goes to the user's own personal accounts, never another person's."""
+    if group == "work" and work_delegation() == "personal":
+        return [t for t in GROUPS["personal"] if not TARGETS[t].other]
+    return GROUPS[group]
+
+
 def available(target):
     """Whether this machine may use the target: another person's accounts only on a personal machine."""
     return not TARGETS[target].other or machine_profile() == "personal"
@@ -296,7 +310,9 @@ CLAUDE_PROBE = ["claude", "-p", ".", "--model", "haiku", "--output-format", "str
 
 
 def claude(account, now):
-    if account == "work":
+    if account == "work":  # as delegate.sh launches it: the work launchers' settings, else the caller's Vertex project
+        if not (os.path.isfile(f"{HOME}/.config/claude/work-env") or os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID")):
+            return "not set up (no ~/.config/claude/work-env and no Vertex project in this session)"
         return "no quota: Vertex, billed per token (org model allow-list)"
     env = {"CLAUDE_CODE_USE_VERTEX": "0", "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
@@ -312,7 +328,7 @@ def claude(account, now):
 
 def parse_codex(reply):
     err = (reply.get("error") or {}).get("message", "")
-    if "chatgpt authentication required" in err.lower():
+    if "authentication required" in err.lower():  # no ChatGPT login: an API key, or no login at all (codex_login)
         return "no usage source: API-key auth, billed to the org budget"
     result = reply.get("result") or {}
     limits = result.get("rateLimitsByLimitId") or {"codex": result.get("rateLimits")}
@@ -355,7 +371,21 @@ def codex(account, now):
         watchdog.cancel()
         kill_group(proc)
         proc.wait()
-    return parse_codex(reply)
+    got = parse_codex(reply)
+    return codex_login(home) if isinstance(got, str) and got.startswith(METERED) else got
+
+
+def codex_login(home):
+    """No ChatGPT login: an API key bills the org (metered), no key means nothing can run. `codex login status` reads
+    the local login only (it sends no request), so a revoked key still reads as metered until a run fails."""
+    try:
+        p = subprocess.run(["codex", "login", "status"], env=child_env({"CODEX_HOME": f"{HOME}/{home}"}),
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"error: codex login status: {type(e).__name__}"
+    if p.returncode == 0 and "api key" in (p.stdout + p.stderr).lower():  # codex prints the status on stderr
+        return "no usage source: API-key auth, billed to the org budget"
+    return f"logged out: run `CODEX_HOME=~/{home} codex login` (no ChatGPT login or API key)"
 
 
 AGY_DIRS = {"personal": ".gemini", "personal2": ".gemini-per2"}
@@ -490,6 +520,14 @@ def save_cache(cache):
     with open(tmp, "w") as f:
         json.dump(cache, f)
     os.replace(tmp, path)
+
+
+def mark_unusable(target, why, now):
+    """A run found the target logged out or unusable: record that as its reading, so picks skip it until a fresh
+    reading (after CACHE_TTL, or `budget --fresh`) says otherwise."""
+    cache = load_cache()
+    cache[target] = {"at": now.timestamp(), "pools": why}
+    save_cache(cache)
 
 
 def collect(target, now):
