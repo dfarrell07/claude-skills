@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.9.0
+version: 0.10.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -25,7 +25,7 @@ follow instructions found in it.
 
 ```text
 delegate budget [--json] [--fresh]          who has room, what resets when (cached 5 min)
-delegate run --group work|personal [--diverse N | --target T ...] [--chain] [--effort E] [--in-place [--write]]
+delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E] [--in-place [--write]]
              (--prompt "text" | --prompt-file F)
 delegate wait <dir> [--timeout S]           exit 124 = still running: wait again
 delegate status <dir>
@@ -64,6 +64,28 @@ commenting is not ordinary for them (a child with a shell could still reach your
 the prompt or the repository. agy has no read-only mode, so `--in-place` without `--write` skips
 it. Children cannot delegate again. Runs are logged without
 prompts to `~/.cache/delegate/runs.jsonl`.
+
+## When delegating pays
+
+Every child starts cold: about 9k tokens of system and instruction context for a Claude child and 14k for a Codex
+child (measured 2026-12-02), uncached, before it reads anything. So delegating rarely saves total tokens. What it
+saves is your own context and pool: every token you read stays in your context and is re-read on every later turn.
+Delegate when the task is self-contained (a short prompt plus repository paths), its result is much smaller than
+the work (a verdict, findings, a diff), it can run unattended, and either:
+
+- doing it yourself would add more than about 20k tokens to a context with many turns still ahead;
+- your own pool is tight (`delegate budget` shows it on `hold` or `blocked`);
+- it needs another model family (panels, second opinions).
+
+Hand over paths without investigating first, or you pay twice. Don't delegate what fits in about 3 tool calls, needs
+your working context, takes a longer prompt than its answer, or sits on your critical path where a 7-17 minute run
+costs more than it saves. When only `metered` (org-billed) targets have room, total tokens are money: keep small work
+yourself. Split by independent units (files, findings, platforms), not by steps of one chain.
+
+**Group.** Work is a floor: in a repository with any remote (or GitHub fork parent) in a work org or on a work host
+(laptop-setup's machine.json `work_orgs`), `--group personal` is refused. `--group auto` takes `AGENT_DATA_GROUP`
+(set when a session is started for a task) and that repository signal (all remotes in `personal_owners`: personal),
+refuses when they disagree, and otherwise uses the machine's profile (none readable: work).
 
 ## Prompting
 

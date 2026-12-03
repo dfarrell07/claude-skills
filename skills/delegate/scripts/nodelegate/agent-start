@@ -1,0 +1,4 @@
+#!/bin/sh
+# First on PATH inside a delegated run: a child agent cannot start root agent sessions (laptop-setup agent-start).
+echo "agent-start: not available inside a delegated run; do the task yourself" >&2
+exit 2

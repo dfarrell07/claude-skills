@@ -203,6 +203,71 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(os.listdir(workdir), [])
 
 
+class AutoGroup(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.saved = b.machine_facts, os.environ.get("AGENT_DATA_GROUP"), cli.fork_parents
+        os.environ.pop("AGENT_DATA_GROUP", None)
+        self.facts = {"profile": "personal", "work_orgs": ["WorkOrg", "gitlab.work.example"], "personal_owners": ["me"]}
+        b.machine_facts = lambda: self.facts
+        self.parents = set()
+        cli.fork_parents = lambda found: self.parents  # never gh in tests
+
+    def tearDown(self):
+        b.machine_facts, cli.fork_parents = self.saved[0], self.saved[2]
+        os.environ.pop("AGENT_DATA_GROUP", None)
+        if self.saved[1] is not None:
+            os.environ["AGENT_DATA_GROUP"] = self.saved[1]
+
+    def repo(self, *remotes):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        subprocess.run(["git", "init", "-q", d], check=True)
+        for i, url in enumerate(remotes):
+            subprocess.run(["git", "-C", d, "remote", "add", f"r{i}", url], check=True)
+        return d
+
+    def group(self, cwd, asked="auto"):
+        return cli.resolve_group(asked, cwd)[0]
+
+    def test_repository_owner_decides(self):
+        self.assertEqual(self.group(self.repo("git@github.com:me/x.git")), "personal")
+        self.assertEqual(self.group(self.repo("https://github.com/workorg/x")), "work")
+        # a fork of a work repository: any remote in a work org makes it work
+        self.assertEqual(self.group(self.repo("https://github.com/me/x.git", "git@github.com:WorkOrg/x.git")), "work")
+
+    def test_work_is_a_floor_even_for_an_explicit_group(self):
+        work = self.repo("https://github.com/me/x.git", "git@github.com:WorkOrg/x.git")
+        with self.assertRaises(SystemExit):
+            self.group(work, "personal")
+        self.assertEqual(self.group(work, "work"), "work")
+        self.assertEqual(self.group(self.repo("git@github.com:me/x.git"), "work"), "work")  # narrowing is fine
+
+    def test_a_whole_work_host_and_a_fork_parent_count(self):
+        self.assertEqual(self.group(self.repo("git@gitlab.work.example:anyone/x.git")), "work")
+        fork = self.repo("git@github.com:me/x.git")
+        self.assertEqual(self.group(fork), "personal")
+        self.parents = {("github.com", "workorg")}
+        self.assertEqual(self.group(fork), "work")
+        with self.assertRaises(SystemExit):
+            self.group(fork, "personal")
+
+    def test_unknown_owner_or_no_repository_falls_back_to_the_machine(self):
+        self.assertEqual(self.group(self.repo("https://github.com/stranger/x")), "personal")
+        self.assertEqual(self.group(self.tmp), "personal")
+        self.facts = {}  # no machine facts: work
+        self.assertEqual(self.group(self.repo("git@github.com:me/x.git")), "work")
+
+    def test_session_setting_must_agree_with_the_repository(self):
+        os.environ["AGENT_DATA_GROUP"] = "work"
+        self.assertEqual(self.group(self.repo("https://github.com/stranger/x")), "work")
+        with self.assertRaises(SystemExit):
+            self.group(self.repo("git@github.com:me/x.git"))
+        os.environ["AGENT_DATA_GROUP"] = "bogus"
+        with self.assertRaises(SystemExit):
+            self.group(self.tmp)
+
+
 class Refusals(unittest.TestCase):
     def run_cli(self, *args, env=None, cwd=None):
         base = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}  # the tests may run inside a delegated run
