@@ -325,6 +325,11 @@ def repo_signal(cwd):
 PROFILE_GUESS = "this machine's profile; another person's account is left out of a guessed group"
 
 
+def pick_for_run(group, n, now, exclude_agy, write, guessed):
+    """pick() for `run`: another person's account never for write runs, nor when the group was only guessed."""
+    return pick(group, n, now, exclude_agy, exclude_shared=write or guessed)
+
+
 def resolve_group(asked, cwd):
     """-> (group, note or None). Work is a floor: a repository with any work remote is never sent to personal
     accounts, whatever --group says (an explicit group may only narrow toward work). `auto` takes AGENT_DATA_GROUP
@@ -586,7 +591,7 @@ def cmd_run(a):
         if sum(1 for t in targets if t in METERED_TARGETS) > METERED_MAX:
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
-        targets, notes = pick(a.group, a.diverse, now, exclude_agy, exclude_shared=a.write or guessed)
+        targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed)
         if not targets:
             rs = b.rows(b.here(b.group_targets(a.group)), now)
             why = "; ".join(f"{r['target']}: {r['why'] or r['verdict']}" for r in rs) or "none set up on this machine"
