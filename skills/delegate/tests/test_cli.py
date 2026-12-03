@@ -428,6 +428,9 @@ class AutoGroup(unittest.TestCase):
         self.assertIn("--strict", err)
         mine = self.repo("git@github.com:me/x.git")  # the repository itself says personal: strict agrees
         self.assertEqual(self.cmd_group("--dir", mine, "--strict")[:2], (0, "personal\n"))
+        os.environ["AGENT_DATA_GROUP"] = "personal"  # so does the session's own group
+        self.assertEqual(self.cmd_group("--dir", self.tmp, "--strict")[:2], (0, "personal\n"))
+        os.environ.pop("AGENT_DATA_GROUP")
         self.facts["profile"] = "work"  # a guessed work is the safe direction: strict allows it
         self.assertEqual(self.cmd_group("--dir", self.tmp, "--strict")[:2], (0, "work\n"))
 
