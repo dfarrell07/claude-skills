@@ -153,11 +153,16 @@ def parse_remote(url):
     return (host.removeprefix("www."), [x.lower() for x in segments])
 
 
-def repo_urls(cwd):
+def repo_urls(cwd, places=None):
     """Remote URLs of the repository at cwd, its superproject and its submodules (recursively, .gitmodules too).
-    None outside a repository; a URL list otherwise."""
+    None outside a repository; a URL list otherwise. `places` collects the directories involved (the toplevel, the
+    shared git dir of a worktree, superprojects, local-path remotes) for the work_dirs check."""
+    places = [] if places is None else places
     if git_out(cwd, "rev-parse", "--git-dir") is None:
         return None
+    common = (git_out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").strip()
+    if common:
+        places.append(common)  # a linked worktree's or a submodule's real repository
     urls = []
     def add(out):
         urls.extend(line.split()[1] for line in (out or "").splitlines() if len(line.split()) >= 2)
@@ -166,10 +171,12 @@ def repo_urls(cwd):
     for url in remotes(cwd):  # a local-path remote (a mirror, another checkout): its own remotes, one hop
         local = url[7:] if url.startswith("file://") else url
         if os.path.isabs(os.path.expanduser(local)) and os.path.isdir(os.path.expanduser(local)):
+            places.append(os.path.expanduser(local))
             urls.extend(remotes(os.path.expanduser(local)))
     add(git_out(cwd, "remote", "-v"))
     add(git_out(cwd, "submodule", "foreach", "--quiet", "--recursive", "git remote -v"))
     top = (git_out(cwd, "rev-parse", "--show-toplevel") or "").strip() or cwd
+    places.append(top)
     for line in (git_out(top, "config", "-f", ".gitmodules", "--get-regexp", r"\.url$") or "").splitlines():
         url = line.rsplit(None, 1)[-1] if len(line.split()) >= 2 else ""
         if url.startswith(("./", "../")):  # relative to the superproject's own remotes
@@ -182,6 +189,7 @@ def repo_urls(cwd):
         if not sup or sup in seen:
             break
         seen.add(sup)
+        places.append(sup)
         add(git_out(sup, "remote", "-v"))
     return urls
 
@@ -244,6 +252,36 @@ def is_work(host, segments, work):
     return any(f"{host}/{'/'.join(segments[:k])}" in work for k in range(1, len(segments)))
 
 
+def under_work_dir(places, dirs):
+    """The work_dirs entry (~/src/<folder> trees kept for work, whatever the remotes say) that holds any of places, by
+    device and inode, so symlinks and a case-insensitive file system can't hide one; None when none does."""
+    entries = []
+    for d in dirs:
+        path = os.path.expanduser(d)
+        try:
+            entries.append((d, os.stat(path))) if os.path.isabs(path) else print(
+                f"delegate: machine.json work_dirs entry {d!r} is not an absolute path; ignored", file=sys.stderr)
+        except OSError:
+            print(f"delegate: machine.json work_dirs entry {d!r} does not exist; ignored", file=sys.stderr)
+    if not entries:
+        return None
+    for place in places:
+        p = os.path.realpath(place)
+        while True:
+            try:
+                st = os.stat(p)
+            except OSError:
+                st = None
+            for d, est in entries:
+                if st and os.path.samestat(st, est):
+                    return d
+            parent = os.path.dirname(p)
+            if parent == p:
+                break
+            p = parent
+    return None
+
+
 def repo_signal(cwd):
     """-> ("work"|"personal"|None, remotes text). Work when any remote (of the repository, its superproject or its
     submodules), or a GitHub fork's parent or source, is in a work org or on a work host. Personal only when every
@@ -255,12 +293,11 @@ def repo_signal(cwd):
         return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
     work = {o.lower() for o in strings("work_orgs")}
     mine = {o.lower() for o in strings("personal_owners")}
-    here = os.path.realpath(cwd)
-    for d in strings("work_dirs"):  # ~/src/<folder> trees the machine keeps for work, whatever the remotes say
-        d = os.path.realpath(os.path.expanduser(d))
-        if here == d or here.startswith(d.rstrip("/") + "/"):
-            return "work", f"under {d}"
-    urls = repo_urls(cwd)
+    places = [cwd]
+    urls = repo_urls(cwd, places)
+    hit = under_work_dir(places, strings("work_dirs"))
+    if hit:
+        return "work", f"under {hit}"
     if not urls:
         return None, ""
     parsed = [(u, parse_remote(u)) for u in urls]
