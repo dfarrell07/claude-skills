@@ -45,6 +45,17 @@ rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:wo
 if [[ $rc == 1 && $(grep -c . <<<"$err") == 1 && $err == "FAIL codex:work: "*"hit your limit"* && ! -e $tmp/out-codex &&
       $(grep -c call "$STUB_LOG.codex") == 2 ]]; then
   echo "ok   failed run prints one FAIL line"; else echo "FAIL failed run: rc=$rc $err"; fail=1; fi
+# A sign-in failure is judged from codex's own ERROR: line only and ends with delegate's marker (exit 3); the same
+# words echoed from a prompt or a reviewed file are not a sign-in failure.
+printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "ERROR: unexpected status 401 Unauthorized: Incorrect API key" >&2; exit 1\n' >"$tmp/bin/codex"
+rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-auth" 2>&1) || rc=$?
+if [[ $rc == 3 && $(tail -n1 <<<"$err") == "signin failed: codex:work (ERROR: unexpected status 401"* &&
+      ! -e $tmp/out-auth ]]; then
+  echo "ok   sign-in failure marked"; else echo "FAIL sign-in failure: rc=$rc $err"; fail=1; fi
+printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "> check the 401 unauthorized path; not logged in users"; echo "ERROR: stream disconnected" >&2; exit 1\n' >"$tmp/bin/codex"
+rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-auth2" 2>&1) || rc=$?
+if [[ $rc == 1 && $err != *"signin failed"* ]]; then echo "ok   echoed words are not a sign-in failure"
+else echo "FAIL echoed words marked: rc=$rc $err"; fail=1; fi
 # Nothing of the caller's session reaches a child (messaging token, session ids, account, backend, markers), the
 # child cannot delegate again, and a shared account is never started outside `delegate run`.
 cat >"$tmp/bin/codex" <<'STUB'
@@ -131,7 +142,8 @@ for acct in personal personal2; do
   rc=0; err=$(DISPLAY=:99 WAYLAND_DISPLAY=delegate-test BROWSER=$tmp/bin/xdg-open DELEGATE_TIMEOUT=20 \
     timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" "agy:$acct" "$tmp/prompt" "$tmp/out-agy-$acct" 2>&1) || rc=$?
   # A signed-out reply is a failure, not an answer, and the fallback model is not tried (same login).
-  if [[ $rc == 1 && $err == "FAIL agy:$acct: "*"Authentication required"* && ! -e $tmp/out-agy-$acct && $(grep -c . "$STUB_LOG.runs") == 1 ]]
+  if [[ $rc == 3 && $(tail -n1 <<<"$err") == "signin failed: agy:$acct (login prompt)" && ! -e $tmp/out-agy-$acct &&
+        $(grep -c . "$STUB_LOG.runs") == 1 ]]
   then echo "ok   agy:$acct signed out fails once"; else echo "FAIL agy:$acct signed out: rc=$rc runs=$(grep -c . "$STUB_LOG.runs") $err"; fail=1; fi
   out=$(DISPLAY=:99 WAYLAND_DISPLAY=delegate-test BROWSER=$tmp/bin/xdg-open \
     timeout 60 python3 -I "$root/skills/delegate/scripts/budget.py" --fresh "agy:$acct") || true

@@ -34,8 +34,9 @@ delegate: hand a self-contained task to agents on other models and accounts.
   and work data, `personal` otherwise. Work is a floor: `personal` is refused under a machine.json
   work_dirs folder, in a repository with a remote, submodule or GitHub fork parent in work_orgs,
   and with AGENT_DATA_GROUP=work. Work content goes to the work accounts, or where machine.json
-  work_delegation is personal, to your own personal accounts (never another person's). `auto` decides from AGENT_DATA_GROUP and that repository signal,
-  refusing when they disagree; with neither, this machine's profile (none: work).
+  work_delegation is personal, to your own personal accounts (never another person's). `auto`
+  decides from AGENT_DATA_GROUP and that repository signal, refusing when they disagree; with
+  neither, this machine's profile (none: work), and then never another person's account.
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
@@ -321,6 +322,9 @@ def repo_signal(cwd):
     return "personal", text
 
 
+PROFILE_GUESS = "this machine's profile; another person's account is left out of a guessed group"
+
+
 def resolve_group(asked, cwd):
     """-> (group, note or None). Work is a floor: a repository with any work remote is never sent to personal
     accounts, whatever --group says (an explicit group may only narrow toward work). `auto` takes AGENT_DATA_GROUP
@@ -349,7 +353,7 @@ def resolve_group(asked, cwd):
     if repo:
         return repo, f"group {repo} (auto: repository {owners})"
     g = b.machine_profile()
-    return g, f"group {g} (auto: this machine's profile)"
+    return g, f"group {g} (auto: {PROFILE_GUESS})"
 
 
 def owner_ok(target, now):
@@ -531,6 +535,7 @@ def cmd_run(a):
     if a.write and not a.in_place:
         die("--write needs --in-place: a snapshot is thrown away")
     a.group, auto = resolve_group(a.group, os.getcwd())
+    guessed = bool(auto) and PROFILE_GUESS in auto  # nothing said what the content is: no other person's account
     if a.chain and not (a.diverse or len(a.target or []) > 1):
         die("--chain needs --diverse N or several --target")
     if a.prompt is not None:
@@ -557,6 +562,10 @@ def cmd_run(a):
                 die(f"{t} is another person's account, used only on personal machines; this is a work machine")
             if exclude_agy and t.startswith("agy:"):
                 die("agy cannot run read-only; drop --in-place, or add --write")
+            if t == b.caller()[1]:
+                die(f"{t} is this session's own account: use your built-in subagents (the Agent tool) for that")
+            if b.TARGETS[t].other and guessed:
+                die(f"{t} is another person's account: name --group personal for content that is yours to share")
             if b.TARGETS[t].shared and a.write:
                 die(f"{t} is another person's account: its runs are read-only")
             if b.TARGETS[t].other and a.target.count(t) > 1:
@@ -577,7 +586,7 @@ def cmd_run(a):
         if sum(1 for t in targets if t in METERED_TARGETS) > METERED_MAX:
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
-        targets, notes = pick(a.group, a.diverse, now, exclude_agy, exclude_shared=a.write)
+        targets, notes = pick(a.group, a.diverse, now, exclude_agy, exclude_shared=a.write or guessed)
         if not targets:
             rs = b.rows(b.here(b.group_targets(a.group)), now)
             why = "; ".join(f"{r['target']}: {r['why'] or r['verdict']}" for r in rs) or "none set up on this machine"
@@ -664,10 +673,18 @@ def where_lines(now):
                 unchecked.append(t)
                 continue
             verdict = b.judge(t, b.from_json(c["pools"]), now)[0]
+            age = stamp - c["at"]
+            if verdict not in USABLE and age > b.CACHE_TTL and c.get("hold_until", 0) <= stamp:
+                unchecked.append(f"{t} (unusable {int(age // 60)}m ago)")  # `run` reads it again before picking
+                continue
             if verdict in USABLE:
-                age = stamp - c["at"]
                 usable.append(t + (f" (read {int(age // 3600)}h ago)" if age > 3600 else ""))
-        line = ", ".join(usable) if usable else "none: use built-in subagents (the Agent tool)"
+        if usable:
+            line = ", ".join(usable)
+        elif unchecked:
+            line = "none confirmed (`delegate run` checks the unchecked ones; if it exits 3, use built-in subagents)"
+        else:
+            line = "none: use built-in subagents (the Agent tool)"
         if group == "work" and not usable:
             line += ", never --group personal"
         label = group
@@ -680,13 +697,21 @@ def where_lines(now):
     return out
 
 
+def record_unusable(results, now):
+    """A target delegate.sh reported unable to sign in or unsupported here: kept out of picks for a while. Only its
+    own markers count, never words in a child's output."""
+    for r in results:
+        if not r["ok"] and r["target"] in b.TARGETS and r["line"].startswith(("signin failed: ", "unsupported: ")):
+            b.mark_unusable(r["target"], "logged out: a run failed: " + r["line"][:120], now)
+
+
 def fail_class(line):
     low = line.lower()
-    if re.search(r"\b(401|unauthori[sz]ed|unauthenticated|invalid_api_key|incorrect api key|invalid_grant|"
-                 r"permission_denied|reauthenticat\w*)\b", low):
+    if line.startswith("signin failed: "):  # delegate.sh's own markers, from the CLI's own error line only
         return "logged out"
+    if line.startswith("unsupported: "):
+        return "unsupported"
     for key, cls in (("logged out", "logged out"), ("authentication", "logged out"), ("not logged in", "logged out"),
-                     ("unsupported: ", "unsupported"),  # delegate.sh's own refusal; not "unsupported model"
                      ("quota", "quota"), ("limit", "quota"), ("timed out", "timeout"),
                      ("busy", "busy"), ("not started", "shared"), ("refusing", "refused")):
         if key in low:
@@ -860,10 +885,7 @@ def cmd_supervise(rundir):
                               for _, r in sorted(results.items())]}
         with open(LOG, "a") as f:
             f.write(json.dumps(record) + "\n")
-        for _, r in sorted(results.items()):  # a target that can't sign in: skipped by picks until a fresh reading
-            if not r["ok"] and fail_class(r["line"]) in ("logged out", "unsupported") and r["target"] in b.TARGETS:
-                b.mark_unusable(r["target"], "logged out: a run failed: " + r["line"].split(": ", 1)[-1][:100],
-                                datetime.now(timezone.utc))
+        record_unusable(results.values(), datetime.now(timezone.utc))
         open(f"{rundir}/done", "w").close()
 
 

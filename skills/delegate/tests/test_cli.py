@@ -230,12 +230,20 @@ class NoTarget(unittest.TestCase):
 
 
 class FailClass(unittest.TestCase):
-    def test_sign_in_failures_and_only_delegates_own_unsupported(self):
-        for line in ("FAIL codex:work: 401 Unauthorized: Incorrect API key provided", "FAIL claude:work: UNAUTHENTICATED",
-                     "FAIL claude:work: invalid_grant: reauth related error", "FAIL codex:work: not logged in"):
-            self.assertEqual(cli.fail_class(line), "logged out", line)
-        self.assertEqual(cli.fail_class("FAIL codex:work: unsupported: no work home"), "unsupported")
-        self.assertEqual(cli.fail_class("FAIL codex:personal: unsupported model gpt-x"), "other")
+    def test_only_delegates_own_markers_mark_a_target_unusable(self):
+        saved = b.mark_unusable
+        self.addCleanup(setattr, b, "mark_unusable", saved)
+        marked = []
+        b.mark_unusable = lambda t, why, now: marked.append(t)
+        results = [{"target": "codex:work", "ok": False, "line": "signin failed: codex:work (ERROR: 401 Unauthorized)"},
+                   {"target": "claude:work", "ok": False, "line": "unsupported: claude:work (no work-env)"},
+                   # a child's echoed prompt or a reviewed file: words only, no marker
+                   {"target": "codex:personal", "ok": False, "line": "review the unauthorized 401 path: not logged in"},
+                   {"target": "agy:personal", "ok": True, "line": "signin failed: agy:personal"}]
+        cli.record_unusable(results, NOW)
+        self.assertEqual(marked, ["codex:work", "claude:work"])
+        self.assertEqual(cli.fail_class("signin failed: codex:work (x)"), "logged out")
+        self.assertEqual(cli.fail_class("unsupported: codex:work (x)"), "unsupported")
 
 
 class WorkDelegation(unittest.TestCase):
@@ -264,10 +272,25 @@ class WorkDelegation(unittest.TestCase):
             self.assertEqual(b.group_targets("work"), b.GROUPS["work"], value)
 
     def test_where_says_where_work_data_goes(self):
-        saved = b.load_cache
-        self.addCleanup(setattr, b, "load_cache", saved)
+        saved = b.load_cache, b.here
+        self.addCleanup(lambda: (setattr(b, "load_cache", saved[0]), setattr(b, "here", saved[1])))
+        b.here = lambda ts: list(ts)
         b.load_cache = lambda: {"codex:personal": {"at": NOW.timestamp(), "pools": "no quota: x"}}
-        self.assertTrue(cli.where_lines(NOW)[0].startswith("work data (to your own personal accounts"))
+        work = cli.where_lines(NOW)[0]
+        self.assertTrue(work.startswith("work data (to your own personal accounts on this machine"), work)
+        self.assertIn(": codex:personal", work)  # the personal targets, read for work content
+        self.assertNotIn("personal2", work)
+
+    def test_where_rechecks_an_old_failure_instead_of_giving_up(self):
+        saved = b.load_cache, b.here
+        self.addCleanup(lambda: (setattr(b, "load_cache", saved[0]), setattr(b, "here", saved[1])))
+        b.here = lambda ts: [t for t in ts if t in ("agy:personal", "codex:personal")]
+        old = NOW.timestamp() - 600
+        b.load_cache = lambda: {t: {"at": old, "pools": "logged out: x"} for t in ("agy:personal", "codex:personal")}
+        self.assertIn("none confirmed", cli.where_lines(NOW)[0])
+        b.load_cache = lambda: {t: {"at": old, "pools": "logged out: x", "hold_until": NOW.timestamp() + 60}
+                                for t in ("agy:personal", "codex:personal")}
+        self.assertIn("none: use built-in subagents", cli.where_lines(NOW)[0])
 
 
 class AutoGroup(unittest.TestCase):
@@ -584,6 +607,49 @@ class Refusals(unittest.TestCase):
         p = self.run_cli("run", "--group", "work", "--target", "claude:work", "--prompt", "x", env=env)
         self.assertEqual(p.returncode, 3, p.stderr)
         self.assertIn("not set up", p.stderr)
+
+    def machine(self, home, **facts):
+        os.makedirs(f"{home}/.local/share/laptop-setup", exist_ok=True)
+        with open(f"{home}/.local/share/laptop-setup/machine.json", "w") as f:
+            json.dump(facts, f)
+
+    def test_work_content_never_reaches_another_persons_or_unallowed_accounts(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        env = {"HOME": home, "AGENT_DATA_GROUP": ""}
+        self.machine(home, profile="personal", work_delegation="personal")
+        for t in ("agy:personal2", "claude:personal2", "codex:work"):
+            p = self.run_cli("run", "--group", "work", "--target", t, "--prompt", "x", env=env)
+            self.assertEqual(p.returncode, 2, (t, p.stderr))
+            self.assertIn("does not take work content", p.stderr)
+        self.machine(home, profile="work")
+        p = self.run_cli("run", "--group", "work", "--target", "codex:personal", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("does not take work content", p.stderr)
+        self.machine(home, profile="personal")  # auto with no signal: a guess, so no other person's account
+        p = self.run_cli("run", "--group", "auto", "--target", "agy:personal2", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("another person's account", p.stderr)
+
+    def test_the_callers_own_account_is_refused_by_name(self):
+        p = self.run_cli("run", "--group", "personal", "--target", "claude:personal", "--prompt", "x",
+                         env={"CLAUDECODE": "1", "CLAUDE_CONFIG_DIR": os.path.expanduser("~/.claude"),
+                              "CODEX_THREAD_ID": "", "ANTIGRAVITY_AGENT": ""})
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("this session's own account", p.stderr)
+
+    def test_nothing_usable_exits_3(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        os.makedirs(f"{home}/.cache/delegate")
+        with open(f"{home}/.cache/delegate/readings.json", "w") as f:
+            json.dump({"codex:work": {"at": time.time(), "pools": "logged out: a run failed",
+                                      "hold_until": time.time() + 3600}}, f)
+        p = self.run_cli("run", "--group", "work", "--prompt", "x",
+                         env={"HOME": home, "ANTHROPIC_VERTEX_PROJECT_ID": "", "AGENT_DATA_GROUP": ""})
+        self.assertEqual(p.returncode, 3, p.stderr)
+        self.assertIn("built-in subagents", p.stderr)
+        self.assertIn("Never use --group personal", p.stderr)
 
     def test_another_persons_account_refused_off_a_personal_machine(self):
         home = tempfile.mkdtemp()

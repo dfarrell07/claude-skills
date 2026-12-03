@@ -203,6 +203,23 @@ for m in "${models[@]}"; do
 done
 [[ -z $ok || -n $model || -n $shared || $tool == claude ]] ||
   python3 -I "$here/models.py" --record "$target" "${m:-}" ok 2>/dev/null || true
-[[ -n $ok ]] || false
+if [[ -z $ok ]]; then
+  # A sign-in failure, judged only from the CLI's own error line (never the transcript or an echoed prompt), ends with
+  # delegate's own marker: `delegate run` then keeps the target out of picks for a while.
+  auth_re="\b(401|403|unauthori[sz]ed|unauthenticated|invalid_api_key|incorrect api key|invalid_grant|not logged in|authentication required|reauthenticat[a-z]*)\b"
+  own_error=''
+  case $tool in
+    codex)  own_error=$(grep '^ERROR:' "$err" 2>/dev/null | tail -n 1 || true) ;;
+    claude) own_error=$(head -n 1 "$out" 2>/dev/null | grep -E '^API Error' | head -c 300 || true) ;;
+  esac
+  if [[ -n $loggedout ]] || grep -qiE "$auth_re" <<<"$own_error"; then
+    trap - ERR
+    rm -f "$out" "$err"
+    echo "signin failed: $target (${own_error:-login prompt})" | head -c 300 >&2
+    echo >&2
+    exit 3
+  fi
+  false
+fi
 rm -f "$err"
 echo "$out $(wc -c <"$out")B"
