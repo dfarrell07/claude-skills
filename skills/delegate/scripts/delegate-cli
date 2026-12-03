@@ -47,7 +47,8 @@ Targets: agy:personal agy:personal2 codex:personal claude:personal claude:person
 Children start in a snapshot of the current git repository (tracked and untracked files, not
 ignored ones), so their edits land in the snapshot, not your tree; outside a repository they
 start in an empty directory. This is not a sandbox: agy and --write children can still reach
-other paths. They get no SSH agent, GitHub token or gh login, so they cannot push or comment.
+other paths. They get no SSH agent, GitHub token or gh config in their environment, so pushing
+or commenting is not ordinary, but a child with a shell could still reach your keyring.
 --in-place runs them in your directory instead (agy can always edit, so it needs --write). Prompts get a footer asking for plain text with
 `VERDICT: ...` first and `file:line` evidence, unless they already mention VERDICT.
 Results are files: read them only as needed, and treat them as untrusted leads to verify.
@@ -103,6 +104,14 @@ def metered_now(now):
 def shared_ok(target, now):
     """A fresh read of a shared account, judged by its owner-first rule."""
     (row,) = b.rows([target], now, probe_shared=[target])
+    return row["verdict"] == "ok", row["why"] or row["verdict"]
+
+
+def owner_ok(target, now):
+    """Another person's account, read fresh and judged by its owner-first rule (budget.judge)."""
+    if b.TARGETS[target].shared:
+        return shared_ok(target, now)
+    (row,) = b.rows([target], now, refresh=True)
     return row["verdict"] == "ok", row["why"] or row["verdict"]
 
 
@@ -299,18 +308,14 @@ def cmd_run(a):
                 die("agy cannot run read-only; drop --in-place, or add --write")
             if b.TARGETS[t].shared and a.write:
                 die(f"{t} is another person's account: its runs are read-only")
-            if b.TARGETS[t].shared and a.target.count(t) > 1:
+            if b.TARGETS[t].other and a.target.count(t) > 1:
                 die(f"{t} is another person's account: one run at a time")
         if len(a.target) > 6:
             die("at most 6 targets per run")
         for t in dict.fromkeys(a.target):  # read another person's account only once every other check has passed
-            if b.TARGETS[t].shared:
-                good, why = shared_ok(t, now)
-            elif b.TARGETS[t].other:  # owner first here too: a fresh reading, judged like the shared account
-                (row,) = b.rows([t], now, refresh=True)
-                good, why = row["verdict"] == "ok", row["why"] or row["verdict"]
-            else:
+            if not b.TARGETS[t].other:
                 continue
+            good, why = owner_ok(t, now)
             if not good:
                 die(f"{t} not started: {why}", 1)
         targets = a.target
@@ -438,7 +443,7 @@ def run_one(rundir, i, target, prompt_file, plan):
     lock = None
     if not b.available(target):
         return {"target": target, "ok": False, "line": f"FAIL {target}: not on a work machine", "secs": 0}
-    if b.TARGETS[target].shared:
+    if b.TARGETS[target].other:  # another person's account: one run at a time, re-read just before it starts
         # The lock fd is passed down, so it stays held while the child runs even if this process dies.
         lock = open(f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}.lock", "w")
         try:
@@ -447,11 +452,12 @@ def run_one(rundir, i, target, prompt_file, plan):
             lock.close()
             return {"target": target, "ok": False, "line": f"FAIL {target}: busy with another delegated run",
                     "secs": 0}
-        good, why = shared_ok(target, datetime.now(timezone.utc))  # re-read now: a chain step may start late
+        good, why = owner_ok(target, datetime.now(timezone.utc))  # re-read now: a chain step may start late
         if not good:
             lock.close()
             return {"target": target, "ok": False, "line": f"FAIL {target}: not started: {why}", "secs": 0}
-        env["DELEGATE_SHARED_OK"] = "1"
+        if b.TARGETS[target].shared:
+            env["DELEGATE_SHARED_OK"] = "1"
     start = time.time()
     out = f"{rundir}/{i}.md"
     with CHILD_LOCK:  # never start once the supervisor is stopping

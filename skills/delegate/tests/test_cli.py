@@ -239,6 +239,17 @@ class Refusals(unittest.TestCase):
             self.assertEqual(p.returncode, 2, (machine, p.stderr))
             self.assertIn("only on personal machines", p.stderr)
 
+    def test_another_persons_account_one_run_at_a_time(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        os.makedirs(f"{home}/.local/share/laptop-setup")
+        with open(f"{home}/.local/share/laptop-setup/machine.json", "w") as f:
+            f.write('{"profile": "personal"}')
+        p = self.run_cli("run", "--group", "personal", "--target", "agy:personal2", "--target", "agy:personal2",
+                         "--prompt", "x", env={"HOME": home})
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("one run at a time", p.stderr)
+
     def test_write_needs_in_place_and_agy_cannot_be_read_only_in_place(self):
         p = self.run_cli("run", "--group", "personal", "--write", "--prompt", "x")
         self.assertIn("--write needs --in-place", p.stderr)

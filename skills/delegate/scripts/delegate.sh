@@ -164,12 +164,15 @@ case $tool in
     export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
            CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1
     case $account in
-      # The caller's Vertex settings, else the work launchers' own (laptop-setup's cwork sources the same file),
-      # so a personal session can delegate to work Claude too.
-      work)      [[ -z $vertex_project && -f $HOME/.config/claude/work-env ]] && { set +u; . "$HOME/.config/claude/work-env"; set -u; }
-                 export CLAUDE_CODE_USE_VERTEX=1
-                 [[ -z $vertex_project ]] || export ANTHROPIC_VERTEX_PROJECT_ID=$vertex_project
-                 [[ -z $vertex_region ]] || export CLOUD_ML_REGION=$vertex_region ;;
+      # The work launchers' own settings (laptop-setup's cwork sources the same file: Vertex project and region, the
+      # work home), so any session can delegate to work Claude; without that file, the caller's Vertex settings.
+      work)      if [[ -f $HOME/.config/claude/work-env ]]; then
+                   set +u; . "$HOME/.config/claude/work-env" || unsupported "sourcing ~/.config/claude/work-env failed"; set -u
+                 else
+                   [[ -z $vertex_project ]] || export ANTHROPIC_VERTEX_PROJECT_ID=$vertex_project
+                   [[ -z $vertex_region ]] || export CLOUD_ML_REGION=$vertex_region
+                 fi
+                 export CLAUDE_CODE_USE_VERTEX=1 ;;
       # Named, not unset: on macOS an unset CLAUDE_CONFIG_DIR is a separate (maybe logged-out) Keychain login.
       personal)  export CLAUDE_CODE_USE_VERTEX=0 CLAUDE_CONFIG_DIR=$HOME/.claude ;;
       personal2) export CLAUDE_CODE_USE_VERTEX=0 CLAUDE_CONFIG_DIR=$HOME/.claude-per2 ;;

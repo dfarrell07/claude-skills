@@ -386,10 +386,12 @@ def kick_model():
     try:
         sys.path.insert(0, HERE)
         import models
-        listed = models.candidates("agy:personal", [KICK_MODEL])
+        listed = models.listed("agy", "personal", datetime.now().timestamp()) or []
+        if listed and KICK_MODEL not in listed:  # the raw list: candidates() always keeps the pinned fallback
+            return models.candidates("agy:personal")[0]
     except Exception:  # noqa: BLE001 - the pinned model is the fallback
-        return KICK_MODEL
-    return KICK_MODEL if KICK_MODEL in listed or not listed else listed[0]
+        pass
+    return KICK_MODEL
 
 
 def kick(account):
