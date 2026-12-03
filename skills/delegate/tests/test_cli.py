@@ -207,15 +207,15 @@ class AutoGroup(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
-        self.saved = b.machine_facts, os.environ.get("AGENT_DATA_GROUP"), cli.fork_parents
+        self.saved = b.machine_facts, os.environ.get("AGENT_DATA_GROUP"), cli.fork_owners
         os.environ.pop("AGENT_DATA_GROUP", None)
         self.facts = {"profile": "personal", "work_orgs": ["WorkOrg", "gitlab.work.example"], "personal_owners": ["me"]}
         b.machine_facts = lambda: self.facts
         self.parents = set()
-        cli.fork_parents = lambda found: self.parents  # never gh in tests
+        cli.fork_owners = lambda host, owner, name: self.parents  # never gh in tests
 
     def tearDown(self):
-        b.machine_facts, cli.fork_parents = self.saved[0], self.saved[2]
+        b.machine_facts, cli.fork_owners = self.saved[0], self.saved[2]
         os.environ.pop("AGENT_DATA_GROUP", None)
         if self.saved[1] is not None:
             os.environ["AGENT_DATA_GROUP"] = self.saved[1]
@@ -247,10 +247,43 @@ class AutoGroup(unittest.TestCase):
         self.assertEqual(self.group(self.repo("git@gitlab.work.example:anyone/x.git")), "work")
         fork = self.repo("git@github.com:me/x.git")
         self.assertEqual(self.group(fork), "personal")
-        self.parents = {("github.com", "workorg")}
+        self.parents = {"workorg"}
         self.assertEqual(self.group(fork), "work")
         with self.assertRaises(SystemExit):
             self.group(fork, "personal")
+
+    def test_anything_unknown_never_reads_as_personal(self):
+        self.facts["profile"] = "work"
+        for extra in ("/srv/mirrors/workorg/x.git", "file:///srv/x.git", "weird"):
+            self.assertEqual(self.group(self.repo("git@github.com:me/x", extra)), "work", extra)
+        self.parents = None  # gh can't say whether it is a fork
+        self.assertEqual(self.group(self.repo("git@github.com:me/x")), "work")
+
+    def test_remote_url_forms(self):
+        for url in ("HTTPS://GitHub.com/WorkOrg/x", "ssh://git@github.com:22/workorg/x.git", "git+ssh://github.com/workorg/x",
+                    "https://www.github.com/workorg/x/", "git@gitlab.work.example:project.git",
+                    "ssh://me@gitlab.work.example:29418/project"):
+            self.assertEqual(self.group(self.repo(url)), "work", url)
+
+    def test_a_work_submodule_makes_the_superproject_work(self):
+        work = self.repo("https://github.com/workorg/sub")
+        ident = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                 "GIT_COMMITTER_EMAIL": "t@t"}
+        tree = subprocess.run(["git", "-C", work, "write-tree"], capture_output=True, text=True, check=True).stdout.strip()
+        commit = subprocess.run(["git", "-C", work, "commit-tree", tree, "-m", "x"], capture_output=True, text=True,
+                                check=True, env=ident).stdout.strip()  # plumbing: no commit hooks
+        subprocess.run(["git", "-C", work, "update-ref", "HEAD", commit], check=True)
+        sup = self.repo("git@github.com:me/x")
+        subprocess.run(["git", "-C", sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q", work, "sub"],
+                       check=True, capture_output=True)
+        sub = os.path.join(sup, "sub")
+        self.assertEqual(self.group(sup), "personal")  # a local-path submodule says nothing: the machine decides
+        subprocess.run(["git", "-C", sub, "remote", "set-url", "origin", "https://github.com/workorg/sub"], check=True)
+        self.assertEqual(self.group(sup), "work")
+        self.assertEqual(self.group(sub), "work")
+        subprocess.run(["git", "-C", sub, "remote", "set-url", "origin", "git@github.com:me/sub"], check=True)
+        subprocess.run(["git", "-C", sup, "remote", "set-url", "r0", "https://github.com/workorg/x"], check=True)
+        self.assertEqual(self.group(sub), "work")  # a personal submodule of a work superproject
 
     def test_unknown_owner_or_no_repository_falls_back_to_the_machine(self):
         self.assertEqual(self.group(self.repo("https://github.com/stranger/x")), "personal")
