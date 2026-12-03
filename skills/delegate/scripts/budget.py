@@ -595,6 +595,8 @@ def with_models(rs):
     except Exception:  # noqa: BLE001 - models are optional in the report
         return rs
     for x in rs:
+        if x["verdict"] not in RANK:  # not set up, logged out: no model to name
+            continue
         try:
             c = models.candidates(x["target"])
         except Exception:  # noqa: BLE001
