@@ -90,7 +90,8 @@ repository keeps working and delegates with `--group work` or `auto`. Work is a 
 superproject or GitHub fork parent in `work_orgs`, and in a session started with `AGENT_DATA_GROUP=work`. `auto` takes
 `AGENT_DATA_GROUP` and that repository signal (personal only when every remote is a `personal_owners` GitHub repo that
 gh confirms is not a fork of a work one), refuses when they disagree, else uses the machine's profile (none: work).
-It sees only the current directory's repository: a prompt naming work files elsewhere needs `--group work`.
+It sees only the current directory's repository (and a work folder holding it, its worktree's repository or a
+local-path remote): from above a work folder (`~/src`), or for a prompt naming work files elsewhere, use `--group work`.
 
 ## Prompting
 

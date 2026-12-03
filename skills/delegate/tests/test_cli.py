@@ -305,6 +305,82 @@ class AutoGroup(unittest.TestCase):
             self.group(inside, "personal")
         self.assertEqual(self.group(inside, "work"), "work")  # what a personal-account session there asks for
 
+    def commit(self, d):
+        ident = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                 "GIT_COMMITTER_EMAIL": "t@t"}
+        tree = subprocess.run(["git", "-C", d, "write-tree"], capture_output=True, text=True, check=True).stdout.strip()
+        c = subprocess.run(["git", "-C", d, "commit-tree", tree, "-m", "x"], capture_output=True, text=True,
+                           check=True, env=ident).stdout.strip()  # plumbing: no commit hooks
+        subprocess.run(["git", "-C", d, "update-ref", "HEAD", c], check=True)
+
+    def test_a_worktree_or_local_clone_of_a_work_folder_repo_stays_work(self):
+        evpn = os.path.join(self.tmp, "src", "evpn")
+        os.makedirs(evpn)
+        self.facts["work_dirs"] = [evpn.replace(self.tmp, "~", 1)]  # ~ is expanded
+        repo = os.path.join(evpn, "x")
+        os.rename(self.repo("git@github.com:me/x"), repo)
+        self.commit(repo)
+        outside = os.path.join(self.tmp, "wt")
+        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "--detach", outside], check=True, capture_output=True)
+        home = os.environ["HOME"]
+        self.addCleanup(os.environ.__setitem__, "HOME", home)
+        os.environ["HOME"] = self.tmp
+        self.assertEqual(self.group(outside), "work")
+        clone = self.repo(repo)  # a local-path remote: one hop to it, and it is under the work folder
+        self.assertEqual(self.group(clone), "work")
+        link = os.path.join(self.tmp, "link")
+        os.symlink(evpn, link)
+        self.facts["work_dirs"] = [link, "relative/dir", os.path.join(self.tmp, "missing")]  # warned, ignored
+        self.assertEqual(self.group(outside), "work")
+
+    def test_remote_hops_superprojects_and_hosts(self):
+        mirror = self.repo("https://github.com/workorg/x")
+        self.assertEqual(self.group(self.repo(f"file://{mirror}")), "work")  # through a local-path remote
+        outer = self.repo("https://github.com/workorg/outer")
+        middle = self.repo("git@github.com:me/middle")
+        inner = self.repo("git@github.com:me/inner")
+        self.commit(inner)
+        for sup, sub in ((middle, inner), (outer, middle)):
+            subprocess.run(["git", "-C", sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "s"],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "-C", os.path.join(sup, "s"), "remote", "set-url", "origin",
+                            subprocess.run(["git", "-C", sub, "remote", "get-url", "r0"], capture_output=True,
+                                           text=True).stdout.strip()], check=True)
+            self.commit(sup)  # the submodule is in the commit the next level clones
+        nested = os.path.join(outer, "s")
+        subprocess.run(["git", "-C", nested, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"],
+                       check=True, capture_output=True)
+        self.assertEqual(self.group(os.path.join(nested, "s")), "work")  # the outermost superproject counts
+        sup = self.repo("git@github.com:workorg/sup")
+        with open(os.path.join(sup, ".gitmodules"), "w") as f:
+            f.write('[submodule "s"]\n\tpath = s\n\turl = ../../me/s.git\n')
+        self.assertIn("git@github.com:me/s.git", cli.repo_urls(sup))  # relative URL resolved end to end
+        self.assertEqual(cli.parse_remote("ssh://git@[2001:db8::1]:22/workorg/x"), ("[2001:db8::1]", ["workorg", "x"]))
+        self.assertEqual(cli.parse_remote("git@[2001:db8::1]:workorg/x"), ("[2001:db8::1]", ["workorg", "x"]))
+        saved = cli.ssh_host
+        self.addCleanup(setattr, cli, "ssh_host", saved)
+        cli.ssh_host = lambda alias: {"WorkGit": "gitlab.work.example"}.get(alias, alias)
+        self.assertEqual(self.group(self.repo("ssh://git@WorkGit/team/repo")), "work")  # aliases in ssh:// URLs too
+
+    def test_personal_needs_github_where_forks_are_checked(self):
+        self.assertEqual(self.group(self.repo("git@gitlab.com:me/x"), "auto"), "personal")  # profile, not the repo
+        self.facts["profile"] = "work"
+        self.assertEqual(self.group(self.repo("git@gitlab.com:me/x")), "work")
+        self.assertEqual(self.group(self.repo("git@github.com:me/x")), "personal")
+
+    def test_main_drops_an_inherited_git_dir(self):
+        os.environ["GIT_DIR"] = "/nowhere"
+        self.addCleanup(os.environ.pop, "GIT_DIR", None)
+        saved = sys.argv
+        self.addCleanup(setattr, sys, "argv", saved)
+        sys.argv = ["delegate", "--help"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                cli.main()
+            except SystemExit:
+                pass
+        self.assertNotIn("GIT_DIR", os.environ)
+
     def test_malformed_machine_facts_read_as_empty(self):
         self.facts.update(work_orgs="workorg", personal_owners=[" me ", 3], work_dirs="/")
         self.assertEqual(self.group(self.repo("git@github.com:me/x")), "personal")
