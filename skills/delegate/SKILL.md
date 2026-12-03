@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.11.0
+version: 0.11.1
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -55,7 +55,7 @@ delegate status <dir>
 - **Another person's accounts** (`*:personal2`) exist only on personal machines: laptop-setup records the machine's
   `profile` in `~/.local/share/laptop-setup/machine.json`, and anything but `personal` counts as a work machine, where
   `budget` hides them and `run` refuses them. Both follow the owner-first rule below; `agy:personal2` runs only when
-  named with `--target`.
+  named with `--target`. Their owner has given standing consent for agents to use them within these caps: don't ask.
 - **The shared account** (`claude:personal2`) is read and used only when a run is about to start, only while its 5h
   window is at most 20% used, and only within a weekly share that grows from 25% to 75% through the week, so its
   owner always keeps room. Its runs are read-only, Sonnet at low effort, at most 15 minutes and $1. Each of another
