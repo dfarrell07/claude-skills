@@ -222,6 +222,8 @@ class Local(unittest.TestCase):
     def test_kick_waits_out_its_cooldown(self):
         launched = []
         b.subprocess.Popen = lambda cmd, **k: launched.append(cmd)
+        saved, b.kick_model = b.kick_model, lambda: b.KICK_MODEL  # no model listing (it runs agy) in this test
+        self.addCleanup(setattr, b, "kick_model", saved)
         self.assertTrue(b.kick("personal"))
         self.assertFalse(b.kick("personal"))  # rerun right after: the pool still reads unstarted
         self.assertTrue(b.kick("personal2"))
