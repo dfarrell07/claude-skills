@@ -1,6 +1,7 @@
 """Timing rules and parsers in budget.py, on real CLI output captured 2026-11-24 and a fixed clock."""
 import json
 import os
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -204,6 +205,25 @@ class Local(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self.saved[2])
         shutil.rmtree(self.tmp)
+
+    def test_work_targets_that_cannot_sign_in_are_not_metered(self):
+        os.environ.pop("ANTHROPIC_VERTEX_PROJECT_ID", None)
+        self.assertTrue(b.claude("work", NOW).startswith("not set up"))
+        os.environ["ANTHROPIC_VERTEX_PROJECT_ID"] = "p"
+        self.assertTrue(b.claude("work", NOW).startswith(b.METERED))
+        saved = b.subprocess.run
+        self.addCleanup(setattr, b.subprocess, "run", saved)
+        for rc, out, want in ((0, "API key configured - sk-x***\n", "no usage source"), (1, "Not logged in\n", "logged out")):
+            b.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, rc, "", out)  # codex: on stderr
+            self.assertTrue(b.codex_login(".codex").startswith(want), out)
+        for msg in ("chatgpt authentication required", "codex account authentication required to read rate limits"):
+            self.assertTrue(b.parse_codex({"error": {"message": msg}}).startswith(b.METERED), msg)  # then codex_login
+
+    def test_a_target_marked_unusable_reads_so_until_it_expires(self):
+        b.mark_unusable("codex:work", "logged out: a run failed: x", NOW)
+        got, age = b.readings(["codex:work"], NOW)["codex:work"]
+        self.assertEqual((got, age), ("logged out: a run failed: x", 0))
+        self.assertNotIn(b.judge("codex:work", got, NOW)[0], b.RANK)
 
     def test_machine_profile_fails_closed_to_work(self):
         d = f"{self.tmp}/.local/share/laptop-setup"
