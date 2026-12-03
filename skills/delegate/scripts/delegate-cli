@@ -569,6 +569,10 @@ def cmd_run(a):
             good, why = owner_ok(t, now)
             if not good:
                 die(f"{t} not started: {why}", 1)
+        for r in b.rows([t for t in dict.fromkeys(a.target) if not b.TARGETS[t].other], now):
+            if r["verdict"].startswith(("logged out", "not set up")):  # quota-blocked is the caller's call; this isn't
+                die(f"{r['target']} can't run here: {r['verdict']}. "
+                    + no_target(a.group, "named target unusable").split(". ", 1)[1], 3)
         targets = a.target
         if sum(1 for t in targets if t in METERED_TARGETS) > METERED_MAX:
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
@@ -646,24 +650,31 @@ def where_lines(now):
     out = []
     for group in ("work", "personal"):
         usable, unchecked = [], []
+        extra = []
         for t in b.here(b.group_targets(group)):
-            c = cache.get(t)
+            if t == own or (b.TARGETS[t].other and not b.TARGETS[t].shared):
+                extra.append(t + (" (this session's own account)" if t == own else " (only with --target)"))
+                continue
+            held = cache.get(t, {}).get("hold_until", 0) > stamp
+            if t in b.LOCAL and not held:  # this session's own settings decide it: checked now, locally (no request)
+                c = {"at": stamp, "pools": b.to_json(b.collect(t, now))}
+            else:
+                c = cache.get(t)
             if c is None:
                 unchecked.append(t)
                 continue
             verdict = b.judge(t, b.from_json(c["pools"]), now)[0]
             if verdict in USABLE:
                 age = stamp - c["at"]
-                notes = (["this session's own account: never picked"] if t == own else []) + (
-                    [f"read {int(age // 3600)}h ago"] if age > 3600 else [])
-                usable.append(t + (f" ({'; '.join(notes)})" if notes else ""))
+                usable.append(t + (f" (read {int(age // 3600)}h ago)" if age > 3600 else ""))
         line = ", ".join(usable) if usable else "none: use built-in subagents (the Agent tool)"
         if group == "work" and not usable:
             line += ", never --group personal"
         label = group
         if group == "work" and b.work_delegation() == "personal":
             label = "work data (to your own personal accounts on this machine: work_delegation personal)"
-        out.append(f"{label}: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else ""))
+        out.append(f"{label}: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else "")
+                   + (f"; not picked: {', '.join(extra)}" if extra else ""))
     out.append("Built-in subagents share your account and model: use them for small work, work that needs your "
                "context, or when delegate has no target; delegate for other model families or to spare your quota.")
     return out
@@ -671,8 +682,12 @@ def where_lines(now):
 
 def fail_class(line):
     low = line.lower()
+    if re.search(r"\b(401|unauthori[sz]ed|unauthenticated|invalid_api_key|incorrect api key|invalid_grant|"
+                 r"permission_denied|reauthenticat\w*)\b", low):
+        return "logged out"
     for key, cls in (("logged out", "logged out"), ("authentication", "logged out"), ("not logged in", "logged out"),
-                     ("quota", "quota"), ("limit", "quota"), ("timed out", "timeout"), ("unsupported", "unsupported"),
+                     ("unsupported: ", "unsupported"),  # delegate.sh's own refusal; not "unsupported model"
+                     ("quota", "quota"), ("limit", "quota"), ("timed out", "timeout"),
                      ("busy", "busy"), ("not started", "shared"), ("refusing", "refused")):
         if key in low:
             return cls

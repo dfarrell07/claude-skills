@@ -219,11 +219,20 @@ class Local(unittest.TestCase):
         for msg in ("chatgpt authentication required", "codex account authentication required to read rate limits"):
             self.assertTrue(b.parse_codex({"error": {"message": msg}}).startswith(b.METERED), msg)  # then codex_login
 
-    def test_a_target_marked_unusable_reads_so_until_it_expires(self):
-        b.mark_unusable("codex:work", "logged out: a run failed: x", NOW)
-        got, age = b.readings(["codex:work"], NOW)["codex:work"]
-        self.assertEqual((got, age), ("logged out: a run failed: x", 0))
-        self.assertNotIn(b.judge("codex:work", got, NOW)[0], b.RANK)
+    def test_a_target_marked_unusable_stays_so_past_refreshes(self):
+        saved = b.collect
+        self.addCleanup(setattr, b, "collect", saved)
+        b.collect = lambda t, now: "no usage source: API-key auth"  # a local check that can't see a revoked key
+        for t in ("codex:work", "claude:work"):
+            b.mark_unusable(t, "logged out: a run failed: x", NOW)
+            later = NOW + timedelta(seconds=b.CACHE_TTL + 60)
+            got, _ = b.readings([t], later)[t]
+            self.assertEqual(got, "logged out: a run failed: x", t)
+            self.assertNotIn(b.judge(t, got, later)[0], b.RANK)
+            got, _ = b.readings([t], NOW + timedelta(seconds=b.UNUSABLE_HOLD + 1))[t]
+            self.assertTrue(got.startswith(b.METERED), t)  # the hold ends
+            b.mark_unusable(t, "logged out: x", NOW)
+            self.assertTrue(b.readings([t], NOW, refresh=True)[t][0].startswith(b.METERED))  # --fresh clears it
 
     def test_machine_profile_fails_closed_to_work(self):
         d = f"{self.tmp}/.local/share/laptop-setup"

@@ -522,11 +522,16 @@ def save_cache(cache):
     os.replace(tmp, path)
 
 
+UNUSABLE_HOLD = 6 * 3600  # seconds a run-found sign-in failure outlasts readings: local checks can't see a revoked key
+LOCAL = {"claude:work"}  # read from this session's own settings each time, never from another session's reading
+
+
 def mark_unusable(target, why, now):
-    """A run found the target logged out or unusable: record that as its reading, so picks skip it until a fresh
-    reading (after CACHE_TTL, or `budget --fresh`) says otherwise."""
+    """A run found the target unable to sign in: record that as its reading and keep it for UNUSABLE_HOLD, past normal
+    refreshes (whose local checks, like `codex login status`, would call a revoked key fine again); `budget --fresh`
+    clears it."""
     cache = load_cache()
-    cache[target] = {"at": now.timestamp(), "pools": why}
+    cache[target] = {"at": now.timestamp(), "pools": why, "hold_until": now.timestamp() + UNUSABLE_HOLD}
     save_cache(cache)
 
 
@@ -565,7 +570,7 @@ def readings(targets, now, refresh=False, probe_shared=()):
         if TARGETS[t].shared:
             if t in probe_shared:
                 want.append(t)
-        elif refresh or not c or stamp - c["at"] > CACHE_TTL:
+        elif refresh or not c or (c.get("hold_until", 0) <= stamp and (t in LOCAL or stamp - c["at"] > CACHE_TTL)):
             want.append(t)
     if want:
         with ThreadPoolExecutor(len(want)) as ex:
