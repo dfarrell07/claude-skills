@@ -85,7 +85,10 @@ yourself. Split by independent units (files, findings, platforms), not by steps 
 **Group.** Work is a floor: in a repository with any remote (or GitHub fork parent) in a work org or on a work host
 (laptop-setup's machine.json `work_orgs`), `--group personal` is refused. `--group auto` takes `AGENT_DATA_GROUP`
 (set when a session is started for a task) and that repository signal (all remotes in `personal_owners`: personal),
-refuses when they disagree, and otherwise uses the machine's profile (none readable: work).
+refuses when they disagree, and otherwise uses the machine's profile (none readable: work). Anything it can't read
+(a local-path remote, an odd URL, gh unable to say whether it is a fork) never counts as personal. It sees only the
+current repository (with its superproject and submodules): a prompt that names work files elsewhere needs
+`--group work` from you.
 
 ## Prompting
 

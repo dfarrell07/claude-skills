@@ -110,94 +110,127 @@ def shared_ok(target, now):
     return row["verdict"] == "ok", row["why"] or row["verdict"]
 
 
-REMOTE = re.compile(r"^(?:[a-z+]+://)?(?:[^/@\s]+@)?([^/:\s]+)(?::\d+)?[:/]([^/\s]+)/[^\s]+?/?$")
 FORKS = f"{b.HOME}/.cache/delegate/forks.json"
+FORK_TTL = 30 * 86400  # seconds a fork-parent answer is kept
 
 
-def remotes(cwd):
-    """(host, owner) of every remote of the repository at cwd, lowercased; empty outside a repository."""
+def git_out(cwd, *args):
+    """git's stdout in cwd, ignoring an inherited GIT_DIR or GIT_WORK_TREE; None when git fails."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
-        out = subprocess.run(["git", "-C", cwd, "remote", "-v"], capture_output=True, text=True, timeout=10).stdout
+        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=10, env=env)
     except (OSError, subprocess.TimeoutExpired):
-        return set()
-    found = set()
-    for line in out.splitlines():
-        parts = line.split()
-        m = len(parts) >= 2 and REMOTE.match(parts[1])
-        if m:
-            found.add((m.group(1).lower(), m.group(2).lower()))
-    return found
+        return None
+    return p.stdout if p.returncode == 0 else None
 
 
-def fork_parents(found):
-    """GitHub fork parents of these remotes ((host, owner) too), asked of gh once per repository and cached: a fork
-    cloned with only its own origin still belongs to its parent's owner. Unknown (no gh, offline) counts as none."""
+def ssh_host(alias):
+    """The real host behind an SSH alias (~/.ssh/config Host entries such as github-personal)."""
+    try:
+        out = subprocess.run(["ssh", "-G", alias], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return alias
+    m = re.search(r"^hostname (\S+)$", out, re.M)
+    return m.group(1).lower() if m else alias
+
+
+def parse_remote(url):
+    """-> (host, path segments) for a network remote; None for a local path or anything not understood."""
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@]*@)?([^/:]+)(?::\d*)?(/.*)?$", url)
+    if m:
+        scheme, host, path = m.group(1).lower(), m.group(2).lower(), m.group(3) or ""
+        if scheme == "file":
+            return None
+        if "ssh" in scheme and "." not in host:
+            host = ssh_host(host)
+    else:
+        m = re.match(r"^(?:[^/@:]+@)?([^/:]+):(?!/)(.*)$", url)  # scp-like host:path
+        if not m or "/" in m.group(1):
+            return None
+        host, path = m.group(1).lower(), m.group(2)
+        if "." not in host:
+            host = ssh_host(host)
+    segments = [x for x in re.sub(r"\.git/?$", "", path.strip("/")).split("/") if x]
+    return (host.removeprefix("www."), [x.lower() for x in segments])
+
+
+def repo_urls(cwd):
+    """Remote URLs of the repository at cwd, its superproject and its submodules (recursively, .gitmodules too).
+    None outside a repository; a URL list otherwise."""
+    if git_out(cwd, "rev-parse", "--git-dir") is None:
+        return None
+    urls = []
+    def add(out):
+        urls.extend(line.split()[1] for line in (out or "").splitlines() if len(line.split()) >= 2)
+    add(git_out(cwd, "remote", "-v"))
+    add(git_out(cwd, "submodule", "foreach", "--quiet", "--recursive", "git remote -v"))
+    for line in (git_out(cwd, "config", "-f", ".gitmodules", "--get-regexp", r"\.url$") or "").splitlines():
+        if len(line.split()) == 2:
+            urls.append(line.split()[1])
+    sup = (git_out(cwd, "rev-parse", "--show-superproject-working-tree") or "").strip()
+    if sup:
+        add(git_out(sup, "remote", "-v"))
+    return [u for u in urls if not u.startswith(("./", "../"))]  # relative submodule URLs follow their superproject
+
+
+def fork_owners(host, owner, name):
+    """Owners of a GitHub repository's parent and source (fork of a fork), cached; None when gh can't say."""
+    key = f"{host}/{owner}/{name}"
     try:
         with open(FORKS) as f:
             cache = json.load(f)
     except (OSError, ValueError):
         cache = {}
     cache = cache if isinstance(cache, dict) else {}
-    parents, changed = set(), False
-    for url in found.get("urls", ()):
-        if url not in cache:
-            try:
-                p = subprocess.run(["gh", "repo", "view", url, "--json", "parent", "-q", ".parent.owner.login // \"\""],
-                                   capture_output=True, text=True, timeout=10)
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if p.returncode != 0:
-                continue
-            cache[url], changed = p.stdout.strip().lower(), True
-        if cache[url]:
-            parents.add(("github.com", cache[url]))
-    if changed:
-        os.makedirs(os.path.dirname(FORKS), mode=0o700, exist_ok=True)
-        write_json(FORKS, cache)
-    return parents
+    hit = cache.get(key)
+    if isinstance(hit, dict) and time.time() - hit.get("at", 0) < FORK_TTL:
+        return set(hit.get("owners", []))
+    try:
+        p = subprocess.run(["gh", "api", f"repos/{owner}/{name}", "--jq",
+                            "[.parent.owner.login, .source.owner.login] | map(select(. != null)) | join(\" \")"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode != 0:
+        return None
+    owners = set(p.stdout.lower().split())
+    cache[key] = {"at": time.time(), "owners": sorted(owners)}
+    os.makedirs(os.path.dirname(FORKS), mode=0o700, exist_ok=True)
+    write_json(FORKS, cache)
+    return owners
 
 
-def is_work(pair, work):
+def is_work(host, segments, work):
     """A work_orgs entry names an owner on any host (`org`), one on a host (`host/org`) or a whole host (`host.tld`)."""
-    host, owner = pair
-    return owner in work or f"{host}/{owner}" in work or host in work
+    owner = segments[0] if segments else None
+    return host in work or (owner is not None and (owner in work or f"{host}/{owner}" in work))
 
 
 def repo_signal(cwd):
-    """-> ("work"|"personal"|None, owners text). Any remote, or a GitHub fork parent, in a work org or on a work
-    host is work; all of them the user's own (personal_owners) is personal; anything else says nothing."""
+    """-> ("work"|"personal"|None, remotes text). Work when any remote (of the repository, its superproject or its
+    submodules), or a GitHub fork's parent or source, is in a work org or on a work host. Personal only when every
+    remote is understood, owned by personal_owners, and not a fork of a work repository as far as gh can say; anything
+    unknown (a local path, an odd URL, gh unavailable) says nothing, so `auto` falls back to the machine."""
     facts = b.machine_facts()
     work = {o.lower() for o in facts.get("work_orgs") or [] if isinstance(o, str)}
     mine = {o.lower() for o in facts.get("personal_owners") or [] if isinstance(o, str)}
-    found = remotes(cwd)
-    if not found:
+    urls = repo_urls(cwd)
+    if not urls:
         return None, ""
-    owners = ", ".join(sorted(f"{h}/{o}" for h, o in found))
-    if any(is_work(r, work) for r in found):
-        return "work", owners
-    gh = {f"{h}/{o}/{r}" for h, o, r in github_repos(cwd)}
-    parents = fork_parents({"urls": sorted(gh)}) if gh else set()
-    if any(is_work(r, work) for r in parents):
-        return "work", owners + " (fork of " + ", ".join(sorted(o for _, o in parents)) + ")"
-    if all(o in mine for _, o in found):
-        return "personal", owners
-    return None, owners
-
-
-def github_repos(cwd):
-    """(host, owner, name) of the repository's github.com remotes."""
-    try:
-        out = subprocess.run(["git", "-C", cwd, "remote", "-v"], capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return set()
-    got = set()
-    for line in out.splitlines():
-        parts = line.split()
-        m = len(parts) >= 2 and re.match(r"^(?:https://|ssh://)?(?:[^/@\s]+@)?github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$",
-                                         parts[1])
-        if m:
-            got.add(("github.com", m.group(1).lower(), m.group(2).lower()))
-    return got
+    parsed = [(u, parse_remote(u)) for u in urls]
+    text = ", ".join(sorted({f"{p[0]}/{p[1][0]}" if p and p[1] else (p[0] if p else u) for u, p in parsed}))
+    if any(p and is_work(p[0], p[1], work) for _, p in parsed):
+        return "work", text
+    if any(p is None or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed):
+        return None, text
+    for _, (host, seg) in parsed:
+        if host == "github.com":
+            owners = fork_owners(host, seg[0], seg[1])
+            if owners is None:
+                return None, text + " (fork parent unknown)"
+            if any(is_work(host, [o], work) for o in owners):
+                return "work", text + " (fork of " + ", ".join(sorted(owners)) + ")"
+    return "personal", text
 
 
 def resolve_group(asked, cwd):
@@ -209,6 +242,8 @@ def resolve_group(asked, cwd):
     env = os.environ.get("AGENT_DATA_GROUP", "")
     if env and env not in ("work", "personal"):
         die(f"AGENT_DATA_GROUP={env!r}: use work or personal")
+    if asked == "work":
+        return asked, None
     repo, owners = repo_signal(cwd)
     if asked != "auto":
         if asked == "personal" and repo == "work":
