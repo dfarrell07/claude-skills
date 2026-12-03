@@ -27,6 +27,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
                [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
   delegate where                              (what this machine can use per group, from cached readings)
+  delegate group [--dir D]                    (prints work or personal: what `run --group auto` decides in D)
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 124 = still running, wait again)
   delegate status <dir>                      (never blocks)
 
@@ -966,6 +967,16 @@ def main():
         if nested():
             die("not available inside a delegated run")
         print("\n".join(where_lines(datetime.now(timezone.utc))))
+    elif cmd == "group":
+        p = argparse.ArgumentParser(prog="delegate group", add_help=False)
+        p.add_argument("--dir", default=".")
+        a = p.parse_args(rest)
+        d = os.path.realpath(os.path.expanduser(a.dir))
+        if not os.path.isdir(d):
+            die(f"--dir {a.dir}: not a directory")
+        g, note = resolve_group("auto", d)  # a conflict exits 2 with the reason on stderr
+        print(note, file=sys.stderr)
+        print(g)
     elif cmd in ("wait", "status"):
         p = argparse.ArgumentParser(prog=f"delegate {cmd}", add_help=False)
         p.add_argument("dir")

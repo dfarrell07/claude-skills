@@ -389,6 +389,35 @@ class AutoGroup(unittest.TestCase):
         cli.ssh_host = lambda alias: {"work.git": "gitlab.work.example"}.get(alias, alias)
         self.assertEqual(self.group(self.repo("git@work.git:team/repo")), "work")  # a dotted SSH alias
 
+    def cmd_group(self, *args):
+        saved = sys.argv
+        self.addCleanup(setattr, sys, "argv", saved)
+        sys.argv = ["delegate", "group", *args]
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                cli.main()
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_group_command_prints_what_auto_decides(self):
+        # agent-start --group auto calls this: one word on stdout, the reason on stderr, non-zero on a conflict
+        self.assertEqual(self.cmd_group("--dir", self.repo("https://github.com/workorg/x"))[:2], (0, "work\n"))
+        mine = self.repo("git@github.com:me/x.git")
+        self.assertEqual(self.cmd_group("--dir", mine)[:2], (0, "personal\n"))
+        self.facts["profile"] = "work"
+        code, out, err = self.cmd_group("--dir", self.tmp)  # no repository: the machine's profile
+        self.assertEqual((code, out), (0, "work\n"))
+        self.assertIn("profile", err)
+        os.environ["AGENT_DATA_GROUP"] = "work"
+        code, out, err = self.cmd_group("--dir", mine)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, "")
+        self.assertIn("AGENT_DATA_GROUP says work", err)
+        self.assertEqual(self.cmd_group("--dir", os.path.join(self.tmp, "missing"))[0], 2)
+
     def test_work_dirs_are_a_floor_whatever_the_remotes_say(self):
         # ~/src/<folder> trees kept for work hold upstream projects owned by anyone, and personal forks of them
         evpn = os.path.join(self.tmp, "src", "evpn")
