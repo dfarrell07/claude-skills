@@ -215,18 +215,27 @@ class NoTarget(unittest.TestCase):
         saved = b.load_cache, b.here, b.caller, b.collect
         self.addCleanup(lambda: (setattr(b, "load_cache", saved[0]), setattr(b, "here", saved[1]),
                                  setattr(b, "caller", saved[2]), setattr(b, "collect", saved[3])))
-        b.collect = lambda *a: self.fail("where must not read an account")
+        b.collect = lambda t, now: (self.assertEqual(t, "claude:work"),  # only the local settings check
+                                    "not set up (no work-env)")[1]
         b.here = lambda ts: [t for t in ts if t in ("codex:work", "claude:work", "codex:personal", "claude:personal")]
         b.caller = lambda: ("claude", "claude:personal")
         b.load_cache = lambda: {"codex:work": {"at": NOW.timestamp(), "pools": "logged out: x"},
                                 "codex:personal": {"at": NOW.timestamp(), "pools": "no usage source: y"},
                                 "claude:personal": {"at": NOW.timestamp() - 7200, "pools": "no quota: z"}}
         work, personal, rule = cli.where_lines(NOW)
-        self.assertEqual(work, "work: none: use built-in subagents (the Agent tool), never --group personal; "
-                               "unchecked: claude:work")
-        self.assertIn("codex:personal", personal)
-        self.assertIn("claude:personal (this session's own account: never picked; read 2h ago)", personal)
+        self.assertEqual(work, "work: none: use built-in subagents (the Agent tool), never --group personal")
+        self.assertTrue(personal.startswith("personal: codex:personal; not picked: claude:personal (this session's"),
+                        personal)
         self.assertIn("Built-in subagents", rule)
+
+
+class FailClass(unittest.TestCase):
+    def test_sign_in_failures_and_only_delegates_own_unsupported(self):
+        for line in ("FAIL codex:work: 401 Unauthorized: Incorrect API key provided", "FAIL claude:work: UNAUTHENTICATED",
+                     "FAIL claude:work: invalid_grant: reauth related error", "FAIL codex:work: not logged in"):
+            self.assertEqual(cli.fail_class(line), "logged out", line)
+        self.assertEqual(cli.fail_class("FAIL codex:work: unsupported: no work home"), "unsupported")
+        self.assertEqual(cli.fail_class("FAIL codex:personal: unsupported model gpt-x"), "other")
 
 
 class WorkDelegation(unittest.TestCase):
@@ -559,6 +568,22 @@ class Refusals(unittest.TestCase):
         p = self.run_cli("run", "--group", "personal", "--target", "codex:work", "--prompt", "x")
         self.assertEqual(p.returncode, 2)
         self.assertIn("does not take personal content", p.stderr)
+
+    def test_a_named_target_that_cannot_sign_in_is_refused(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        os.makedirs(f"{home}/.cache/delegate")
+        with open(f"{home}/.cache/delegate/readings.json", "w") as f:  # a run found it logged out a minute ago
+            json.dump({"codex:work": {"at": time.time() - 60, "pools": "logged out: a run failed: 401",
+                                      "hold_until": time.time() + 3600}}, f)
+        env = {"HOME": home, "ANTHROPIC_VERTEX_PROJECT_ID": ""}
+        p = self.run_cli("run", "--group", "work", "--target", "codex:work", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 3, p.stderr)
+        self.assertIn("can't run here: logged out", p.stderr)
+        self.assertIn("built-in subagents", p.stderr)
+        p = self.run_cli("run", "--group", "work", "--target", "claude:work", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 3, p.stderr)
+        self.assertIn("not set up", p.stderr)
 
     def test_another_persons_account_refused_off_a_personal_machine(self):
         home = tempfile.mkdtemp()
