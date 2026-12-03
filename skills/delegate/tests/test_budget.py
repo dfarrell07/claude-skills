@@ -139,6 +139,28 @@ class Shared(unittest.TestCase):
         pools = [week(80, timedelta(days=6))]  # inside the owner's share, but behind this session's own pace line
         self.assertEqual(b.judge("claude:personal2", pools, NOW, own="claude:personal2")[0], "hold")
 
+    def test_another_persons_agy_account_is_owner_first_too(self):
+        g5 = b.Pool("Gemini 5h", 70, b.H5, NOW + 2 * H)  # 30% used: the owner is working
+        gw = b.Pool("Gemini week", 95, b.WEEK, NOW + b.WEEK - H)
+        self.assertEqual(b.judge("agy:personal2", [g5, gw], NOW)[0], "blocked")
+        self.assertEqual(b.judge("agy:personal", [g5, gw], NOW)[0], "ok")  # the user's own: pace only
+        g5 = b.Pool("Gemini 5h", 95, b.H5, NOW + 2 * H)
+        self.assertEqual(b.judge("agy:personal2", [g5, gw], NOW)[0], "ok")
+
+    def test_child_env_drops_credentials_that_switch_accounts(self):
+        saved = dict(os.environ)
+        try:
+            os.environ.update(OPENAI_API_KEY="k", ANTHROPIC_API_KEY="k", SSH_AUTH_SOCK="/s", GH_TOKEN="g",
+                              CLAUDE_CODE_SESSION_ID="s", ANTIGRAVITY_AGENT="1", KEEP_ME="1")
+            env = b.child_env({"CODEX_HOME": "/h"})
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        for k in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK", "GH_TOKEN", "CLAUDE_CODE_SESSION_ID",
+                  "ANTIGRAVITY_AGENT"):
+            self.assertNotIn(k, env)
+        self.assertEqual((env["KEEP_ME"], env["CODEX_HOME"]), ("1", "/h"))
+
 
 class Order(unittest.TestCase):
     def test_verdict_then_ratio(self):

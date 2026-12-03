@@ -9,6 +9,7 @@ account is read only when a run is about to use it. Starts any unstarted agy wee
 """
 import json
 import math
+import re
 import os
 import signal
 import subprocess
@@ -80,8 +81,8 @@ SHARED_WEEK_BASE, SHARED_WEEK_SLOPE = 25, 50  # weekly cap = base + slope * elap
 SHARED_PROBE_MAX_AGE = 120  # seconds: a shared run starts only on a reading this fresh
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
 METERED = ("no usage source", "no quota")  # billed per token to an org: no quota to read, but routable
-KICK_MODEL = "gemini-4-hydrogen"  # fastest to answer of the Gemini 4 models (11 s vs 19-57 s, 2026-12-02); a dropped
-# model only makes the kick fail, which `budget` shows as a pool that stays unstarted
+KICK_MODEL = "gemini-4-hydrogen"  # fastest to answer of the Gemini 4 models (11 s vs 19-57 s, 2026-12-02); once agy
+# no longer lists it, the kick uses the best model it does list (kick_model)
 KICK_COOLDOWN = 15 * 60  # seconds; a kicked pool still reads 100% and looks unstarted for a while
 
 
@@ -189,10 +190,16 @@ def kicks(tool, pools, now, shared=False):
 
 # ---- collectors (one per CLI; return [Pool] or a status string) ----
 
+# What of the caller's environment never reaches a probe or a child (delegate.sh strips the same): Claude Code's
+# messaging socket, token and session ids; Anthropic, Codex/OpenAI and agy credentials and session markers that would
+# switch the account a CLI uses; the user's SSH agent and GitHub tokens (children never push or comment).
+STRIP = re.compile(r"^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|SSH_AUTH_SOCK$|GH_TOKEN$"
+                   r"|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$)")
+
+
 def child_env(extra=None):
-    """The parent session's CLAUDE* vars (config dir, session ids, tokens) must not reach the CLIs.
-    An `extra` value of None removes that variable."""
-    env = {**{k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}, **(extra or {})}
+    """The environment for a CLI this runs, without STRIP's variables. An `extra` value of None removes that one."""
+    env = {**{k: v for k, v in os.environ.items() if not STRIP.match(k)}, **(extra or {})}
     return {k: v for k, v in env.items() if v is not None}
 
 
@@ -373,6 +380,18 @@ def agy(account, now):
     return parse_agy(out, account)
 
 
+def kick_model():
+    """KICK_MODEL while agy lists it, else the best Gemini model it does list (models.py), so a retired model never
+    leaves the weekly clocks unstarted again."""
+    try:
+        sys.path.insert(0, HERE)
+        import models
+        listed = models.candidates("agy:personal", [KICK_MODEL])
+    except Exception:  # noqa: BLE001 - the pinned model is the fallback
+        return KICK_MODEL
+    return KICK_MODEL if KICK_MODEL in listed or not listed else listed[0]
+
+
 def kick(account):
     """Start an agy first-use clock: one tiny prompt, detached, in its own dir so it reads nothing of yours.
     False if this account was kicked within KICK_COOLDOWN (the prompt file's mtime is the stamp)."""
@@ -383,7 +402,7 @@ def kick(account):
         return False
     with open(prompt, "w") as f:
         f.write("Reply with exactly: ok\n")
-    env = child_env({"DELEGATE_MODEL": KICK_MODEL, "DELEGATE_EFFORT": "low", "DELEGATE_TIMEOUT": "300"})
+    env = child_env({"DELEGATE_MODEL": kick_model(), "DELEGATE_EFFORT": "low", "DELEGATE_TIMEOUT": "300"})
     subprocess.Popen(["bash", f"{HERE}/delegate.sh", f"agy:{account}", prompt, f"{d}/out.md"], cwd=d,
                      env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
@@ -479,8 +498,8 @@ def judge(target, pools, now, own=None):
     if isinstance(pools, str):
         return ("metered", None, pools) if pools.startswith(METERED) else (pools, None, "")
     mine = [p for p in pools if routed(t.tool, p)]
-    if t.shared:
-        verdict, r, why = shared_assess(pools, now)
+    if t.shared or t.other:  # another person's account: owner first, whatever the tool
+        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now)
         if verdict == "ok" and target == own:  # the caller runs on the shared account: stricter rule wins
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why
@@ -542,7 +561,8 @@ def print_rows(title, rs, now):
     print(f"{title}:")
     for x in rs:
         t = TARGETS[x["target"]]
-        tags = [t.family] + (["shared"] if t.shared else []) + (["this session"] if x["own"] else [])
+        tags = ([t.family] + ([x["model"]] if x.get("model") else []) + (["another person's"] if t.other else [])
+                + (["shared"] if t.shared else []) + (["this session"] if x["own"] else []))
         if x["age"] is not None and x["age"] > 60:
             tags.append(f"read {int(x['age'] // 60)}m ago")
         label = f"{x['target']:<17}"
@@ -560,7 +580,24 @@ def print_rows(title, rs, now):
 
 def rows_json(rs):
     return [{**{k: v for k, v in x.items() if k != "pools"}, "family": TARGETS[x["target"]].family,
-             "shared": TARGETS[x["target"]].shared, "pools": to_json(x["pools"])} for x in rs]
+             "shared": TARGETS[x["target"]].shared, "owner": "other" if TARGETS[x["target"]].other else "user",
+             "pools": to_json(x["pools"])} for x in rs]
+
+
+def with_models(rs):
+    """Each row's first-choice model (models.py: cached lists, refreshed when older than its TTL); never fails."""
+    sys.path.insert(0, HERE)
+    try:
+        import models
+    except Exception:  # noqa: BLE001 - models are optional in the report
+        return rs
+    for x in rs:
+        try:
+            c = models.candidates(x["target"])
+        except Exception:  # noqa: BLE001
+            c = []
+        x["model"] = c[0] if c else None
+    return rs
 
 
 def new_models():
@@ -589,8 +626,8 @@ def main(argv=None):
     groups = [(title, here(ts)) for title, ts in groups]
     now = datetime.now(timezone.utc)
     targets = list(dict.fromkeys(t for _, ts in groups for t in ts))
-    got = {x["target"]: x for x in rows(targets, now, refresh)}
-    news = new_models()
+    got = {x["target"]: x for x in with_models(rows(targets, now, refresh))}
+    news = new_models()  # after with_models, which refreshes lists past their TTL
     if as_json:
         print(json.dumps({"now": now.isoformat(), "groups": {title: rows_json([got[t] for t in order_of(ts, got)])
                                                              for title, ts in groups}, "new_models": news}, indent=1))

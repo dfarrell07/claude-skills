@@ -67,6 +67,19 @@ class Pick(unittest.TestCase):
         self.assertEqual(got, ["agy:personal", "agy:personal"])  # repeat an own account, never the shared one
         self.assertTrue(any("owner active" in n for n in notes))
 
+    def test_codex_or_agy_caller_gets_another_family_first(self):
+        self.readings([row("codex:personal", r=2), row("agy:personal", r=1.5), row("claude:personal", r=1)])
+        self.as_caller("codex")
+        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal"])
+        self.as_caller("agy")
+        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["codex:personal"])
+
+    def test_at_most_two_org_billed_runs(self):
+        self.readings([row("codex:work", "metered", None), row("claude:work", "metered", None)])
+        got, notes = cli.pick("work", 5, NOW)
+        self.assertEqual(len(got), 2)
+        self.assertTrue(any("org-billed" in n for n in notes))
+
     def test_shared_account_read_as_unavailable_is_not_reread_at_once(self):
         calls = []
         cli.shared_ok = lambda t, now: calls.append(t) or (True, "")
