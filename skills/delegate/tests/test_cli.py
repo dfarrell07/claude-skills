@@ -558,6 +558,8 @@ class AutoGroup(unittest.TestCase):
         cli.fork_owners("github.com", "me", "x")
         with open(calls) as f:
             self.assertEqual(len(f.read().splitlines()), 3)
+        cli.FORKS = os.path.join(gh, "forks.json")  # a cache that can't be written still gives gh's answer
+        self.assertEqual(cli.fork_owners("github.com", "me", "x"), {"workorg"})
 
     def test_relative_submodule_urls_follow_the_superproject(self):
         self.assertEqual(cli.relative_url("git@github.com:me/x.git", "../../workorg/sub.git"), "git@github.com:workorg/sub.git")

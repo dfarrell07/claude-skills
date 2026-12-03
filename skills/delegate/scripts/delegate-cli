@@ -243,8 +243,11 @@ def fork_owners(host, owner, name):
         return None
     owners = set(p.stdout.lower().split())
     cache[key] = {"at": time.time(), "owners": sorted(owners)}
-    os.makedirs(os.path.dirname(FORKS), mode=0o700, exist_ok=True)
-    write_json(FORKS, cache)
+    try:  # the cache only saves a call: an unwritable one must not turn gh's answer into a crash
+        os.makedirs(os.path.dirname(FORKS), mode=0o700, exist_ok=True)
+        write_json(FORKS, cache)
+    except OSError:
+        pass
     return owners
 
 
