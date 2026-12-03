@@ -266,6 +266,15 @@ class WorkDelegation(unittest.TestCase):
         self.assertEqual(set(got), {"agy:personal", "codex:personal"})  # never claude:personal (own), never personal2
         self.assertEqual(set(b.group_targets("work")), {"agy:personal", "codex:personal", "claude:personal"})
 
+    def test_a_guessed_group_never_reaches_another_persons_account(self):
+        saved = cli.shared_ok
+        self.addCleanup(setattr, cli, "shared_ok", saved)
+        cli.shared_ok = lambda t, now: (True, "owner idle")
+        got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=True)
+        self.assertFalse([t for t in got if b.TARGETS[t].other], got)
+        got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=False)
+        self.assertIn("claude:personal2", got)  # said to be personal: the owner-first rule decides
+
     def test_anything_but_personal_keeps_work_on_work_accounts(self):
         for value in (None, "work", "Personal", ["personal"]):
             self.facts["work_delegation"] = value

@@ -182,7 +182,11 @@ case $tool in
     run claude -p "${opts[@]}" -- "$prompt" </dev/null >"$out" 2>"$err" ;;
 esac || { rc=$?; echo "delegate: $tool ${model:-default} exited $rc" >>"$err"; return 1; }
 # Some CLIs exit 0 and write API/quota errors to stdout as the "answer"; a signed-out agy prints its login prompt.
-if [[ $tool == agy ]] && grep -qs 'Authentication required' "$out" "$err"; then loggedout=1; return 1; fi
+# Signed out, agy exits 0 with its login prompt as the whole reply: a short reply that starts with it, never an answer
+# that mentions it.
+if [[ $tool == agy ]] && { { (($(wc -c <"$out" 2>/dev/null || echo 0) < 2000)) &&
+     head -n 1 "$out" 2>/dev/null | grep -q '^Authentication required'; } ||
+     grep -qs '^Authentication required' "$err"; }; then loggedout=1; return 1; fi
 [[ -s $out ]] && ! head -c 40 "$out" | grep -qE "^(API Error|You've hit your)"
 }
 
@@ -207,14 +211,19 @@ if [[ -z $ok ]]; then
   # A sign-in failure, judged only from the CLI's own error line (never the transcript or an echoed prompt), ends with
   # delegate's own marker: `delegate run` then keeps the target out of picks for a while.
   auth_re="\b(401|403|unauthori[sz]ed|unauthenticated|invalid_api_key|incorrect api key|invalid_grant|not logged in|authentication required|reauthenticat[a-z]*)\b"
-  own_error=''
-  case $tool in
-    codex)  own_error=$(grep '^ERROR:' "$err" 2>/dev/null | tail -n 1 || true) ;;
-    claude) own_error=$(head -n 1 "$out" 2>/dev/null | grep -E '^API Error' | head -c 300 || true) ;;
-  esac
+  # Only when the CLI itself exited non-zero (not a timeout or a signal), and only its final error: for codex the last
+  # stderr line before delegate's own "exited" line, for Claude the first line of its reply.
+  own_error='' tail2=$(grep -v '^[[:space:]]*$' "$err" 2>/dev/null | tail -n 2 || true)
+  cli_rc=$(sed -n 's/^delegate: .* exited \([0-9]*\)$/\1/p' <<<"$tail2" | tail -n 1)
+  if [[ -n $cli_rc && $cli_rc != 0 && $cli_rc != 124 && $cli_rc -lt 128 ]]; then
+    case $tool in
+      codex)  own_error=$(head -n 1 <<<"$tail2" | grep '^ERROR:' || true) ;;
+      claude) own_error=$(head -n 1 "$out" 2>/dev/null | grep -E '^API Error' | head -c 300 || true) ;;
+    esac
+  fi
   if [[ -n $loggedout ]] || grep -qiE "$auth_re" <<<"$own_error"; then
     trap - ERR
-    rm -f "$out" "$err"
+    rm -f "$out"  # <out-file>.err stays, as for any failure
     echo "signin failed: $target (${own_error:-login prompt})" | head -c 300 >&2
     echo >&2
     exit 3

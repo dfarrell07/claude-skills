@@ -186,4 +186,28 @@ if [[ $rc == 0 && $(tr '\n' ' ' <"$STUB_LOG.models") == "gpt-new gpt-mid gpt-5.6
   if [[ $(tr '\n' ' ' <"$STUB_LOG.models") == "gpt-mid gpt-5.6-luna " ]]; then echo "ok   newest models first, a refusal remembered"
   else echo "FAIL refused model retried: $(cat "$STUB_LOG.models")"; fail=1; fi
 else echo "FAIL model choice: rc=$rc tried=$(tr '\n' ' ' <"$STUB_LOG.models") $err $(cat "$state" 2>/dev/null)"; fail=1; fi
+# Sign-in failures only from the CLI's own final error on its own non-zero exit; never from an answer, an echoed line,
+# a timeout, or an earlier error line.
+signin() {  # <name> <tool:account> <want marked: yes|no>
+  local rc=0 err; err=$(timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" "$2" "$tmp/prompt" "$tmp/out-si" 2>&1) || rc=$?
+  local got=no; [[ $(tail -n1 <<<"$err") == "signin failed: $2"* ]] && got=yes
+  if [[ $got == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: rc=$rc marked=$got $err"; fail=1; fi
+}
+stub() { printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\n[ "$1" = models ] && exit 1\n%s\n' "$2" >"$tmp/bin/$1"; chmod +x "$tmp/bin/$1"; }
+stub codex 'echo "ERROR: unexpected status 401 Unauthorized" >&2; echo "ERROR: stream disconnected" >&2; exit 1'
+signin "codex: an earlier 401 line is not codex's final error" codex:work no
+stub codex 'echo "ERROR: unexpected status 401 Unauthorized" >&2; exit 124'
+signin "codex: a timeout after a 401 line is not a sign-in failure" codex:work no
+stub codex 'echo "ERROR: unexpected status 401 Unauthorized" >&2; exit 1'
+signin "codex: its own final 401 is" codex:work yes
+mkdir -p "$tmp/home/.claude"
+stub claude 'echo "API Error: 401 OAuth token has expired"; exit 0'
+signin "claude: an API Error reply with exit 0 is not" claude:personal no
+stub claude 'echo "Here is the review."; echo "API Error: 401 OAuth token has expired"; exit 1'
+signin "claude: API Error past the first line is not" claude:personal no
+stub claude 'echo "API Error: 401 OAuth token has expired"; exit 1'
+signin "claude: its own API Error 401 on exit 1 is" claude:personal yes
+[[ -e $tmp/out-si.err ]] && echo "ok   the .err file is kept" || { echo "FAIL the .err file is gone"; fail=1; }
+stub agy 'echo "The answer: the header reads"; echo "Authentication required for /admin"'
+signin "agy: an answer mentioning the phrase is not" agy:personal no
 exit $fail
