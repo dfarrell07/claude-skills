@@ -10,7 +10,8 @@
 #   DELEGATE_MODEL, DELEGATE_EFFORT (low|medium|high|xhigh|max). Unset: per-target defaults
 #     below, trying fallback models in order. Setting DELEGATE_MODEL uses only that model.
 #   DELEGATE_SHARED_OK=1   set only by `delegate run` after it checks a shared account's headroom (claude:personal2)
-#   DELEGATE_MAX_USD   spend cap for a shared-account run (default and maximum 1); shared runs ignore model and effort
+#   DELEGATE_MAX_USD   spend cap for a shared-account run (default and maximum 1; shared runs ignore model and effort)
+#                      and a claude:work run (default and maximum 3)
 #   DELEGATE_WRITE=1   allow edits (default read-only; agy always runs with edits allowed)
 #   DELEGATE_TIMEOUT   seconds before the run is killed (default 1800; agy 3000, since high effort takes ~17 min)
 set -Eeuo pipefail
@@ -71,18 +72,25 @@ case $tool:$account in
 esac
 timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-1800}}
 [[ $timeout_s =~ ^[1-9][0-9]*$ ]] || { echo "bad DELEGATE_TIMEOUT: $timeout_s (whole seconds, at least 1)" >&2; exit 2; }
-max_usd=1
-if [[ -n $shared ]]; then
-  ((timeout_s <= 900)) || timeout_s=900
-  # The cap can only go down: at most $1.
-  usd=${DELEGATE_MAX_USD:-1}
-  [[ $usd =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$usd" 'BEGIN { exit !(v > 0 && v <= 1) }' && max_usd=$usd
+max_usd=''
+if [[ -n $shared || $target == claude:work ]]; then
+  # The cap can only go down: at most $1 on another person's account, $3 on the org's.
+  [[ -n $shared ]] && cap=1 || cap=3
+  [[ -z $shared ]] || ((timeout_s <= 900)) || timeout_s=900
+  max_usd=$cap usd=${DELEGATE_MAX_USD:-$cap}
+  [[ $usd =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$usd" -v c="$cap" 'BEGIN { exit !(v > 0 && v <= c) }' && max_usd=$usd
 fi
 
-# Nothing of the caller's session reaches the child: Claude Code's messaging socket and token, session ids, account
-# and backend; Codex and agy session markers. The claude branch sets what its own account needs.
+# Nothing of the caller's session reaches the child (budget.py STRIP is the same list): Claude Code's messaging socket
+# and token, session ids, account and backend; Anthropic, OpenAI/Codex and agy credentials and session markers, which
+# would switch the account a CLI bills; the SSH agent and GitHub tokens. gh gets an empty config, so no stored login
+# either (nor git's gh credential helper): children never push or comment. The claude branch sets what its own
+# account needs.
 vertex_project=${ANTHROPIC_VERTEX_PROJECT_ID:-} vertex_region=${CLOUD_ML_REGION:-}
-while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|CLOUD_ML_REGION$|CODEX_(THREAD_ID|SESSION_ID|TOOL_CALL_ID|CI)$)' || true)
+while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$)' || true)
+nogh=$HOME/.cache/delegate/no-gh
+mkdir -p "$nogh" && chmod 700 "$nogh"
+export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || unsupported "$here/nodelegate/delegate missing or not executable"
 export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
@@ -131,7 +139,8 @@ case $tool in
     # No connectors, plugins, browser, memory or analytics (web search stays on).
     opts=(--ephemeral --skip-git-repo-check -c analytics.enabled=false -c feedback.enabled=false)
     for f in apps plugins browser_use computer_use memories; do opts+=(--disable "$f"); done
-    [[ -n $write ]] && opts+=(--sandbox=danger-full-access) || opts+=(--sandbox=read-only)
+    # Writes stay inside the working directory (Codex's own sandbox); read-only otherwise.
+    [[ -n $write ]] && opts+=(--sandbox=workspace-write) || opts+=(--sandbox=read-only)
     [[ -n $model ]] && opts+=(-m "$model")
     [[ -n $effort ]] && opts+=(-c "model_reasoning_effort=\"$effort\"")
     case $account in
@@ -150,12 +159,15 @@ case $tool in
     fi
     [[ -n $model ]] && opts+=(--model "$model")
     [[ -n $effort ]] && opts+=(--effort "$effort")
-    # A shared account's run is capped in money as well as time.
-    [[ -z $shared ]] || opts+=(--max-budget-usd "$max_usd")
+    # Another person's account and the org's are capped in money as well as time.
+    [[ -z $max_usd ]] || opts+=(--max-budget-usd "$max_usd")
     export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
            CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1
     case $account in
-      work)      export CLAUDE_CODE_USE_VERTEX=1
+      # The caller's Vertex settings, else the work launchers' own (laptop-setup's cwork sources the same file),
+      # so a personal session can delegate to work Claude too.
+      work)      [[ -z $vertex_project && -f $HOME/.config/claude/work-env ]] && { set +u; . "$HOME/.config/claude/work-env"; set -u; }
+                 export CLAUDE_CODE_USE_VERTEX=1
                  [[ -z $vertex_project ]] || export ANTHROPIC_VERTEX_PROJECT_ID=$vertex_project
                  [[ -z $vertex_region ]] || export CLOUD_ML_REGION=$vertex_region ;;
       # Named, not unset: on macOS an unset CLAUDE_CONFIG_DIR is a separate (maybe logged-out) Keychain login.

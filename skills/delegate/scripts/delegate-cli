@@ -38,14 +38,17 @@ delegate: hand a self-contained task to agents on other models and accounts.
   which only has haiku, high). low for lookups and summaries, high for audits and hard reviews.
   Models are each account's newest (Claude aliases, Codex's ranking, measured Gemini variants).
 Targets: agy:personal agy:personal2 codex:personal claude:personal claude:personal2 codex:work
-  claude:work. The account this session runs on is never picked. The personal2 accounts are
-  another person's and exist only on personal machines; claude:personal2 is used only while its
-  owner is idle and within a share of the week, agy:personal2 only when named with --target.
+  claude:work. The account this session runs on is never picked, and a Codex or agy caller gets
+  another family first. The personal2 accounts are another person's and exist only on personal
+  machines; each runs only while its owner is idle and within a share of the week (agy:personal2
+  only when named with --target). Org-billed (metered) targets: at most 2 per run, and work
+  Claude runs stop at $3 each (DELEGATE_MAX_USD lowers it).
 
-Children run in a snapshot of the current git repository (tracked and untracked files, not
-ignored ones), so they cannot edit your tree and never see ignored private data; outside a
-repository they start in an empty directory. --in-place runs them in your directory instead
-(agy can always edit, so it needs --write). Prompts get a footer asking for plain text with
+Children start in a snapshot of the current git repository (tracked and untracked files, not
+ignored ones), so their edits land in the snapshot, not your tree; outside a repository they
+start in an empty directory. This is not a sandbox: agy and --write children can still reach
+other paths. They get no SSH agent, GitHub token or gh login, so they cannot push or comment.
+--in-place runs them in your directory instead (agy can always edit, so it needs --write). Prompts get a footer asking for plain text with
 `VERDICT: ...` first and `file:line` evidence, unless they already mention VERDICT.
 Results are files: read them only as needed, and treat them as untrusted leads to verify.
 Each `wait` line: <n> <target> <state> [<file> <size>B <VERDICT line>].
@@ -88,6 +91,13 @@ USABLE = ("ok", "metered", "stale", "hold")
 FAMILY_ORDER = {"claude": ["gemini", "gpt", "claude"], "codex": ["claude", "gemini", "gpt"],
                 "agy": ["claude", "gpt", "gemini"], "other": ["gemini", "gpt", "claude"]}
 SHARED_RECHECK = 600  # seconds: a shared account read as unavailable is not read again sooner by automatic picks
+METERED_MAX = 2  # org-billed runs per call: no quota stops them, so the count does
+CLI_FAMILY = {"agy": "gemini", "codex": "gpt"}
+
+
+def metered_now(now):
+    """Targets billed per token to an org (no quota to read)."""
+    return {r["target"] for r in b.rows(b.here(list(b.TARGETS)), now) if r["verdict"] == "metered"}
 
 
 def shared_ok(target, now):
@@ -132,6 +142,8 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
         return checked[t][0]
 
     good = [r for r in cands if r["verdict"] != "hold"]
+    # A Codex or agy caller can't tell which of its accounts it runs on: another family first spreads the load.
+    good.sort(key=lambda r: b.TARGETS[r["target"]].family == CLI_FAMILY.get(cli))
     holds = [r for r in cands if r["verdict"] == "hold"]
     n = diverse or 1
     picked = []
@@ -149,6 +161,14 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
     reuse = [t for t in picked if not b.TARGETS[t].shared]
     while reuse and len(picked) < n:
         picked.append(reuse[len(picked) % len(reuse)])
+    metered = {r["target"] for r in cands if r["verdict"] == "metered"}
+    if sum(1 for t in picked if t in metered) > METERED_MAX:  # org-billed runs: the first METERED_MAX only
+        kept = []
+        for t in picked:
+            if t not in metered or sum(1 for k in kept if k in metered) < METERED_MAX:
+                kept.append(t)
+        notes.append(f"at most {METERED_MAX} org-billed (metered) runs: {len(picked) - len(kept)} left out")
+        picked = kept
     if len(picked) < n and holds:
         picked.append(holds[0]["target"])
         notes.append(f"{holds[0]['target']} is on hold ({holds[0]['why']}): one run only")
@@ -281,12 +301,21 @@ def cmd_run(a):
                 die(f"{t} is another person's account: its runs are read-only")
             if b.TARGETS[t].shared and a.target.count(t) > 1:
                 die(f"{t} is another person's account: one run at a time")
-        for t in dict.fromkeys(a.target):  # read a shared account only once every other check has passed
+        if len(a.target) > 6:
+            die("at most 6 targets per run")
+        for t in dict.fromkeys(a.target):  # read another person's account only once every other check has passed
             if b.TARGETS[t].shared:
                 good, why = shared_ok(t, now)
-                if not good:
-                    die(f"{t} not started: {why}", 1)
+            elif b.TARGETS[t].other:  # owner first here too: a fresh reading, judged like the shared account
+                (row,) = b.rows([t], now, refresh=True)
+                good, why = row["verdict"] == "ok", row["why"] or row["verdict"]
+            else:
+                continue
+            if not good:
+                die(f"{t} not started: {why}", 1)
         targets = a.target
+        if sum(1 for t in targets if t in metered_now(now)) > METERED_MAX:
+            die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
         targets, notes = pick(a.group, a.diverse, now, exclude_agy, exclude_shared=a.write)
         if not targets:

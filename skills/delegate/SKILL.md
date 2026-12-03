@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.8.0
+version: 0.9.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -38,24 +38,29 @@ delegate status <dir>
   only to that group's accounts. The orchestrator's own account does not matter: a personal session may send work
   content to the work group.
 - **Targets come from live budget**: `ok` (by pace ratio `R`, the burn rate that empties a pool exactly at its reset
-  over the steady rate), then `metered` (org-billed work accounts), then one `hold`. The account this session runs on
-  is never picked: use the Agent tool for that.
+  over the steady rate), then `metered` (org-billed work accounts: at most 2 per run, and a work Claude run stops at
+  $3), then one `hold`. The account this session runs on is never picked: use the Agent tool for that. A Codex or agy
+  caller, which can't tell its own account, gets another family first. `budget` rows name the model each would run.
 - **`--diverse N`** takes N targets from different model families (gemini, gpt, claude), filling families other than
   the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review
   panel before merging, for second opinions, and for audits.
 - **Another person's accounts** (`*:personal2`) exist only on personal machines: laptop-setup records the machine's
   `profile` in `~/.local/share/laptop-setup/machine.json`, and anything but `personal` counts as a work machine, where
-  `budget` hides them and `run` refuses them. `agy:personal2` runs only when named with `--target`.
+  `budget` hides them and `run` refuses them. Both follow the owner-first rule below; `agy:personal2` runs only when
+  named with `--target`.
 - **The shared account** (`claude:personal2`) is read and used only when a run is about to start, only while its 5h
   window is at most 20% used, and only within a weekly share that grows from 25% to 75% through the week, so its
   owner always keeps room. Its runs are read-only, Sonnet at low effort, at most 15 minutes and $1, one at a time.
   Any failed read blocks it.
-- `--target` names targets explicitly (repeat one to run it twice); a named target is tried even when `blocked`,
-  except the shared account.
+- `--target` names targets explicitly (at most 6; repeat one to run it twice); a named target is tried even when
+  `blocked`, except another person's account.
 
 Children run in a snapshot of the git repository (tracked and untracked files, no ignored ones; `git diff` shows your
-uncommitted changes), so they cannot edit your tree; outside a repository they start in an empty directory. agy has no
-read-only mode, so `--in-place` without `--write` skips it. Children cannot delegate again. Runs are logged without
+uncommitted changes), so their edits land there, not in your tree; outside a repository they start in an empty
+directory. That is not a sandbox: agy (always) and `--write` children can reach other paths (Codex `--write` stays in
+its working directory). Children get no SSH agent, GitHub token or gh login, so they cannot push or comment; give them
+what they need in the prompt or the repository. agy has no read-only mode, so `--in-place` without `--write` skips
+it. Children cannot delegate again. Runs are logged without
 prompts to `~/.cache/delegate/runs.jsonl`.
 
 ## Prompting
