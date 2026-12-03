@@ -971,10 +971,13 @@ def main():
         p = argparse.ArgumentParser(prog="delegate group", add_help=False)
         p.add_argument("--dir", default=".")
         a = p.parse_args(rest)
-        d = os.path.realpath(os.path.expanduser(a.dir))
-        if not os.path.isdir(d):
-            die(f"--dir {a.dir}: not a directory")
-        g, note = resolve_group("auto", d)  # a conflict exits 2 with the reason on stderr
+        try:  # resolve from inside D, as `run` started there would (git, ssh -G and the nesting check see D)
+            os.chdir(os.path.expanduser(a.dir))
+        except OSError as e:
+            die(f"--dir {a.dir}: {e.strerror}")
+        if nested():
+            die("not available inside a delegated run")
+        g, note = resolve_group("auto", os.getcwd())  # a conflict exits 2 with the reason on stderr
         print(note, file=sys.stderr)
         print(g)
     elif cmd in ("wait", "status"):

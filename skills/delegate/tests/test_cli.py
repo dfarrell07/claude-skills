@@ -393,6 +393,7 @@ class AutoGroup(unittest.TestCase):
         saved = sys.argv
         self.addCleanup(setattr, sys, "argv", saved)
         sys.argv = ["delegate", "group", *args]
+        self.addCleanup(os.chdir, os.getcwd())  # group changes into --dir
         out, err = io.StringIO(), io.StringIO()
         code = 0
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -417,6 +418,7 @@ class AutoGroup(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("AGENT_DATA_GROUP says work", err)
         self.assertEqual(self.cmd_group("--dir", os.path.join(self.tmp, "missing"))[0], 2)
+        self.assertEqual(self.cmd_group("--dir", os.path.join(self.tmp, "missing", ".."))[0], 2)
 
     def test_work_dirs_are_a_floor_whatever_the_remotes_say(self):
         # ~/src/<folder> trees kept for work hold upstream projects owned by anyone, and personal forks of them
