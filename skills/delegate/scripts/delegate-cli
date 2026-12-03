@@ -30,7 +30,10 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate status <dir>                      (never blocks)
 
 --group: `work` for work repositories and work data, `personal` otherwise. Content goes only to
-  that group's accounts; nothing is inferred from the directory.
+  that group's accounts. Work is a floor: a repository with a remote (or GitHub fork parent) in a
+  work org or on a work host refuses `personal`. `auto` decides from AGENT_DATA_GROUP (set when
+  this session was started for a task) and the repository's remotes (machine.json work_orgs and
+  personal_owners), refusing when they disagree; with neither, this machine's profile (none: work).
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
@@ -105,6 +108,121 @@ def shared_ok(target, now):
     """A fresh read of a shared account, judged by its owner-first rule."""
     (row,) = b.rows([target], now, probe_shared=[target])
     return row["verdict"] == "ok", row["why"] or row["verdict"]
+
+
+REMOTE = re.compile(r"^(?:[a-z+]+://)?(?:[^/@\s]+@)?([^/:\s]+)(?::\d+)?[:/]([^/\s]+)/[^\s]+?/?$")
+FORKS = f"{b.HOME}/.cache/delegate/forks.json"
+
+
+def remotes(cwd):
+    """(host, owner) of every remote of the repository at cwd, lowercased; empty outside a repository."""
+    try:
+        out = subprocess.run(["git", "-C", cwd, "remote", "-v"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    found = set()
+    for line in out.splitlines():
+        parts = line.split()
+        m = len(parts) >= 2 and REMOTE.match(parts[1])
+        if m:
+            found.add((m.group(1).lower(), m.group(2).lower()))
+    return found
+
+
+def fork_parents(found):
+    """GitHub fork parents of these remotes ((host, owner) too), asked of gh once per repository and cached: a fork
+    cloned with only its own origin still belongs to its parent's owner. Unknown (no gh, offline) counts as none."""
+    try:
+        with open(FORKS) as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    cache = cache if isinstance(cache, dict) else {}
+    parents, changed = set(), False
+    for url in found.get("urls", ()):
+        if url not in cache:
+            try:
+                p = subprocess.run(["gh", "repo", "view", url, "--json", "parent", "-q", ".parent.owner.login // \"\""],
+                                   capture_output=True, text=True, timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if p.returncode != 0:
+                continue
+            cache[url], changed = p.stdout.strip().lower(), True
+        if cache[url]:
+            parents.add(("github.com", cache[url]))
+    if changed:
+        os.makedirs(os.path.dirname(FORKS), mode=0o700, exist_ok=True)
+        write_json(FORKS, cache)
+    return parents
+
+
+def is_work(pair, work):
+    """A work_orgs entry names an owner on any host (`org`), one on a host (`host/org`) or a whole host (`host.tld`)."""
+    host, owner = pair
+    return owner in work or f"{host}/{owner}" in work or host in work
+
+
+def repo_signal(cwd):
+    """-> ("work"|"personal"|None, owners text). Any remote, or a GitHub fork parent, in a work org or on a work
+    host is work; all of them the user's own (personal_owners) is personal; anything else says nothing."""
+    facts = b.machine_facts()
+    work = {o.lower() for o in facts.get("work_orgs") or [] if isinstance(o, str)}
+    mine = {o.lower() for o in facts.get("personal_owners") or [] if isinstance(o, str)}
+    found = remotes(cwd)
+    if not found:
+        return None, ""
+    owners = ", ".join(sorted(f"{h}/{o}" for h, o in found))
+    if any(is_work(r, work) for r in found):
+        return "work", owners
+    gh = {f"{h}/{o}/{r}" for h, o, r in github_repos(cwd)}
+    parents = fork_parents({"urls": sorted(gh)}) if gh else set()
+    if any(is_work(r, work) for r in parents):
+        return "work", owners + " (fork of " + ", ".join(sorted(o for _, o in parents)) + ")"
+    if all(o in mine for _, o in found):
+        return "personal", owners
+    return None, owners
+
+
+def github_repos(cwd):
+    """(host, owner, name) of the repository's github.com remotes."""
+    try:
+        out = subprocess.run(["git", "-C", cwd, "remote", "-v"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    got = set()
+    for line in out.splitlines():
+        parts = line.split()
+        m = len(parts) >= 2 and re.match(r"^(?:https://|ssh://)?(?:[^/@\s]+@)?github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$",
+                                         parts[1])
+        if m:
+            got.add(("github.com", m.group(1).lower(), m.group(2).lower()))
+    return got
+
+
+def resolve_group(asked, cwd):
+    """-> (group, note or None). Work is a floor: a repository with any work remote is never sent to personal
+    accounts, whatever --group says (an explicit group may only narrow toward work). `auto` takes AGENT_DATA_GROUP
+    (set when this session was started for a task) and the repository's signal, refusing when they disagree, and
+    with neither the machine's profile (no readable profile: work). The data travels in the prompt, but the prompt
+    names paths in this repository, so its owner decides."""
+    env = os.environ.get("AGENT_DATA_GROUP", "")
+    if env and env not in ("work", "personal"):
+        die(f"AGENT_DATA_GROUP={env!r}: use work or personal")
+    repo, owners = repo_signal(cwd)
+    if asked != "auto":
+        if asked == "personal" and repo == "work":
+            die(f"--group personal refused: this repository is work ({owners}); work content goes only to work "
+                "accounts")
+        return asked, None
+    if env and repo and env != repo:
+        die(f"--group auto: AGENT_DATA_GROUP says {env} but this repository ({owners}) says {repo}; give --group")
+    if env:
+        return env, "group {} (auto: AGENT_DATA_GROUP)".format(env)
+    if repo:
+        return repo, f"group {repo} (auto: repository {owners})"
+    g = b.machine_profile()
+    return g, f"group {g} (auto: this machine's profile)"
 
 
 def owner_ok(target, now):
@@ -285,6 +403,7 @@ def cmd_run(a):
         die("not available inside a delegated run; do the task yourself")
     if a.write and not a.in_place:
         die("--write needs --in-place: a snapshot is thrown away")
+    a.group, auto = resolve_group(a.group, os.getcwd())
     if a.chain and not (a.diverse or len(a.target or []) > 1):
         die("--chain needs --diverse N or several --target")
     if a.prompt is not None:
@@ -328,6 +447,8 @@ def cmd_run(a):
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
         targets, notes = pick(a.group, a.diverse, now, exclude_agy, exclude_shared=a.write)
+    if auto:
+        notes.insert(0, auto)
         if not targets:
             rs = b.rows(b.here(b.GROUPS[a.group]), now)
             first = min((r for r in rs if r["verdict"] == "blocked"), key=lambda r: r["why"], default=None)
@@ -612,7 +733,7 @@ def main():
         b.main(rest)
     elif cmd == "run":
         p = argparse.ArgumentParser(prog="delegate run", add_help=False)
-        p.add_argument("--group", required=True, choices=["work", "personal"])
+        p.add_argument("--group", required=True, choices=["work", "personal", "auto"])
         p.add_argument("--diverse", type=int, default=0)
         p.add_argument("--target", action="append")
         p.add_argument("--chain", action="store_true")

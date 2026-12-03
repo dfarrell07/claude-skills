@@ -59,12 +59,18 @@ GROUPS = {g: [t.id for t in TARGETS.values() if t.group == g] for g in ("persona
 MACHINE_FILE = ".local/share/laptop-setup/machine.json"
 
 
-def machine_profile():
+def machine_facts():
+    """machine.json as a dict; {} when missing or unreadable."""
     try:
         with open(f"{HOME}/{MACHINE_FILE}") as f:
-            return "personal" if json.load(f).get("profile") == "personal" else "work"
-    except (OSError, ValueError, AttributeError):
-        return "work"
+            facts = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return facts if isinstance(facts, dict) else {}
+
+
+def machine_profile():
+    return "personal" if machine_facts().get("profile") == "personal" else "work"
 
 
 def available(target):
