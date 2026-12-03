@@ -50,7 +50,8 @@ delegate status <dir>
   named with `--target`.
 - **The shared account** (`claude:personal2`) is read and used only when a run is about to start, only while its 5h
   window is at most 20% used, and only within a weekly share that grows from 25% to 75% through the week, so its
-  owner always keeps room. Its runs are read-only, Sonnet at low effort, at most 15 minutes and $1, one at a time.
+  owner always keeps room. Its runs are read-only, Sonnet at low effort, at most 15 minutes and $1. Each of another
+person's accounts takes one run at a time, re-read just before it starts.
   Any failed read blocks it.
 - `--target` names targets explicitly (at most 6; repeat one to run it twice); a named target is tried even when
   `blocked`, except another person's account.
@@ -58,8 +59,9 @@ delegate status <dir>
 Children run in a snapshot of the git repository (tracked and untracked files, no ignored ones; `git diff` shows your
 uncommitted changes), so their edits land there, not in your tree; outside a repository they start in an empty
 directory. That is not a sandbox: agy (always) and `--write` children can reach other paths (Codex `--write` stays in
-its working directory). Children get no SSH agent, GitHub token or gh login, so they cannot push or comment; give them
-what they need in the prompt or the repository. agy has no read-only mode, so `--in-place` without `--write` skips
+its working directory). Children get no SSH agent, GitHub token or gh config in their environment, so pushing or
+commenting is not ordinary for them (a child with a shell could still reach your keyring); give them what they need in
+the prompt or the repository. agy has no read-only mode, so `--in-place` without `--write` skips
 it. Children cannot delegate again. Runs are logged without
 prompts to `~/.cache/delegate/runs.jsonl`.
 

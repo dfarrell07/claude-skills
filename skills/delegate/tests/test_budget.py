@@ -147,6 +147,21 @@ class Shared(unittest.TestCase):
         g5 = b.Pool("Gemini 5h", 95, b.H5, NOW + 2 * H)
         self.assertEqual(b.judge("agy:personal2", [g5, gw], NOW)[0], "ok")
 
+    def test_kick_uses_a_listed_model_once_the_pinned_one_is_gone(self):
+        import models
+        saved = models.listed, models.candidates
+        try:
+            models.listed = lambda tool, account, now: ["gemini-5-neon", "gemini-5-hydrogen"]
+            models.candidates = lambda target, fallbacks=(), now=None: ["gemini-5-neon", "gemini-5-hydrogen",
+                                                                        b.KICK_MODEL]
+            self.assertEqual(b.kick_model(), "gemini-5-neon")
+            models.listed = lambda tool, account, now: [b.KICK_MODEL, "gemini-4-neon"]
+            self.assertEqual(b.kick_model(), b.KICK_MODEL)
+            models.listed = lambda tool, account, now: None  # no list: the pin
+            self.assertEqual(b.kick_model(), b.KICK_MODEL)
+        finally:
+            models.listed, models.candidates = saved
+
     def test_child_env_drops_credentials_that_switch_accounts(self):
         saved = dict(os.environ)
         try:
