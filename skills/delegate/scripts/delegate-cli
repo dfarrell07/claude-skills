@@ -1066,10 +1066,10 @@ MODEL_MARK = "delegate-model: "  # delegate.sh's line naming the model that answ
 
 
 def same_models(t):
-    """Targets whose model lists start alike share a key: every agy account (one list), every Claude account (aliases);
-    each Codex account lists its own models."""
+    """Targets whose model lists start alike share a key: every agy account (one list), the personal Claude accounts
+    (sonnet first); each Codex account lists its own models, and claude:work runs haiku."""
     tool = t.split(":", 1)[0]
-    return tool if tool in ("agy", "claude") else t
+    return tool if tool == "agy" or (tool == "claude" and t != "claude:work") else t
 
 
 def rung_of(targets, i):
