@@ -211,4 +211,19 @@ signin "claude: its own API Error 401 on exit 1 is" claude:personal yes
 [[ -e $tmp/out-si.err ]] && echo "ok   the .err file is kept" || { echo "FAIL the .err file is gone"; fail=1; }
 stub agy 'echo "The answer: the header reads"; echo "Authentication required for /admin"'
 signin "agy: an answer mentioning the phrase is not" agy:personal no
+# A panel's repeat of a family starts at the account's next model (DELEGATE_RUNG); a model whose own limit is tight
+# (DELEGATE_AVOID_MODELS) goes last; the model that answered is reported on stdout.
+stub claude 'for a in "$@"; do [ "$prev" = --model ] && echo "$a" >>"$STUB_LOG.model"; prev=$a; done; echo "VERDICT: ok"'
+first_model() {  # <what> <want> [VAR=value ...]
+  local what=$1 want=$2 got out; shift 2
+  : >"$STUB_LOG.model"
+  out=$(env "$@" bash "$root/skills/delegate/scripts/delegate.sh" claude:personal "$tmp/prompt" "$tmp/out-rung" 2>/dev/null) || true
+  got=$(head -n1 "$STUB_LOG.model")
+  if [[ $got == "$want" && $out == *"model: $want"* ]]; then echo "ok   $what"; else echo "FAIL $what: ran $got, said: $out"; fail=1; fi
+}
+first_model "a single run starts at the account's first model" sonnet
+first_model "a panel's second Claude slot starts at the next model" opus DELEGATE_RUNG=1
+first_model "the rung wraps around the list" sonnet DELEGATE_RUNG=2
+first_model "a model whose own limit is tight goes last" opus DELEGATE_AVOID_MODELS=sonnet
+first_model "DELEGATE_MODEL wins over the rung" haiku DELEGATE_RUNG=1 DELEGATE_MODEL=haiku
 exit $fail

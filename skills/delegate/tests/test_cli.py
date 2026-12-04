@@ -1012,6 +1012,61 @@ class SteerOffline(AutoGroup):
         self.assertIn("work: codex:work", note)
         self.assertFalse(cli.OFFLINE, "reset after the hook")
 
+class ModelMix(Pick):
+    def test_single_runs_drain_accounts_toward_even_pace(self):
+        # Pace here: percent left over the share of the period still to come. Each run spends 2 points of the account
+        # it lands on; picks always take the best-paced account, so the paces converge.
+        left = {"agy:personal": 60.0, "codex:personal": 40.0}
+        share = {"agy:personal": 50.0, "codex:personal": 50.0}
+        picks = []
+        for _ in range(30):
+            rs = [row(t, r=left[t] / share[t]) for t in left]
+            self.readings(sorted(rs, key=lambda x: -x["r"]))  # b.rows returns best first (budget.order)
+            (got,), _ = cli.pick("personal", 0, NOW)
+            picks.append(got)
+            left[got] -= 2
+        self.assertEqual(picks[:5], ["agy:personal"] * 5, "the account with more spare goes first")
+        self.assertLessEqual(abs(left["agy:personal"] - left["codex:personal"]), 2, "then they drain evenly")
+        self.assertIn("codex:personal", picks[-10:])
+
+    def test_a_panel_slot_starts_at_its_familys_next_model(self):
+        self.assertEqual([cli.rung_of(["agy:personal", "codex:personal", "agy:personal"], i) for i in (1, 2, 3)],
+                         [0, 0, 1])
+        self.assertEqual([cli.rung_of(["codex:work", "codex:personal"], i) for i in (1, 2)], [0, 1],
+                         "two Codex accounts are one family: the second gets the next model")
+        self.assertEqual(cli.rung_of(["nope:x", "nope:x"], 2), 0)
+
+    def test_a_model_whose_own_limit_is_tight_is_tried_last(self):
+        stamp = NOW.timestamp()
+        week = 7 * 86400
+        pools = [{"name": "week", "left": 70.0, "window": week, "reset": stamp + 3 * 86400, "model": None},
+                 {"name": "Opus week", "left": 3.0, "window": week, "reset": stamp + 3 * 86400, "model": "opus"},
+                 {"name": "Sonnet week", "left": 80.0, "window": week, "reset": stamp + 3 * 86400, "model": "sonnet"}]
+        saved = b.load_cache
+        self.addCleanup(setattr, b, "load_cache", saved)
+        b.load_cache = lambda: {"claude:personal": {"at": stamp, "pools": pools}}
+        self.assertEqual(cli.tight_models("claude:personal", NOW), ["opus"])
+        b.load_cache = lambda: {"claude:personal": {"at": stamp, "pools": pools[:1]}}
+        self.assertEqual(cli.tight_models("claude:personal", NOW), [], "account-wide pools only: nothing to avoid")
+        b.load_cache = lambda: {"codex:work": {"at": stamp, "pools": "metered: org"}}
+        self.assertEqual(cli.tight_models("codex:work", NOW), [])
+
+
+class OwnSpare(NudgeFixture, unittest.TestCase):
+    def test_a_panel_gets_one_line_when_the_own_pool_has_spare(self):
+        self.assertIsNone(cli.own_spare(NOW), "behind pace: nothing")
+        self.verdicts["claude:personal"] = ("ok", 1.1, "week")
+        self.assertIsNone(cli.own_spare(NOW), "on pace: nothing")
+        self.verdicts["claude:personal"] = ("ok", 1.5, "week")
+        note = cli.own_spare(NOW)
+        self.assertIn("pace 1.50", note)
+        self.assertIn("built-in subagent reviewer on the other Claude model", note)
+        b.caller = lambda: ("codex", "claude:personal")
+        self.assertIsNone(cli.own_spare(NOW), "not a Claude caller")
+        b.caller = lambda: ("claude", "claude:personal")
+        self.cache["claude:personal"]["at"] = NOW.timestamp() - 7 * 3600
+        self.assertIsNone(cli.own_spare(NOW), "stale reading")
+
 class ReadOnlySearch(unittest.TestCase):
     def rgs(self, *args, cwd):
         return subprocess.run([os.path.join(SCRIPTS, "rgs"), *args], capture_output=True, text=True, cwd=cwd, timeout=30)

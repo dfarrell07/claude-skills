@@ -68,7 +68,7 @@ case $tool:$account in
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="haiku"                    deffort=high ;;
   claude:personal2) dmodels="sonnet"              deffort=low; dtimeout=900 ;;  # shared: short and cheap
-  claude:*)    dmodels="sonnet"                   deffort=medium ;;
+  claude:*)    dmodels="sonnet opus"              deffort=medium ;;  # opus: a panel's second Claude slot (DELEGATE_RUNG)
   *)           unsupported "unknown tool" ;;
 esac
 timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-1800}}
@@ -103,6 +103,23 @@ if [[ -z $model && -z $shared && $tool != claude ]]; then
   [[ -z $found ]] || dmodels=$found
 fi
 if [[ -n $model ]]; then models=("$model"); else read -ra models <<<"$dmodels"; effort=${effort:-${deffort:-}}; fi
+# A panel's repeat of a family (DELEGATE_RUNG=n, set by `delegate run`) starts at the list's n-th model, so two slots
+# on one account still give two models' views; the others follow as fallbacks.
+rung=${DELEGATE_RUNG:-0}
+if [[ -z $model && $rung =~ ^[1-9][0-9]*$ && ${#models[@]} -gt 1 ]]; then
+  i=$((rung % ${#models[@]}))
+  models=("${models[$i]}" "${models[@]:0:$i}" "${models[@]:$((i + 1))}")
+fi
+# Models whose own limit (a pool for one model only) is tight (DELEGATE_AVOID_MODELS, from `delegate run`) go last.
+if [[ -z $model && -n ${DELEGATE_AVOID_MODELS:-} && ${#models[@]} -gt 1 ]]; then
+  front=() back=()
+  for m in "${models[@]}"; do
+    hit=''
+    for a in $DELEGATE_AVOID_MODELS; do [[ $m == *"$a"* ]] && hit=1; done
+    if [[ -n $hit ]]; then back+=("$m"); else front+=("$m"); fi
+  done
+  models=(${front[@]+"${front[@]}"} ${back[@]+"${back[@]}"})
+fi
 exec 3>&2 # the trap can fire while the tool's own stderr redirect is still active
 trap 'trap - ERR; echo "FAIL $target: ...$({ tail -c 300 "$err"; head -c 300 "$out"; } 2>/dev/null | tr -s "[:space:]" " ")" >&3 || true; rm -f "$out"' ERR
 
@@ -237,4 +254,5 @@ if [[ -z $ok ]]; then
   false
 fi
 rm -f "$err"
+echo "model: ${m:-default}"
 echo "$out $(wc -c <"$out")B"

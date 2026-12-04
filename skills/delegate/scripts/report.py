@@ -169,6 +169,8 @@ def runs(since):
             except (OSError, ValueError):
                 continue
             got[f"{r.get('target')} {'ok' if r.get('ok') else 'failed'}"] += 1
+            if r.get("ok") and r.get("model"):
+                got[f"model {r.get('target')} {r['model']}"] += 1
     return got
 
 
@@ -204,8 +206,11 @@ def render(s, r, home, since):
     out.append(f"Subagents: {subs} calls; models: " + ", ".join(f"{n} {c}" for n, c in s["sub_models"].most_common())
                + "; types: " + ", ".join(f"{n} {c}" for n, c in s["sub_types"].most_common(5)))
     out.append(f"  delegate's hook: {s['steered']} steered, {s['refused']} refused")
-    targets = sorted((key for key in r if " " in key), key=lambda key: -r[key])
+    targets = sorted((key for key in r if " " in key and not key.startswith("model ")), key=lambda key: -r[key])
     out.append(f"Delegate runs: {r['runs']} ({r['write']} with --write); " + ", ".join(f"{t} {r[t]}" for t in targets))
+    models = sorted((key for key in r if key.startswith("model ")), key=lambda key: -r[key])
+    if models:
+        out.append("  answered by: " + ", ".join(f"{key[len('model '):]} {r[key]}" for key in models))
     return "\n".join(out)
 
 

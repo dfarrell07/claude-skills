@@ -91,12 +91,15 @@ class Report(unittest.TestCase):
             with open(os.path.join(root, name, "plan.json"), "w") as f:
                 json.dump({"started": started, "write": True}, f)
             with open(os.path.join(root, name, "1.status"), "w") as f:
-                json.dump({"target": "codex:work", "ok": ok}, f)
+                json.dump({"target": "codex:work", "ok": ok, "model": "gpt-6.2-sol"}, f)
         saved = report.RUNS
         report.RUNS = root
         self.addCleanup(setattr, report, "RUNS", saved)
         got = report.runs(NOW - timedelta(days=1))
         self.assertEqual((got["runs"], got["write"], got["codex:work ok"]), (1, 1, 1))
+        self.assertEqual(got["model codex:work gpt-6.2-sol"], 1)
+        self.assertIn("answered by: codex:work gpt-6.2-sol 1", report.render(report.collect(self.home, NOW), got,
+                                                                             self.home, NOW))
 
 
 if __name__ == "__main__":

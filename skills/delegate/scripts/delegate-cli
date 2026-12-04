@@ -64,7 +64,8 @@ Exit 3 from run: no usable target: use your built-in subagents, never another gr
 --effort low|medium|high|xhigh: reasoning effort for every agent (default medium; work Claude,
   which only has haiku, high; claude:personal2 always low). low for lookups and summaries, high
   for audits and hard reviews.
-  Models are each account's newest (Claude aliases, Codex's ranking, measured Gemini variants).
+  Models are each account's newest (Claude aliases, Codex's ranking, measured Gemini variants); a panel's repeat of
+  a family starts at the account's next model. Accounts are picked best pace first, so they drain evenly.
 Targets: agy:personal agy:personal2 codex:personal claude:personal claude:personal2 codex:work
   claude:work. A Claude Code session's own personal account is never picked; a Codex or agy
   caller gets another family first. The personal2 accounts are another person's and exist only on personal
@@ -642,6 +643,29 @@ def alive(rundir):
 
 # ---- run ----
 
+SPARE_PACE = 1.2  # the caller's own pool has spare that would lapse at reset above this pace ratio
+
+
+def own_spare(now):
+    """A note for a panel when the calling Claude session's own pool is well ahead of pace: a built-in subagent on the
+    other Claude model then adds a reviewer from a pool that would otherwise lapse. None otherwise (and never for
+    another person's account or a stale reading)."""
+    cli_name, own = b.caller()
+    if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other:
+        return None
+    c = b.load_cache().get(own)
+    if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
+        return None
+    pools = b.from_json(c["pools"])
+    if isinstance(pools, str):
+        return None
+    verdict, r, _ = b.judge(own, pools, now, own)
+    if verdict != "ok" or r is None or r < SPARE_PACE:
+        return None
+    return (f"your own {own} pool has spare (pace {r:.2f}): also run one built-in subagent reviewer on the other "
+            f"Claude model (sonnet if you run on opus, opus if on sonnet)")
+
+
 def cmd_run(a):
     if nested():
         die("not available inside a delegated run; do the task yourself")
@@ -709,6 +733,9 @@ def cmd_run(a):
         notes.insert(0, auto)
     if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].tool for t in targets}) > 1:
         notes.append("DELEGATE_MODEL ignored: the targets run different CLIs")
+    spare = own_spare(now) if a.diverse and not a.write else None
+    if spare:
+        notes.append(spare)
     os.makedirs(RUNS, mode=0o700, exist_ok=True)
     sweep()
     rundir = f"{RUNS}/{now:%Y%m%dT%H%M%S}-{secrets.token_hex(3)}"
@@ -1035,10 +1062,37 @@ def child_pids(rundir):
     return out
 
 
+def rung_of(targets, i):
+    """How many earlier slots of a panel are in slot i's model family: that slot starts at its account's n-th model
+    (delegate.sh), so a panel that repeats a family, or an account, still gets different models' views."""
+    fam = b.TARGETS[targets[i - 1]].family if targets[i - 1] in b.TARGETS else None
+    return sum(1 for t in targets[:i - 1] if t in b.TARGETS and b.TARGETS[t].family == fam) if fam else 0
+
+
+def tight_models(target, now):
+    """Models whose own limit (a pool for one model only, e.g. a separate Opus week) is on hold or blocked in the last
+    reading: tried after the others, so draining follows that pool's pace too. None exist today; [] when none."""
+    c = b.load_cache().get(target) or {}
+    pools = b.from_json(c.get("pools")) if c else None
+    if not isinstance(pools, list):
+        return []
+    return sorted({p.model for p in pools if p.model and b.assess([p], now)[0] in ("hold", "blocked")})
+
+
 def run_one(rundir, i, target, prompt_file, plan):
     env = {k: v for k, v in os.environ.items()
-           if k not in ("DELEGATE_SHARED_OK", "DELEGATE_WRITE") and not (k == "DELEGATE_MODEL" and not
-                                                                          plan.get("keep_model"))}
+           if k not in ("DELEGATE_SHARED_OK", "DELEGATE_WRITE", "DELEGATE_RUNG", "DELEGATE_AVOID_MODELS")
+           and not (k == "DELEGATE_MODEL" and not plan.get("keep_model"))}
+    if not plan["chain"]:
+        rung = rung_of(plan["targets"], i)
+        if rung:
+            env["DELEGATE_RUNG"] = str(rung)
+    try:
+        avoid = tight_models(target, datetime.now(timezone.utc))
+    except Exception:  # a reading this can't parse never stops a run
+        avoid = []
+    if avoid:
+        env["DELEGATE_AVOID_MODELS"] = " ".join(avoid)
     if plan["write"]:
         env["DELEGATE_WRITE"] = "1"
     if plan.get("effort"):
@@ -1086,7 +1140,8 @@ def run_one(rundir, i, target, prompt_file, plan):
         lock.close()
     line = (stderr.strip().splitlines() or stdout.strip().splitlines() or [""])[-1]
     ok = p.returncode == 0 and os.path.exists(out)
-    return {"target": target, "ok": ok, "secs": round(time.time() - start),
+    model = next((x[len("model: "):].strip() for x in stdout.splitlines() if x.startswith("model: ")), None)
+    return {"target": target, "ok": ok, "secs": round(time.time() - start), **({"model": model} if model else {}),
             "line": f"{out} {os.path.getsize(out)}B {verdict_of(out)}" if ok else line or f"FAIL {target}: exit {p.returncode}"}
 
 
@@ -1151,6 +1206,7 @@ def cmd_supervise(rundir):
                   "group": plan["group"], "mode": "chain" if plan["chain"] else "parallel",
                   "snapshot": plan["workdir"].startswith(rundir), "secs": round(time.time() - plan["started"]),
                   "results": [{"target": r["target"], "ok": r["ok"], "secs": r["secs"],
+                               **({"model": r["model"]} if r.get("model") else {}),
                                "verdict": r["ok"] and "no VERDICT" not in r["line"],
                                **({} if r["ok"] else {"fail": fail_class(r["line"])})}
                               for _, r in sorted(results.items())]}
