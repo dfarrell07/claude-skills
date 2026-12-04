@@ -710,6 +710,58 @@ class AutoGroup(unittest.TestCase):
             self.group(self.tmp)
 
 
+class Nudge(unittest.TestCase):
+    def setUp(self):
+        self.saved = b.caller, b.load_cache, b.judge, b.machine_profile, b.work_delegation
+        b.caller = lambda: ("claude", "claude:personal")
+        b.machine_profile = lambda: "work"
+        b.work_delegation = lambda: "work"
+        stamp = NOW.timestamp()
+        week = [{"name": "week", "left": 33.0, "window": 7 * 86400, "reset": stamp + 4 * 86400 + 5 * 3600, "model": None}]
+        self.cache = {t: {"at": stamp - 60, "pools": week} for t in ("claude:personal", "agy:personal", "codex:personal")}
+        self.cache.update({t: {"at": stamp - 60, "pools": "metered"} for t in ("codex:work", "claude:work")})
+        b.load_cache = lambda: self.cache
+        self.verdicts = {"claude:personal": ("hold", 0.55, "week"), "agy:personal": ("ok", 1.2, "week"),
+                         "codex:personal": ("hold", 0.7, "30d"), "codex:work": ("metered", None, ""),
+                         "claude:work": ("metered", None, "")}
+        b.judge = lambda t, pools, now, own=None: self.verdicts[t]
+
+    def tearDown(self):
+        b.caller, b.load_cache, b.judge, b.machine_profile, b.work_delegation = self.saved
+
+    def test_silent_when_the_callers_pool_is_on_pace(self):
+        self.verdicts["claude:personal"] = ("ok", 1.1, "week")
+        self.assertIsNone(cli.nudge_line(NOW))
+
+    def test_one_line_naming_the_tight_pool_and_where_there_is_room(self):
+        line = cli.nudge_line(NOW)
+        self.assertNotIn("\n", line)
+        self.assertIn("week", line)
+        self.assertIn("33%", line)
+        self.assertIn("4d05h", line)
+        self.assertIn("codex:work", line)
+        self.assertIn("agy:personal", line)
+        self.assertNotIn("claude:personal ", line.split("Room:")[1])  # never offers the caller's own account
+        self.assertIn("delegate run --group auto", line)
+
+    def test_silent_when_unknown_or_stale(self):
+        b.caller = lambda: ("codex", None)
+        self.assertIsNone(cli.nudge_line(NOW))
+        b.caller = lambda: ("claude", "claude:personal")
+        self.cache["claude:personal"]["at"] = NOW.timestamp() - 7 * 3600
+        self.assertIsNone(cli.nudge_line(NOW))
+
+    def test_the_command_never_fails(self):
+        b.load_cache = lambda: 1 / 0
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                cli.cmd_nudge()
+            except SystemExit as e:
+                self.assertIn(e.code, (0, None))
+        self.assertEqual(out.getvalue(), "")
+
+
 class Refusals(unittest.TestCase):
     def run_cli(self, *args, env=None, cwd=None):
         base = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}  # the tests may run inside a delegated run

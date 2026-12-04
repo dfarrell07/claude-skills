@@ -27,6 +27,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
                [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
   delegate where                              (what this machine can use per group, from cached readings)
+  delegate nudge                              (one line when this session's own pool is behind pace; for hooks)
   delegate group [--dir D] [--strict]         (prints work or personal: what `run --group auto` decides in D;
                                                --strict exits 4 when personal is not confirmed there)
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 0 all ok, 1 some failed, 124 still running)
@@ -721,6 +722,61 @@ def no_target(group, why):
             f"they run on your own account, which may handle this data.{other}")
 
 
+NUDGE_MAX_AGE = 6 * 3600  # an older reading of the caller's own pool says nothing about now
+NUDGE_PACE = 0.8  # the caller's own pool counts as tight below this pace ratio, or on hold or blocked
+
+
+def nudge_line(now):
+    """-> one line when the calling Claude session's own pool is behind pace, naming where delegate has room; None
+    otherwise. Cached readings only: no reading, no request."""
+    _, own = b.caller()
+    if not own:
+        return None
+    cache, stamp = b.load_cache(), now.timestamp()
+    c = cache.get(own)
+    if not c or stamp - c.get("at", 0) > NUDGE_MAX_AGE:
+        return None
+    pools = b.from_json(c["pools"])
+    if isinstance(pools, str):
+        return None
+    verdict, r, why = b.judge(own, pools, now, own)
+    if not (verdict in ("hold", "blocked") or (r is not None and r < NUDGE_PACE)):
+        return None
+    pool = next((p for p in pools if p.name == why), None) or min(pools, key=lambda p: p.left, default=None)
+    tight = (f"your {own} {pool.name} pool is at {pool.left:.0f}%"
+             + (f" with {b.until(pool.reset, now)} to reset" if pool.reset else "") if pool else f"your {own} pool")
+    room = []
+    for group in ("work", "personal"):
+        names = []
+        for t in b.here(b.group_targets(group)):
+            if t == own or b.TARGETS[t].other or t not in cache or stamp - cache[t].get("at", 0) > NUDGE_MAX_AGE:
+                continue
+            got = b.from_json(cache[t]["pools"])
+            v = b.judge(t, got, now)[0]
+            if v not in USABLE:
+                continue
+            left = min((p.left for p in got), default=None) if not isinstance(got, str) else None
+            names.append(t + (f" {left:.0f}%" if left is not None else f" ({v})"))
+        if names:
+            room.append(f"{group}: {', '.join(names)}")
+    where = "; ".join(room) if room else "nothing usable read recently (`delegate where` shows more)"
+    return (f"delegate: {tight}, behind pace ({verdict}, R={'-' if r is None else f'{r:.2f}'}). Room: {where}. Send "
+            "panels, reviews, audits and self-contained side tasks through `delegate run --group auto --prompt-file F`"
+            " (built-in subagents spend your own pool).")
+
+
+def cmd_nudge():
+    """For a SessionStart hook: one line or nothing on stdout, never an error, never a request."""
+    try:
+        if not nested():
+            line = nudge_line(datetime.now(timezone.utc))
+            if line:
+                print(line)
+    except Exception:  # a hook must never fail or print a traceback into a session
+        pass
+    sys.exit(0)
+
+
 def where_lines(now):
     """-> lines for `delegate where`: per group, the targets this machine can use by their last reading (never a new
     one: a target with no reading is 'unchecked')."""
@@ -1031,6 +1087,8 @@ def main():
         if nested():
             die("not available inside a delegated run")
         print("\n".join(where_lines(datetime.now(timezone.utc))))
+    elif cmd == "nudge":
+        cmd_nudge()
     elif cmd == "group":
         p = argparse.ArgumentParser(prog="delegate group", add_help=False)
         p.add_argument("--dir", default=".")
