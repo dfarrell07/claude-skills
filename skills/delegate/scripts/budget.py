@@ -73,11 +73,18 @@ def machine_profile():
     return "personal" if machine_facts().get("profile") == "personal" else "work"
 
 
+def group_tiers(group):
+    """The targets that may take a group's content, in tiers tried in order. Work content goes to the work accounts
+    first and then to the user's own personal accounts (a personal machine has no work accounts), never another
+    person's. machine.json's old work_delegation key is ignored."""
+    if group == "work":
+        return [GROUPS["work"], [t for t in GROUPS["personal"] if not TARGETS[t].other]]
+    return [GROUPS[group]]
+
+
 def group_targets(group):
-    """The targets that may take a group's content here. Work content goes only to the work accounts, on every
-    machine: where there are none, it stays with the caller (exit 3: built-in subagents). machine.json's old
-    work_delegation key, which once sent it to personal accounts, is ignored."""
-    return GROUPS[group]
+    """Every target that may take a group's content here, preferred tier first."""
+    return [t for tier in group_tiers(group) for t in tier]
 
 
 def available(target):
