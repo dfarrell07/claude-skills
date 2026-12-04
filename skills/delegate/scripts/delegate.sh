@@ -156,7 +156,12 @@ case $tool in
     # No MCP servers/connectors, user skills, memory writes or telemetry (web tools stay on).
     opts=(--no-session-persistence --strict-mcp-config --disable-slash-commands)
     if [[ -n $write ]]; then opts+=(--dangerously-skip-permissions)
-    else opts+=(--tools "Read,Grep,Glob,WebFetch,WebSearch" --allowedTools "Read Grep Glob WebFetch WebSearch" --permission-mode dontAsk)
+    else  # read-only: Glob and Grep can come back empty, so rgs (ripgrep without its program-running flags) and ls too
+      opts+=(--tools "Read,Grep,Glob,Bash,WebFetch,WebSearch" --permission-mode dontAsk
+             --allowedTools "Read Grep Glob WebFetch WebSearch Bash($here/rgs:*) Bash(ls:*)")
+      prompt="To list and search files, use \`$here/rgs\` (ripgrep: \`rgs --files\`, \`rgs -n PATTERN\`) and \`ls\` through Bash; the Glob and Grep tools can return nothing here.
+
+$prompt"
     fi
     [[ -n $model ]] && opts+=(--model "$model")
     [[ -n $effort ]] && opts+=(--effort "$effort")
