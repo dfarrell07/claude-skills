@@ -444,6 +444,22 @@ class AutoGroup(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.group(d, "personal")
 
+    def test_the_search_for_a_repository_stops_at_a_mount_point(self):
+        outer = self.repo("git@github.com:me/home.git")  # a home directory kept in git, with ~/src mounted below it
+        mounted = os.path.join(outer, "src", "plain")
+        os.makedirs(mounted)
+        self.assertTrue(cli.git_marker_above(mounted))
+        real = os.stat
+        def stat(p, *a, **k):
+            st = real(p, *a, **k)
+            if os.path.abspath(p) == outer:  # outer sits on another file system than src
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1, *tuple(st)[3:]))
+            return st
+        saved = cli.os.stat
+        self.addCleanup(setattr, cli.os, "stat", saved)
+        cli.os.stat = stat
+        self.assertFalse(cli.git_marker_above(mounted))
+
     def test_a_repository_inside_another_sees_the_outer_remotes(self):
         outer = self.repo("https://github.com/workorg/x")
         inner = os.path.join(outer, "scratch")

@@ -173,14 +173,23 @@ UNREADABLE = "unreadable"
 
 
 def git_marker_above(d):
-    """Whether d or a directory above it holds a .git (a repository, worktree or submodule)."""
+    """Whether d or a directory above it, on the same file system, holds a .git (a repository, worktree or
+    submodule). Like git, the search stops at a mount point."""
     d = os.path.abspath(d)
+    try:
+        dev = os.stat(d).st_dev
+    except OSError:
+        return False
     while True:
         if os.path.lexists(os.path.join(d, ".git")):
             return True
-        if d == os.path.dirname(d):
+        up = os.path.dirname(d)
+        try:
+            if up == d or os.stat(up).st_dev != dev:
+                return False
+        except OSError:
             return False
-        d = os.path.dirname(d)
+        d = up
 
 
 def repo_urls(cwd, places=None):
