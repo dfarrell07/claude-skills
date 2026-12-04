@@ -17,6 +17,10 @@ Models are picked at run time, newest first, so delegation follows new releases 
   hours, a failed listing 10 minutes, in `~/.cache/delegate/models.json`.
 - `delegate budget` names models first listed this week. Compare a new Gemini variant against the default on one real
   task before adding it to `PREFER`; Codex and Claude rank their own.
+- A panel slot that repeats a family (`delegate run` sets `DELEGATE_RUNG` to the number of earlier slots in its
+  family) starts at the list's next model, wrapping around, so two Gemini slots run neon and hydrogen. A model whose
+  own limit (a pool for that model only) reads as on hold or blocked goes last (`DELEGATE_AVOID_MODELS`). The model
+  that answered is recorded in the run's status and `runs.jsonl`; `delegate report` counts runs per account and model.
 - If listing fails, delegate.sh uses the static lists in its `case $tool:$account` block. `DELEGATE_MODEL` bypasses
   all of this and uses only that model. Shared accounts always get their fixed cheap defaults.
 
@@ -27,7 +31,7 @@ Models are picked at run time, newest first, so delegation follows new releases 
 | `agy:*` | `gemini-4-neon`, then `gemini-4-hydrogen` | medium | plentiful quota; neon gave the best review |
 | `codex:personal` | `gpt-6-luna` (the account lists only luna models) | medium | free account, scarce 30-day pool |
 | `codex:work` | `gpt-6.2-sol` (newest; answered on 2026-12-02) | medium | org-billed: `--effort high` for audits |
-| `claude:personal` | `sonnet` (Sonnet 5.5) | medium | the orchestrator's own pool: Sonnet costs a fraction of Opus |
+| `claude:personal` | `sonnet` (Sonnet 5.5); `opus` in a panel's second Claude slot | medium | the orchestrator's pool; Sonnet is cheaper |
 | `claude:personal2` | `sonnet` | low | another person's account: 15 min, $1 at most |
 | `claude:work` | `haiku` | high | the only model the org allows; cheap enough for high |
 
