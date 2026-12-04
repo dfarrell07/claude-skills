@@ -38,7 +38,9 @@ delegate: hand a self-contained task to agents on other models and accounts.
   and with AGENT_DATA_GROUP=work. Work content goes to the work accounts, or where machine.json
   work_delegation is personal, to your own personal accounts (never another person's). `auto`
   decides from AGENT_DATA_GROUP and that repository signal, refusing when they disagree; with
-  neither, this machine's profile (none: work), and then never another person's account.
+  neither, this machine's profile (none: work), and then never another person's account. Another
+  person's account also needs a personal_owners repository, AGENT_DATA_GROUP=personal, or an
+  explicit personal outside a repository with remotes.
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
@@ -327,16 +329,17 @@ def repo_signal(cwd):
     return "personal", text
 
 
-PROFILE_GUESS = "this machine's profile; another person's account is left out of a guessed group"
+LEFT_OUT = "another person's account is left out"
+PROFILE_GUESS = f"this machine's profile; {LEFT_OUT} of a guessed group"
 
 
 def pick_for_run(group, n, now, exclude_agy, write, guessed):
-    """pick() for `run`: another person's account never for write runs, nor when the group was only guessed."""
+    """pick() for `run`: another person's account never for write runs, nor when the content is not confirmed yours."""
     return pick(group, n, now, exclude_agy, exclude_shared=write or guessed)
 
 
 def resolve_group(asked, cwd):
-    """-> (group, note or None). Work is a floor: a repository with any work remote is never sent to personal
+    """-> (group, note or None; a note with LEFT_OUT keeps other people's accounts out). Work is a floor: a repository with any work remote is never sent to personal
     accounts, whatever --group says (an explicit group may only narrow toward work). `auto` takes AGENT_DATA_GROUP
     (set when this session was started for a task) and the repository's signal, refusing when they disagree, and
     with neither the machine's profile (no readable profile: work). The data travels in the prompt, but the prompt
@@ -354,6 +357,10 @@ def resolve_group(asked, cwd):
         if asked == "personal" and repo == "work":
             die(f"--group personal refused: this repository is work ({owners}); use --group work or auto, "
                 "which send work content only where this machine allows")
+        if asked == "personal" and owners and repo is None and env != "personal":
+            # a repository nobody recognises (a work one outside work_orgs, an upstream project): its content is not
+            # confirmed yours to share, so it goes to your own personal accounts only
+            return asked, f"group personal (repository {owners} is not a personal_owners one; {LEFT_OUT})"
         return asked, None
     if env and repo and env != repo:
         die(f"--group auto: AGENT_DATA_GROUP says {env} but this repository ({owners}) says {repo}; use --group work "
@@ -545,7 +552,7 @@ def cmd_run(a):
     if a.write and not a.in_place:
         die("--write needs --in-place: a snapshot is thrown away")
     a.group, auto = resolve_group(a.group, os.getcwd())
-    guessed = bool(auto) and PROFILE_GUESS in auto  # nothing said what the content is: no other person's account
+    guessed = bool(auto) and LEFT_OUT in auto  # nothing confirmed the content is yours: no other person's account
     if a.chain and not (a.diverse or len(a.target or []) > 1):
         die("--chain needs --diverse N or several --target")
     if a.prompt is not None:
@@ -575,7 +582,7 @@ def cmd_run(a):
             if t == b.caller()[1]:
                 die(f"{t} is this session's own account: use your built-in subagents (the Agent tool) for that")
             if b.TARGETS[t].other and guessed:
-                die(f"{t} is another person's account: name --group personal for content that is yours to share")
+                die(f"{t} is another person's account, only for content confirmed yours: {auto}")
             if b.TARGETS[t].shared and a.write:
                 die(f"{t} is another person's account: its runs are read-only")
             if b.TARGETS[t].other and a.target.count(t) > 1:
