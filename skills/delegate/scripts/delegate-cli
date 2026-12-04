@@ -34,6 +34,9 @@ delegate: hand a self-contained task to agents on other models and accounts.
                                                unchecked: not read lately, a run checks it; not picked: never
                                                chosen automatically, with the reason)
   delegate nudge                              (one line when this session's own pool is behind pace; for hooks)
+  delegate subagent-gate                      (PreToolUse hook on Agent: refuses built-in subagents, except haiku
+                                               ones, while this session's own pool is behind pace and delegate has
+                                               room; DELEGATE_ALLOW_SUBAGENTS=1 lifts it)
   delegate group [--dir D] [--strict]         (prints work or personal: what `run --group auto` decides in D;
                                                --strict exits 4 when personal is not confirmed there)
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 0 all ok, 1 some failed, 124 still running)
@@ -760,6 +763,19 @@ NUDGE_PACE = 0.8  # the caller's own pool counts as tight below this pace ratio,
 def nudge_line(now):
     """-> one line when the calling Claude session's own pool is behind pace, naming where delegate has room; None
     otherwise. Cached readings only: no reading, no request."""
+    got = nudge_parts(now)
+    if not got:
+        return None
+    tight, verdict, r, room = got
+    where = "; ".join(room) if room else "nothing usable read recently (`delegate where` shows more)"
+    return (f"delegate: {tight} ({verdict}, pace {'-' if r is None else f'{r:.2f}'}, 1.00 is on pace). Room: {where}. Send "
+            "panels, reviews, audits and self-contained side tasks through `delegate run --group auto --prompt-file F`"
+            " (built-in subagents spend your own pool).")
+
+
+def nudge_parts(now):
+    """-> (what is tight, verdict, pace, [per-group room]) when the calling Claude session's own pool is behind pace;
+    None otherwise."""
     _, own = b.caller()
     if not own:
         return None
@@ -793,10 +809,55 @@ def nudge_line(now):
             names.append(t + (f" {left:.0f}%" if left is not None else f" ({v})"))
         if names:
             room.append(f"{group}: {', '.join(names)}")
-    where = "; ".join(room) if room else "nothing usable read recently (`delegate where` shows more)"
-    return (f"delegate: {tight} ({verdict}, pace {'-' if r is None else f'{r:.2f}'}, 1.00 is on pace). Room: {where}. Send "
-            "panels, reviews, audits and self-contained side tasks through `delegate run --group auto --prompt-file F`"
-            " (built-in subagents spend your own pool).")
+    return tight, verdict, r, room
+
+
+SUBAGENT_TOOLS = ("Agent", "Task")
+
+
+def subagent_gate(hook, now):
+    """-> why a built-in subagent call is refused while this session's own Claude pool is behind pace, or None to let
+    it run: on pace, no recent reading, nowhere for delegate to send it, another person's account, a haiku subagent
+    (a small fraction of the pool), or DELEGATE_ALLOW_SUBAGENTS=1 (the owner's override)."""
+    if hook.get("tool_name") not in SUBAGENT_TOOLS or os.environ.get("DELEGATE_ALLOW_SUBAGENTS") == "1":
+        return None
+    tool_input = hook.get("tool_input") or {}
+    if "haiku" in str(tool_input.get("model") or "").lower() and tool_input.get("subagent_type") != "fork":
+        return None  # a fork keeps the parent's model whatever it names
+    _, own = b.caller()
+    if not own or own not in b.TARGETS or b.TARGETS[own].other:
+        return None
+    got = nudge_parts(now)
+    if not got:
+        return None
+    try:  # only room in the group this session's data would go to: never send it where `run --group auto` can't
+        group, _ = resolve_group("auto", hook.get("cwd") or os.getcwd())
+    except SystemExit:
+        return None
+    tight, verdict, r, room = got
+    room = [x for x in room if x.startswith(f"{group}: ")]
+    if not room:
+        return None
+    return (f"Built-in subagents are off while {tight} ({verdict}, pace {'-' if r is None else f'{r:.2f}'}): they "
+            f"spend this session's own pool. Hand this task to another model instead: write the prompt to a file, run "
+            f"`delegate run --group auto --prompt-file F` (`--diverse 2` for a panel, `--write --in-place` for an "
+            f"implementation chunk), then `delegate wait DIR` and read the result files. Room: {'; '.join(room)}. If "
+            f"it needs this conversation's context, do it yourself instead; a subagent with model haiku is still "
+            f"allowed for small lookups. The owner can lift this with DELEGATE_ALLOW_SUBAGENTS=1.")
+
+
+def cmd_subagent_gate():
+    """For a PreToolUse hook on Agent: reads the hook's JSON on stdin and prints a deny decision, or nothing. Never
+    fails, never makes a request (cached readings only)."""
+    try:
+        if not nested():
+            why = subagent_gate(json.load(sys.stdin), datetime.now(timezone.utc))
+            if why:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                         "permissionDecisionReason": why}}))
+    except Exception:  # a hook must never fail or block a session on its own error
+        pass
+    sys.exit(0)
 
 
 def cmd_nudge():
@@ -1157,6 +1218,8 @@ def main():
         print("\n".join(where_lines(datetime.now(timezone.utc))))
     elif cmd == "nudge":
         cmd_nudge()
+    elif cmd == "subagent-gate":
+        cmd_subagent_gate()
     elif cmd == "group":
         p = argparse.ArgumentParser(prog="delegate group", add_help=False)
         p.add_argument("--dir", default=".")

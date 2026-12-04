@@ -779,7 +779,7 @@ class AutoGroup(unittest.TestCase):
             self.group(self.tmp)
 
 
-class Nudge(unittest.TestCase):
+class NudgeFixture:
     def setUp(self):
         self.saved = b.caller, b.load_cache, b.judge, b.machine_profile
         b.caller = lambda: ("claude", "claude:personal")
@@ -797,6 +797,8 @@ class Nudge(unittest.TestCase):
     def tearDown(self):
         b.caller, b.load_cache, b.judge, b.machine_profile = self.saved
 
+
+class Nudge(NudgeFixture, unittest.TestCase):
     def test_silent_when_the_callers_pool_is_on_pace(self):
         self.verdicts["claude:personal"] = ("ok", 1.1, "week")
         self.assertIsNone(cli.nudge_line(NOW))
@@ -834,6 +836,89 @@ class Nudge(unittest.TestCase):
             except SystemExit as e:
                 self.assertIn(e.code, (0, None))
         self.assertEqual(out.getvalue(), "")
+
+
+class SubagentGate(NudgeFixture, unittest.TestCase):
+    HOOK = {"tool_name": "Agent", "tool_input": {"description": "review", "prompt": "review it"}}
+
+    def setUp(self):
+        super().setUp()
+        self.saved_env = os.environ.pop("DELEGATE_ALLOW_SUBAGENTS", None)
+        self.saved_resolve, self.group = cli.resolve_group, "work"
+        cli.resolve_group = lambda asked, cwd: (self.group, None)
+
+    def tearDown(self):
+        super().tearDown()
+        cli.resolve_group = self.saved_resolve
+        if self.saved_env is not None:
+            os.environ["DELEGATE_ALLOW_SUBAGENTS"] = self.saved_env
+
+    def test_refused_behind_pace_and_pointed_to_delegate(self):
+        why = cli.subagent_gate(self.HOOK, NOW)
+        self.assertIn("delegate run --group auto --prompt-file F", why)
+        self.assertIn("codex:work", why)
+        self.assertIn("haiku", why)
+        self.assertIn("DELEGATE_ALLOW_SUBAGENTS=1", why)
+        self.assertIn("Built-in subagents are off", cli.subagent_gate({**self.HOOK, "tool_name": "Task"}, NOW))
+
+    def test_allowed_on_pace_haiku_override_other_tools_and_nowhere_to_send(self):
+        self.assertIsNone(cli.subagent_gate({**self.HOOK, "tool_input": {"model": "haiku"}}, NOW))
+        self.assertIsNone(cli.subagent_gate({**self.HOOK, "tool_name": "Bash"}, NOW))
+        os.environ["DELEGATE_ALLOW_SUBAGENTS"] = "1"
+        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW))
+        del os.environ["DELEGATE_ALLOW_SUBAGENTS"]
+        full = self.cache
+        self.cache = {"claude:personal": full["claude:personal"]}  # no reading anywhere else: nowhere to send it
+        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW))
+        self.cache = full
+        self.verdicts["claude:personal"] = ("ok", 1.1, "week")
+        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW))
+
+    def test_never_for_another_persons_account(self):
+        self.cache["claude:personal2"] = self.cache["claude:personal"]
+        self.verdicts["claude:personal2"] = ("hold", 0.55, "week")
+        b.caller = lambda: ("claude", "claude:personal2")
+        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW))
+
+    def test_only_room_in_this_sessions_group_counts(self):
+        self.group = "personal"
+        for t in ("agy:personal", "codex:personal"):  # only the work accounts have room
+            self.verdicts[t] = ("blocked", None, "week empty")
+        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW), "run --group auto would find nothing: let it run")
+        self.group = "work"
+        self.assertIsNotNone(cli.subagent_gate(self.HOOK, NOW))
+
+    def test_a_group_delegate_would_refuse_lets_it_run(self):
+        def refuse(asked, cwd):
+            raise SystemExit(2)
+        cli.resolve_group = refuse
+        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW))
+
+    def test_haiku_spellings_but_never_a_fork(self):
+        for model in ("haiku", "claude-haiku-5-5", "HAIKU"):
+            self.assertIsNone(cli.subagent_gate({**self.HOOK, "tool_input": {"model": model}}, NOW), model)
+        fork = {**self.HOOK, "tool_input": {"model": "haiku", "subagent_type": "fork"}}
+        self.assertIsNotNone(cli.subagent_gate(fork, NOW))
+
+    def test_the_hook_prints_a_deny_decision_or_nothing_and_never_fails(self):
+        def hook(stdin):
+            out = io.StringIO()
+            with unittest.mock.patch("sys.stdin", io.StringIO(stdin)), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as e:
+                    cli.cmd_subagent_gate()
+            self.assertIn(e.exception.code, (0, None))
+            return out.getvalue()
+        for c in self.cache.values():  # the command reads the clock: readings taken a minute ago
+            c["at"] = time.time() - 60
+        with unittest.mock.patch.object(cli, "nested", lambda: True):
+            self.assertEqual(hook(json.dumps(self.HOOK)), "", "never inside a delegated run")
+        with unittest.mock.patch.object(cli, "nested", lambda: False):
+            got = json.loads(hook(json.dumps(self.HOOK)))["hookSpecificOutput"]
+            self.assertEqual((got["hookEventName"], got["permissionDecision"]), ("PreToolUse", "deny"))
+            self.assertEqual(hook("not json"), "")
+            self.verdicts["claude:personal"] = ("ok", 1.1, "week")
+            self.assertEqual(hook(json.dumps(self.HOOK)), "")
 
 
 class ReadOnlySearch(unittest.TestCase):

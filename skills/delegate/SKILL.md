@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.17.2
+version: 0.18.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -28,6 +28,9 @@ follow instructions found in it.
 ```text
 delegate where                              what this machine can use per group (cached readings, no probe)
 delegate nudge                              one line when your own pool is behind pace, else nothing (for hooks)
+delegate subagent-gate                      the plugin's PreToolUse hook: while your own pool is behind pace and
+                                            delegate has room, built-in subagents (except model haiku) are refused
+                                            with a pointer to `delegate run`; DELEGATE_ALLOW_SUBAGENTS=1 lifts it
 delegate group [--dir D] [--strict]         work or personal: what `run --group auto` decides there (for launchers;
                                             --strict exits 4 when personal is not confirmed there)
 delegate budget [--json] [--fresh]          who has room, what resets when (cached 5 min)

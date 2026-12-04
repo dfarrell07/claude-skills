@@ -1,0 +1,17 @@
+{
+  "description": "delegate: while this session's own Claude pool is behind pace, built-in subagents are refused and pointed to delegate",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Agent|Task)$",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/delegate/scripts/delegate-cli\" subagent-gate"
+          }
+        ]
+      }
+    ]
+  }
+}
