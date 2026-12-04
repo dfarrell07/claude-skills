@@ -73,17 +73,10 @@ def machine_profile():
     return "personal" if machine_facts().get("profile") == "personal" else "work"
 
 
-def work_delegation():
-    """Where this machine sends work content: "personal" (the user's own personal accounts, as laptop-setup's
-    agent_work_delegation sets on a personal machine) or "work". Anything else, or no file: work."""
-    return "personal" if machine_facts().get("work_delegation") == "personal" else "work"
-
-
 def group_targets(group):
-    """The targets that may take a group's content here. Work content on a machine whose work_delegation is personal
-    goes to the user's own personal accounts, never another person's."""
-    if group == "work" and work_delegation() == "personal":
-        return [t for t in GROUPS["personal"] if not TARGETS[t].other]
+    """The targets that may take a group's content here. Work content goes only to the work accounts, on every
+    machine: where there are none, it stays with the caller (exit 3: built-in subagents). machine.json's old
+    work_delegation key, which once sent it to personal accounts, is ignored."""
     return GROUPS[group]
 
 

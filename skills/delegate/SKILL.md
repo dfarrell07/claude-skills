@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.16.1
+version: 0.17.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -11,8 +11,10 @@ allowed-tools: Bash, Read, Write
 
 **Arguments:** $ARGUMENTS
 
-`delegate` is on PATH where laptop-setup installed it; otherwise use `"$SKILL_DIR/scripts/delegate-cli"` (`SKILL_DIR` is
-the directory containing this file). `delegate --help` is the full usage.
+Run `delegate` from PATH where laptop-setup installed it: it is always the current copy. Never note or reuse a script
+path under `~/.claude/plugins/cache` (a session keeps the cached copy it started with, often many versions old).
+Only without `delegate` on PATH use `"$SKILL_DIR/scripts/delegate-cli"` (`SKILL_DIR` is the directory containing
+this file). `delegate --help` is the full usage.
 
 If invoked with `budget`: run `delegate budget` and show its output. If invoked with a task: choose `--group`, write
 the prompt, `delegate run`, then `delegate wait`, and report the verdicts and result paths, not the answers. Otherwise
@@ -50,9 +52,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   Code session's own personal account (`~/.claude`, `~/.claude-per2`) is never picked: use the Agent tool for that. A
   work (Vertex) Claude session, or a Codex or agy caller, can't tell its own account and may get it; Codex and agy
   callers get another family first. `budget` rows name the model each would run.
-- **Where work content goes** is the machine's choice: laptop-setup's machine.json `work_delegation` is `work` (the
-  work accounts; the default, and what a missing file means) or `personal` (on a personal machine, the user's own
-  personal accounts, never another person's). `--group work` and `auto` follow it; `delegate where` says which.
+- **Work content goes only to work accounts**, on every machine. Where there are none (a personal machine), `--group
+  work` exits 3: keep the work local with built-in subagents, never `--group personal`.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): use your built-in subagents (the Agent tool),
   which run on your own account and may handle the same data. Don't retry, and for work content never switch to
   `--group personal`.

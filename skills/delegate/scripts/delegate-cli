@@ -38,10 +38,10 @@ Exit 3 from run: no usable target: use your built-in subagents, never another gr
   and work data, `personal` otherwise. Work is a floor: `personal` is refused under a machine.json
   work_dirs folder, in a repository with a remote, submodule, superproject, enclosing repository or
   GitHub fork parent in work_orgs (or a fork gh cannot check), in a repository git cannot read,
-  and with AGENT_DATA_GROUP=work. Work content goes to the work accounts, or where machine.json
-  work_delegation is personal, to your own personal accounts (never another person's). `auto`
-  decides from AGENT_DATA_GROUP and that repository signal, refusing when they disagree; with
-  neither, this machine's profile (none: work), and then never another person's account. Another
+  and with AGENT_DATA_GROUP=work. Work content goes only to the work accounts, on every machine;
+  with none here, `run` exits 3 (use built-in subagents). `auto` decides from AGENT_DATA_GROUP and
+  that repository signal, refusing when they disagree; with neither, this machine's profile (none:
+  work), and then never another person's account. Another
   person's account also needs a personal_owners repository, AGENT_DATA_GROUP=personal (as the
   session was started, never set per command), or an explicit personal outside a repository with
   remotes for a prompt naming no repository's files.
@@ -175,15 +175,21 @@ UNREADABLE = "unreadable"
 
 def git_marker_above(d):
     """Whether d or a directory above it, on the same file system, holds a .git (a repository, worktree or
-    submodule). Like git, the search stops at a mount point."""
+    submodule). Like git, the search stops at a mount point. An empty .git directory is no repository: Codex's
+    sandbox makes one in each writable root (/tmp, $TMPDIR) while a command runs, as a mount point."""
     d = os.path.abspath(d)
     try:
         dev = os.stat(d).st_dev
     except OSError:
         return False
     while True:
-        if os.path.lexists(os.path.join(d, ".git")):
-            return True
+        marker = os.path.join(d, ".git")
+        if os.path.lexists(marker):
+            try:
+                if not os.path.isdir(marker) or os.path.islink(marker) or os.listdir(marker):
+                    return True
+            except OSError:  # a .git we cannot list may hide a repository
+                return True
         up = os.path.dirname(d)
         try:
             if up == d or os.stat(up).st_dev != dev:
@@ -682,7 +688,7 @@ def cmd_run(a):
         with open(f"{rundir}/prompt.md", "w") as f:
             f.write(prompt)
         plan = {"targets": targets, "chain": a.chain, "write": a.write, "workdir": workdir, "group": a.group,
-                "caller": b.caller()[0], "started": now.timestamp(),
+                "caller": b.caller()[0], "started": now.timestamp(), "from": os.getcwd(), "session": caller_session(),
                 "keep_model": len({b.TARGETS[t].tool for t in targets}) == 1, "effort": a.effort}
         write_json(f"{rundir}/plan.json", plan)
         with open(f"{rundir}/supervisor.log", "w") as log:
@@ -816,10 +822,7 @@ def where_lines(now):
             line = "none: use built-in subagents (the Agent tool)"
         if group == "work" and not usable:
             line += ", never --group personal"
-        label = group
-        if group == "work" and b.work_delegation() == "personal":
-            label = "work data (to your own personal accounts on this machine: work_delegation personal)"
-        out.append(f"{label}: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else "")
+        out.append(f"{group}: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else "")
                    + (f"; not picked: {', '.join(extra)}" if extra else ""))
     out.append("Built-in subagents share your account and model: use them for small work, work that needs your "
                "context, or when delegate has no target; delegate for other model families or to spare your quota.")
@@ -1057,7 +1060,43 @@ def cmd_wait(rundir, timeout):
     sys.exit(1 if failed else 0)
 
 
+def caller_session():
+    """The calling session's id, for counting who delegates: Codex's thread id when budget.caller() says Codex (a
+    Codex inside a Claude shell sees both), Claude Code's session id for Claude, else none (an agy or other caller
+    started from a Claude shell inherits that shell's id, which is not its own)."""
+    return {"codex": os.environ.get("CODEX_THREAD_ID", ""),
+            "claude": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}.get(b.caller()[0], "")
+
+
+def skill_version(cli_path):
+    """The version in SKILL.md beside a delegate-cli, as a tuple; () when unreadable."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.dirname(cli_path)), "SKILL.md")) as f:
+            m = re.search(r"^version:\s*(\d+(?:\.\d+)*)\s*$", f.read(), re.M)
+    except OSError:
+        return ()
+    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
+
+
+def newer_copy(me):
+    """The marketplace clone's delegate-cli when this one runs from a plugin cache and the clone is newer. Sessions keep
+    the cached skill they started with, often many versions old; the clone is what laptop-setup keeps current."""
+    me = os.path.realpath(me)
+    cut = me.find("/plugins/cache/")
+    if cut < 0:
+        return None
+    clone = me[:cut] + "/plugins/marketplaces/claude-skills/skills/delegate/scripts/delegate-cli"
+    if os.path.realpath(clone) == me or not os.access(clone, os.X_OK):
+        return None
+    return clone if skill_version(clone) > skill_version(me) else None
+
+
 def main():
+    clone = newer_copy(__file__)
+    if clone:
+        print(f"delegate: this copy is out of date; running {clone} (next time, run `delegate` from PATH)",
+              file=sys.stderr)
+        os.execv(clone, [clone, *sys.argv[1:]])
     for k in [k for k in os.environ if k.startswith("GIT_")]:  # the group check and the snapshot see the same repository
         os.environ.pop(k)
     argv = sys.argv[1:]
