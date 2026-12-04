@@ -611,6 +611,23 @@ def rows(targets, now, refresh=False, probe_shared=()):
 
 
 
+LEGEND = f"""\
+Each row: verdict, account, pace, then the pool that decides it (or why it can't be read), [model family,
+first-choice model, notes].
+  ok       has room: delegate picks it.
+  hold     behind pace (pace below {HOLD_BELOW}; {HOLD_BELOW_ORCH} for this session's own account), or a 5-hour pool
+           near its floor: at most one run per call.
+  blocked  a pool is empty, or a 5-hour pool is at its floor ({FLOOR_5H}% left; {FLOOR_5H_ORCH}% for this session's own
+           account): not used until the reset shown. "Near" the floor is within twice it.
+  metered  billed per token, no quota to read; work accounts take at most 2 runs per call.
+  stale    another person's shared account, read too long ago: read afresh right before a run would use it.
+  -        not usable here, or not read yet; the reason follows (not set up, logged out, unread, an error).
+  pace     how fast the account may spend: 1.00 uses what is left exactly by its reset, above 1 there is spare that
+           lapses unused at the reset, below 1 spending now would run out early. "-": no quota to pace.
+  Indented lines: each pool, the percent of it still left, and when it resets (and how long until then);
+  "unstarted": its window starts with the next use; "(model only)": a limit on one model, not the account."""
+
+
 def print_rows(title, rs, now):
     print(f"{title}:")
     for x in rs:
@@ -624,12 +641,12 @@ def print_rows(title, rs, now):
             print(f"  {'-':<7} {label} {x['verdict']}")
             continue
         r = "-" if x["r"] is None else f"{x['r']:.2f}"
-        print(f"  {x['verdict']:<7} {label} R={r:<6} {x['why']}  [{', '.join(tags)}]")
+        print(f"  {x['verdict']:<7} {label} pace={r:<5} {x['why']}  [{', '.join(tags)}]")
         for p in sorted([p for p in x["pools"] if routed(t.tool, p) or p.model],
                         key=lambda p: p.reset or now + timedelta(days=999)):
             when = f"{p.reset:%Y-%m-%dT%H:%MZ}  {until(p.reset, now)}" if p.reset else "unknown"
             tag = " (model only)" if p.model else " unstarted" if unstarted(p, now) else ""
-            print(f"            {p.name:<22} {p.left:>3.0f}%  {when}{tag}")
+            print(f"            {p.name:<22} {p.left:>3.0f}% left  resets {when}{tag}")
 
 
 def rows_json(rs):
@@ -689,6 +706,7 @@ def main(argv=None):
                                                              for title, ts in groups}, "new_models": news}, indent=1))
     else:
         print(f"now {now:%Y-%m-%dT%H:%MZ}")
+        print(LEGEND)
         for title, ts in groups:
             print_rows(title, [got[t] for t in order_of(ts, got)], now)
         for t, ms in news.items():

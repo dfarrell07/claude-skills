@@ -22,11 +22,17 @@ HELP = """\
 delegate: hand a self-contained task to agents on other models and accounts.
 
   delegate budget [--json] [--fresh] [personal|work|<target>...]
-      Who has room now and when each pool resets (cached 5 min). Unused quota lapses at reset.
+      Who has room now and when each pool resets (cached 5 min). Unused quota lapses at reset. Each row is
+      verdict (ok: picked; hold: behind pace, one run at most; blocked: none until its reset; metered:
+      billed per token, work accounts 2 runs at most), account, pace (1.00 spends what is left exactly by
+      the reset; above 1, spare that lapses; below 1, would run out early) and the pool that decides;
+      indented lines give each pool's percent left and its reset. The output opens with a full legend.
   delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E]
                [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
-  delegate where                              (what this machine can use per group, from cached readings)
+  delegate where                              (what this machine can use per group, from cached readings;
+                                               unchecked: not read lately, a run checks it; not picked: never
+                                               chosen automatically, with the reason)
   delegate nudge                              (one line when this session's own pool is behind pace; for hooks)
   delegate group [--dir D] [--strict]         (prints work or personal: what `run --group auto` decides in D;
                                                --strict exits 4 when personal is not confirmed there)
@@ -788,7 +794,7 @@ def nudge_line(now):
         if names:
             room.append(f"{group}: {', '.join(names)}")
     where = "; ".join(room) if room else "nothing usable read recently (`delegate where` shows more)"
-    return (f"delegate: {tight} ({verdict}, R={'-' if r is None else f'{r:.2f}'}). Room: {where}. Send "
+    return (f"delegate: {tight} ({verdict}, pace {'-' if r is None else f'{r:.2f}'}, 1.00 is on pace). Room: {where}. Send "
             "panels, reviews, audits and self-contained side tasks through `delegate run --group auto --prompt-file F`"
             " (built-in subagents spend your own pool).")
 

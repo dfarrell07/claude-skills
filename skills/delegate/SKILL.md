@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.17.1
+version: 0.17.2
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -45,7 +45,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **`--group` is the data boundary**: `work` for work repositories and work data, `personal` otherwise. Content goes
   only to that group's accounts. The orchestrator's own account does not matter: a personal session may send work
   content to the work group.
-- **Targets come from live budget**: `ok` (by pace ratio `R`, the burn rate that empties a pool exactly at its reset
+- **Targets come from live budget**: `ok` (by `pace`, the burn rate that empties a pool exactly at its reset
   over the steady rate), then `metered` (billed per token, no quota readout: work accounts, at most 2 of them per run,
   and a work Claude run stops at $3; a personal Codex on an API key also shows `metered`), then one `hold`. A target
   that is logged out or not set up here is never picked, and a run that finds one logged out marks it so. A Claude
