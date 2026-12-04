@@ -1037,6 +1037,7 @@ class ModelMix(Pick):
         self.assertEqual([cli.rung_of(["codex:work", "codex:work"], i) for i in (1, 2)], [0, 1])
         self.assertEqual([cli.rung_of(["claude:personal", "claude:personal2"], i) for i in (1, 2)], [0, 1],
                          "Claude accounts share aliases")
+        self.assertEqual(cli.rung_of(["claude:work", "claude:personal"], 2), 0, "haiku and sonnet already differ")
 
     def test_a_model_whose_own_limit_is_tight_is_tried_last(self):
         stamp = NOW.timestamp()
