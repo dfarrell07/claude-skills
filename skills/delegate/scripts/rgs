@@ -1,0 +1,15 @@
+#!/bin/sh
+# Read-only ripgrep for delegate's read-only Claude children, whose Glob and Grep tools can come back empty.
+# ripgrep can run other programs (--pre, --hostname-bin, -z/--search-zip decompressors); this refuses those
+# flags and ignores the user's config file, so allowing this command allows only reading and listing files.
+for a in "$@"; do
+  case $a in
+    --pre* | --hostname-bin* | --search-zip) ;;
+    --*) continue ;;
+    -*z*) ;;  # a short-flag cluster with -z (a pattern starting with - and holding z is refused too: pass it with -e)
+    *) continue ;;
+  esac
+  echo "rgs: $a is not allowed here (it can run programs)" >&2
+  exit 2
+done
+exec rg --no-config "$@" </dev/null  # never stdin: with no path, search the directory

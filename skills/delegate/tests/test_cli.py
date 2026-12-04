@@ -768,6 +768,25 @@ class Nudge(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
 
 
+class ReadOnlySearch(unittest.TestCase):
+    def rgs(self, *args, cwd):
+        return subprocess.run([os.path.join(SCRIPTS, "rgs"), *args], capture_output=True, text=True, cwd=cwd, timeout=30)
+
+    @unittest.skipUnless(shutil.which("rg"), "ripgrep not installed")
+    def test_rgs_searches_but_never_runs_programs(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "a.txt"), "w") as f:
+            f.write("needle\n")
+        p = self.rgs("-l", "needle", cwd=d)  # no path: the directory, never stdin
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "a.txt"))
+        for bad in (["--pre", "sh", "x"], ["--pre=sh", "x"], ["--hostname-bin", "sh", "x"], ["-z", "x"], ["-iz", "x"],
+                    ["--search-zip", "x"]):
+            p = self.rgs(*bad, cwd=d)
+            self.assertEqual(p.returncode, 2, bad)
+            self.assertIn("not allowed", p.stderr)
+
+
 class Refusals(unittest.TestCase):
     def run_cli(self, *args, env=None, cwd=None):
         base = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}  # the tests may run inside a delegated run
