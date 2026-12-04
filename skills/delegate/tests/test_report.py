@@ -80,6 +80,9 @@ class Report(unittest.TestCase):
         self.assertEqual(report.cost("claude-opus-5-5", u), 20)
         self.assertEqual(report.cost("claude-sonnet-5-5", u), 10)
         self.assertEqual(report.cost("claude-haiku-5-5", u), 0.5)
+        hour = {"cache_creation_input_tokens": 1_000_000, "cache_creation": {"ephemeral_1h_input_tokens": 1_000_000}}
+        self.assertAlmostEqual(report.cost("claude-opus-5-5", hour), 8)  # 1-hour writes: 2x the $4 input rate
+        self.assertAlmostEqual(report.cost("claude-opus-5-5", {"cache_creation_input_tokens": 1_000_000}), 5)
 
     def test_runs_counts_only_runs_in_the_window(self):
         root = os.path.join(self.home, "runs")
