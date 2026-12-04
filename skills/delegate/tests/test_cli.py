@@ -131,7 +131,7 @@ class Snapshot(unittest.TestCase):
             with open(f"{self.repo}/{name}", "w") as f:
                 f.write(text)
         g("add", "-A")
-        g("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init")
+        g("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "init")
         with open(f"{self.repo}/kept.txt", "w") as f:
             f.write("new\n")
         os.unlink(f"{self.repo}/gone.txt")
@@ -177,7 +177,7 @@ class Snapshot(unittest.TestCase):
 
     def test_shallow_clone_keeps_a_readable_history(self):
         g = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, text=True)
-        g("-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+        g("-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
           "commit", "-qam", "second")
         shallow = f"{self.tmp}/shallow"
         g("clone", "-q", "--depth", "1", f"file://{self.repo}", shallow)
@@ -388,6 +388,22 @@ class AutoGroup(unittest.TestCase):
         self.addCleanup(setattr, cli, "ssh_host", saved)
         cli.ssh_host = lambda alias: {"work.git": "gitlab.work.example"}.get(alias, alias)
         self.assertEqual(self.group(self.repo("git@work.git:team/repo")), "work")  # a dotted SSH alias
+
+    def test_another_persons_account_only_for_content_confirmed_yours(self):
+        # A personal machine whose work folders aren't listed: an explicit --group personal in a repository nobody
+        # recognises (a work repo outside work_orgs, an upstream project) runs, but only on the caller's own accounts.
+        def left_out(cwd, asked="personal"):
+            return cli.LEFT_OUT in (cli.resolve_group(asked, cwd)[1] or "")
+        unknown = self.repo("git@github.com:someoneelse/x.git")
+        self.assertEqual(self.group(unknown, "personal"), "personal")
+        self.assertTrue(left_out(unknown))
+        self.assertFalse(left_out(self.repo("git@github.com:me/x.git")))  # the repository says it is yours
+        self.assertFalse(left_out(self.tmp))  # no repository: the caller vouches for what it sends
+        os.environ["AGENT_DATA_GROUP"] = "personal"  # a session started for personal work (agent-start confirmed it)
+        self.assertFalse(left_out(unknown))
+        self.assertFalse(left_out(unknown, "auto"))
+        os.environ.pop("AGENT_DATA_GROUP")
+        self.assertTrue(left_out(self.tmp, "auto"))  # only the profile: still a guess
 
     def cmd_group(self, *args):
         saved = sys.argv
