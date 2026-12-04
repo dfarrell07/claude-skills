@@ -733,7 +733,7 @@ def cmd_run(a):
         notes.insert(0, auto)
     if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].tool for t in targets}) > 1:
         notes.append("DELEGATE_MODEL ignored: the targets run different CLIs")
-    spare = own_spare(now) if a.diverse and not a.write else None
+    spare = own_spare(now) if (a.diverse or 0) > 1 and not a.write and not a.chain else None
     if spare:
         notes.append(spare)
     os.makedirs(RUNS, mode=0o700, exist_ok=True)
@@ -1062,11 +1062,21 @@ def child_pids(rundir):
     return out
 
 
+MODEL_MARK = "delegate-model: "  # delegate.sh's line naming the model that answered
+
+
+def same_models(t):
+    """Targets whose model lists start alike share a key: every agy account (one list), every Claude account (aliases);
+    each Codex account lists its own models."""
+    tool = t.split(":", 1)[0]
+    return tool if tool in ("agy", "claude") else t
+
+
 def rung_of(targets, i):
-    """How many earlier slots of a panel are in slot i's model family: that slot starts at its account's n-th model
-    (delegate.sh), so a panel that repeats a family, or an account, still gets different models' views."""
-    fam = b.TARGETS[targets[i - 1]].family if targets[i - 1] in b.TARGETS else None
-    return sum(1 for t in targets[:i - 1] if t in b.TARGETS and b.TARGETS[t].family == fam) if fam else 0
+    """How many earlier slots of a panel would start on slot i's model: that slot starts at its account's n-th model
+    (delegate.sh), so a repeat still gets a different model's view, while distinct accounts keep their best."""
+    key = same_models(targets[i - 1])
+    return sum(1 for t in targets[:i - 1] if same_models(t) == key)
 
 
 def tight_models(target, now):
@@ -1076,7 +1086,7 @@ def tight_models(target, now):
     pools = b.from_json(c.get("pools")) if c else None
     if not isinstance(pools, list):
         return []
-    return sorted({p.model for p in pools if p.model and b.assess([p], now)[0] in ("hold", "blocked")})
+    return sorted({p.model.strip().lower() for p in pools if p.model and b.assess([p], now)[0] in ("hold", "blocked")})
 
 
 def run_one(rundir, i, target, prompt_file, plan):
@@ -1092,7 +1102,7 @@ def run_one(rundir, i, target, prompt_file, plan):
     except Exception:  # a reading this can't parse never stops a run
         avoid = []
     if avoid:
-        env["DELEGATE_AVOID_MODELS"] = " ".join(avoid)
+        env["DELEGATE_AVOID_MODELS"] = "\n".join(avoid)
     if plan["write"]:
         env["DELEGATE_WRITE"] = "1"
     if plan.get("effort"):
@@ -1140,7 +1150,7 @@ def run_one(rundir, i, target, prompt_file, plan):
         lock.close()
     line = (stderr.strip().splitlines() or stdout.strip().splitlines() or [""])[-1]
     ok = p.returncode == 0 and os.path.exists(out)
-    model = next((x[len("model: "):].strip() for x in stdout.splitlines() if x.startswith("model: ")), None)
+    model = ([x[len(MODEL_MARK):].strip() for x in stdout.splitlines() if x.startswith(MODEL_MARK)] or [None])[-1]
     return {"target": target, "ok": ok, "secs": round(time.time() - start), **({"model": model} if model else {}),
             "line": f"{out} {os.path.getsize(out)}B {verdict_of(out)}" if ok else line or f"FAIL {target}: exit {p.returncode}"}
 

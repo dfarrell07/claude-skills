@@ -66,11 +66,12 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   which run on your own account and may handle the same data. Don't retry, and for work content never switch to
   `--group personal`.
 - **`--diverse N`** takes N targets from different model families (gemini, gpt, claude), filling families other than
-  the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review
-  panel before merging, for second opinions, and for audits. When a panel has to repeat a family (or an account), the
-  repeat starts at that account's next model (neon then hydrogen, sol then astra, sonnet then opus), so it still adds
-  a different view. When your own Claude pool is well ahead of pace, the run's notes say so: add one built-in subagent
-  reviewer on the other Claude model, from a pool that would otherwise lapse.
+  the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review panel
+  before merging, for second opinions, and for audits. When a panel has to repeat a family (or an account), the repeat
+  that would run the same model starts at the account's next one (neon then hydrogen, sol then astra, sonnet then
+  opus), so it still adds a different view. When your own Claude pool is well ahead of pace, a `--diverse` panel (not
+  `--write` or `--chain`) says so in its notes: add one built-in subagent reviewer on the other Claude model, from a
+  pool that would otherwise lapse.
 - **Even drain**: every run, and every panel slot, goes to the usable account with the most spare for the time left
   (best pace first), so accounts drain evenly without naming targets. All limits today are account-wide; if an account
   gains a limit for one model only, a model whose limit is tight is tried last. A single run uses the account's best
