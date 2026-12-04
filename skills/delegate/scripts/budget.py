@@ -215,7 +215,8 @@ def kicks(tool, pools, now, shared=False):
 # switch the account a CLI uses; the user's SSH agent and GitHub tokens (children never push or comment).
 STRIP = re.compile(r"^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$"
                    r"|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$"
-                   r"|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$)")
+                   r"|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GITHUB_PERSONAL_ACCESS_TOKEN$"
+                   r"|GITLAB_TOKEN$|GL_TOKEN$)")
 
 
 def child_env(extra=None):

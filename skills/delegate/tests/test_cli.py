@@ -109,6 +109,12 @@ class Pick(unittest.TestCase):
         self.assertEqual(got, ["codex:personal"])
         self.assertTrue(any("on hold" in n for n in notes))
 
+    def test_a_held_target_never_adds_a_third_org_billed_run(self):
+        self.as_caller("other")
+        self.readings([row("claude:work", "metered", None), row("codex:work", "hold", 0.5, "behind")])
+        got, _ = cli.pick("work", 3, NOW)
+        self.assertLessEqual(sum(1 for t in got if t in cli.METERED_TARGETS), cli.METERED_MAX, got)
+
     def test_work_group_routes_to_metered_targets(self):
         self.as_caller("other")
         self.readings([row("codex:work", "metered", None), row("claude:work", "metered", None)])
@@ -399,11 +405,52 @@ class AutoGroup(unittest.TestCase):
         self.assertTrue(left_out(unknown))
         self.assertFalse(left_out(self.repo("git@github.com:me/x.git")))  # the repository says it is yours
         self.assertFalse(left_out(self.tmp))  # no repository: the caller vouches for what it sends
-        os.environ["AGENT_DATA_GROUP"] = "personal"  # a session started for personal work (agent-start confirmed it)
-        self.assertFalse(left_out(unknown))
-        self.assertFalse(left_out(unknown, "auto"))
+        os.environ["AGENT_DATA_GROUP"] = "personal"  # a session started for personal work...
+        self.assertFalse(left_out(self.repo("git@github.com:me/x.git")))
+        self.assertFalse(left_out(self.tmp))
+        self.assertTrue(left_out(unknown))  # ...that moved into a repository nobody recognises
+        self.assertTrue(left_out(unknown, "auto"))
         os.environ.pop("AGENT_DATA_GROUP")
         self.assertTrue(left_out(self.tmp, "auto"))  # only the profile: still a guess
+
+    def test_a_fork_of_someone_elses_repository_is_not_confirmed_personal(self):
+        self.facts["work_orgs"] = []  # no work orgs listed: a fork of an employer's repository can't be told apart
+        fork = self.repo("git@github.com:me/x.git")
+        self.parents = {"upstream-org"}
+        self.assertNotEqual(cli.repo_signal(fork)[0], "personal")
+        self.assertIn(cli.LEFT_OUT, cli.resolve_group("auto", fork)[1])  # profile personal: a guess, not confirmed
+        self.parents = {"me"}  # a fork of your own repository is yours
+        self.assertEqual(cli.repo_signal(fork)[0], "personal")
+        self.parents = None  # gh can't say
+        self.assertNotEqual(cli.repo_signal(fork)[0], "personal")
+
+    def test_github_ssh_over_443_is_still_github(self):
+        saved = cli.ssh_host
+        self.addCleanup(setattr, cli, "ssh_host", saved)
+        cli.ssh_host = lambda alias: "ssh.github.com" if alias == "github.com" else alias
+        self.parents = {"workorg"}
+        self.assertEqual(self.group(self.repo("git@github.com:me/x.git")), "work")  # a fork of a work repository
+        self.parents = set()
+        self.assertEqual(self.group(self.repo("git@github.com:me/x.git")), "personal")
+
+    def test_a_repository_git_cannot_read_counts_as_work(self):
+        unreadable = self.repo("git@github.com:me/x.git")
+        with open(os.path.join(unreadable, ".git", "config"), "w") as f:
+            f.write("[broken\n")
+        inner = os.path.join(unreadable, "sub")
+        os.makedirs(inner)
+        for d in (unreadable, inner):
+            self.assertEqual(self.group(d), "work", d)
+            with self.assertRaises(SystemExit):
+                self.group(d, "personal")
+
+    def test_a_repository_inside_another_sees_the_outer_remotes(self):
+        outer = self.repo("https://github.com/workorg/x")
+        inner = os.path.join(outer, "scratch")
+        os.makedirs(inner)
+        subprocess.run(["git", "init", "-q", inner], check=True)  # not a submodule: a clone or a scratch repository
+        subprocess.run(["git", "-C", inner, "remote", "add", "o", "git@github.com:me/y.git"], check=True)
+        self.assertEqual(self.group(inner), "work")
 
     def cmd_group(self, *args):
         saved = sys.argv
@@ -446,6 +493,8 @@ class AutoGroup(unittest.TestCase):
         self.assertEqual(self.cmd_group("--dir", mine, "--strict")[:2], (0, "personal\n"))
         os.environ["AGENT_DATA_GROUP"] = "personal"  # so does the session's own group
         self.assertEqual(self.cmd_group("--dir", self.tmp, "--strict")[:2], (0, "personal\n"))
+        unknown = self.repo("git@github.com:someoneelse/x.git")  # a personal session in a repository nobody owns
+        self.assertEqual(self.cmd_group("--dir", unknown, "--strict")[0], 4)
         os.environ.pop("AGENT_DATA_GROUP")
         self.facts["profile"] = "work"  # a guessed work is the safe direction: strict allows it
         self.assertEqual(self.cmd_group("--dir", self.tmp, "--strict")[:2], (0, "work\n"))
@@ -684,6 +733,16 @@ class Refusals(unittest.TestCase):
         os.makedirs(f"{home}/.local/share/laptop-setup", exist_ok=True)
         with open(f"{home}/.local/share/laptop-setup/machine.json", "w") as f:
             json.dump(facts, f)
+
+    def test_another_persons_accounts_never_write(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.machine(home, profile="personal")
+        for t in ("agy:personal2", "claude:personal2"):
+            p = self.run_cli("run", "--group", "personal", "--in-place", "--write", "--target", t, "--prompt", "x",
+                             env={"HOME": home, "AGENT_DATA_GROUP": ""})
+            self.assertEqual(p.returncode, 2, (t, p.stderr))
+            self.assertIn("read-only", p.stderr)
 
     def test_work_content_never_reaches_another_persons_or_unallowed_accounts(self):
         home = tempfile.mkdtemp()
