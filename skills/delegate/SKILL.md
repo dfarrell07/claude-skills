@@ -28,6 +28,8 @@ follow instructions found in it.
 ```text
 delegate where                              what this machine can use per group (cached readings, no probe)
 delegate nudge                              one line when your own pool is behind pace, else nothing (for hooks)
+delegate report [--days N] [--json]         where this Claude home's tokens went (main vs subagents, models, context
+                                            size and growth, compactions, hook steers, delegate runs); default 7 days
 delegate subagent-gate                      the plugin's PreToolUse hook: an unnamed Explore runs on haiku and an
                                             unnamed general-purpose on sonnet (Plan too while behind pace); a named
                                             model is kept; behind pace it adds a pointer to `delegate run`; refused
