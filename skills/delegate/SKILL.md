@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.18.0
+version: 0.19.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -28,9 +28,10 @@ follow instructions found in it.
 ```text
 delegate where                              what this machine can use per group (cached readings, no probe)
 delegate nudge                              one line when your own pool is behind pace, else nothing (for hooks)
-delegate subagent-gate                      the plugin's PreToolUse hook: while your own pool is behind pace and
-                                            delegate has room, built-in subagents (except model haiku) are refused
-                                            with a pointer to `delegate run`; DELEGATE_ALLOW_SUBAGENTS=1 lifts it
+delegate subagent-gate                      the plugin's PreToolUse hook: an unnamed Explore runs on haiku and an
+                                            unnamed general-purpose on sonnet (Plan too while behind pace); a named
+                                            model is kept; behind pace it adds a pointer to `delegate run`; refused
+                                            only while your own pool is spent; DELEGATE_ALLOW_SUBAGENTS=1 lifts it
 delegate group [--dir D] [--strict]         work or personal: what `run --group auto` decides there (for launchers;
                                             --strict exits 4 when personal is not confirmed there)
 delegate budget [--json] [--fresh]          who has room, what resets when (cached 5 min)
@@ -98,7 +99,9 @@ total tokens. What it saves is your own context and pool: every token you read s
 (cached, but still counted) on every later turn. Built-in
 subagents (the Agent tool) share your pool and model family but need no handoff: use them for small tasks, for work
 that needs your context, and when `delegate` has no usable target. Use `delegate` for other families (panels) or to
-spare your pool.
+spare your pool. Pick a subagent's model by the work: haiku for search and lookups, sonnet for routine review, tests
+and implementation chunks (the default the hook picks when none is named), opus only where judgment is the work;
+a fork keeps your model and your whole context, so fork only from a small context.
 Delegate when the task is self-contained (a short prompt plus repository paths), its result is much smaller than
 the work (a verdict, findings, a diff), it can run unattended, and either:
 

@@ -838,69 +838,115 @@ class Nudge(NudgeFixture, unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
 
 
-class SubagentGate(NudgeFixture, unittest.TestCase):
+class SubagentSteer(NudgeFixture, unittest.TestCase):
     HOOK = {"tool_name": "Agent", "tool_input": {"description": "review", "prompt": "review it"}}
 
     def setUp(self):
         super().setUp()
-        self.saved_env = os.environ.pop("DELEGATE_ALLOW_SUBAGENTS", None)
+        self.saved_env = {v: os.environ.pop(v, None) for v in ("DELEGATE_ALLOW_SUBAGENTS", "CLAUDE_CODE_USE_VERTEX",
+                                                               "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY")}
         self.saved_resolve, self.group = cli.resolve_group, "work"
         cli.resolve_group = lambda asked, cwd: (self.group, None)
 
     def tearDown(self):
         super().tearDown()
         cli.resolve_group = self.saved_resolve
-        if self.saved_env is not None:
-            os.environ["DELEGATE_ALLOW_SUBAGENTS"] = self.saved_env
+        for v, value in self.saved_env.items():
+            os.environ.pop(v, None)
+            if value is not None:
+                os.environ[v] = value
 
-    def test_refused_behind_pace_and_pointed_to_delegate(self):
-        why = cli.subagent_gate(self.HOOK, NOW)
-        self.assertIn("delegate run --group auto --prompt-file F", why)
-        self.assertIn("codex:work", why)
-        self.assertIn("haiku", why)
-        self.assertIn("DELEGATE_ALLOW_SUBAGENTS=1", why)
-        self.assertIn("Built-in subagents are off", cli.subagent_gate({**self.HOOK, "tool_name": "Task"}, NOW))
+    def steer(self, **tool_input):
+        return cli.subagent_steer({**self.HOOK, "tool_input": {**self.HOOK["tool_input"], **tool_input}}, NOW)
 
-    def test_allowed_on_pace_haiku_override_other_tools_and_nowhere_to_send(self):
-        self.assertIsNone(cli.subagent_gate({**self.HOOK, "tool_input": {"model": "haiku"}}, NOW))
-        self.assertIsNone(cli.subagent_gate({**self.HOOK, "tool_name": "Bash"}, NOW))
-        os.environ["DELEGATE_ALLOW_SUBAGENTS"] = "1"
-        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW))
-        del os.environ["DELEGATE_ALLOW_SUBAGENTS"]
-        full = self.cache
-        self.cache = {"claude:personal": full["claude:personal"]}  # no reading anywhere else: nowhere to send it
-        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW))
-        self.cache = full
+    def on_pace(self):
         self.verdicts["claude:personal"] = ("ok", 1.1, "week")
-        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW))
 
-    def test_never_for_another_persons_account(self):
-        self.cache["claude:personal2"] = self.cache["claude:personal"]
-        self.verdicts["claude:personal2"] = ("hold", 0.55, "week")
-        b.caller = lambda: ("claude", "claude:personal2")
-        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW))
+    def test_unnamed_built_ins_get_a_model_and_a_note_even_on_pace(self):
+        self.on_pace()
+        for kind, model in ((None, "sonnet"), ("general-purpose", "sonnet"), ("Explore", "haiku")):
+            decision, new, note = self.steer(**({"subagent_type": kind} if kind else {}))
+            self.assertEqual((decision, new["model"]), ("allow", model), kind)
+            self.assertEqual(new["prompt"], "review it", "the rest of the input is kept")
+            self.assertIn(f"runs on {model}", note)
+            self.assertIn("model opus", note)
+            self.assertNotIn("delegate run", note, "no delegate pointer while on pace")
 
-    def test_only_room_in_this_sessions_group_counts(self):
+    def test_plan_moves_to_sonnet_only_behind_pace(self):
+        self.assertEqual(self.steer(subagent_type="Plan")[1]["model"], "sonnet")
+        self.on_pace()
+        self.assertIsNone(self.steer(subagent_type="Plan"), "on pace Plan keeps the main model")
+
+    def test_a_named_model_is_always_kept(self):
+        for model in ("opus", "sonnet", "claude-opus-5-5"):
+            got = self.steer(model=model)
+            self.assertEqual(got[0], "allow", model)
+            self.assertIsNone(got[1], "the input is not rewritten")
+            self.assertIn("delegate run --group auto --prompt-file F", got[2])
+        self.on_pace()
+        self.assertIsNone(self.steer(model="opus"), "on pace: nothing to add")
+
+    def test_never_a_fork_or_a_custom_agents_own_model(self):
+        self.assertIsNone(self.steer(subagent_type="fork"))
+        self.assertIsNone(self.steer(subagent_type="fork", model="haiku"))
+        got = self.steer(subagent_type="my-reviewer")  # its definition's model is its author's choice
+        self.assertEqual((got[0], got[1]), ("allow", None))
+        self.on_pace()
+        self.assertIsNone(self.steer(subagent_type="my-reviewer"))
+
+    def test_behind_pace_adds_the_delegate_pointer_with_room_in_this_group_only(self):
+        _, new, note = self.steer()
+        self.assertIn("codex:work", note)
+        self.assertIn("--write --in-place", note)
         self.group = "personal"
         for t in ("agy:personal", "codex:personal"):  # only the work accounts have room
             self.verdicts[t] = ("blocked", None, "week empty")
-        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW), "run --group auto would find nothing: let it run")
-        self.group = "work"
-        self.assertIsNotNone(cli.subagent_gate(self.HOOK, NOW))
+        _, new, note = self.steer()
+        self.assertEqual(new["model"], "sonnet")
+        self.assertNotIn("delegate run", note, "run --group auto would find nothing here")
 
-    def test_a_group_delegate_would_refuse_lets_it_run(self):
+    def test_refused_only_when_the_own_pool_is_spent_and_never_haiku(self):
+        self.assertNotEqual(self.steer()[0], "deny", "behind pace is a steer, not a refusal")
+        self.verdicts["claude:personal"] = ("blocked", None, "week at 2%, under the 5% floor")
+        decision, new, why = self.steer(model="opus")
+        self.assertEqual((decision, new), ("deny", None))
+        self.assertIn("delegate run --group auto --prompt-file F", why)
+        self.assertIn("DELEGATE_ALLOW_SUBAGENTS=1", why)
+        self.assertEqual(cli.subagent_gate(self.HOOK, NOW), why)
+        self.assertIsNone(self.steer(model="haiku"), "a haiku subagent is never refused")
+        self.assertEqual(self.steer(subagent_type="Explore")[1]["model"], "haiku")
+        self.assertIsNone(self.steer(subagent_type="fork"), "a fork is never refused or steered")
+        self.group = "personal"
+        for t in ("agy:personal", "codex:personal"):
+            self.verdicts[t] = ("blocked", None, "week empty")
+        self.assertNotEqual(self.steer()[0], "deny", "nowhere to send it: let it run")
+
+    def test_nothing_for_overrides_other_accounts_other_tools_and_cloud_providers(self):
+        self.assertIsNone(cli.subagent_steer({**self.HOOK, "tool_name": "Bash"}, NOW))
+        self.assertIsNotNone(cli.subagent_steer({**self.HOOK, "tool_name": "Task"}, NOW))
+        for var in ("DELEGATE_ALLOW_SUBAGENTS", "CLAUDE_CODE_USE_VERTEX"):
+            os.environ[var] = "1"
+            self.assertIsNone(self.steer(), var)
+            del os.environ[var]
+        os.environ["CLAUDE_CODE_USE_VERTEX"] = "0"  # shells that switch providers export 0 for the direct API
+        self.assertIsNotNone(self.steer())
+        del os.environ["CLAUDE_CODE_USE_VERTEX"]
+        self.cache["claude:personal2"] = self.cache["claude:personal"]
+        self.verdicts["claude:personal2"] = ("hold", 0.55, "week")
+        b.caller = lambda: ("claude", "claude:personal2")
+        self.assertIsNone(self.steer())
+        b.caller = lambda: ("codex", "codex:personal")
+        self.assertIsNone(self.steer())
+
+    def test_a_group_delegate_would_refuse_still_gets_its_model(self):
         def refuse(asked, cwd):
             raise SystemExit(2)
         cli.resolve_group = refuse
-        self.assertIsNone(cli.subagent_gate(self.HOOK, NOW))
+        _, new, note = self.steer()
+        self.assertEqual(new["model"], "sonnet")
+        self.assertNotIn("delegate run", note)
 
-    def test_haiku_spellings_but_never_a_fork(self):
-        for model in ("haiku", "claude-haiku-5-5", "HAIKU"):
-            self.assertIsNone(cli.subagent_gate({**self.HOOK, "tool_input": {"model": model}}, NOW), model)
-        fork = {**self.HOOK, "tool_input": {"model": "haiku", "subagent_type": "fork"}}
-        self.assertIsNotNone(cli.subagent_gate(fork, NOW))
-
-    def test_the_hook_prints_a_deny_decision_or_nothing_and_never_fails(self):
+    def test_the_hook_prints_the_decision_or_nothing_and_never_fails(self):
         def hook(stdin):
             out = io.StringIO()
             with unittest.mock.patch("sys.stdin", io.StringIO(stdin)), contextlib.redirect_stdout(out), \
@@ -915,10 +961,19 @@ class SubagentGate(NudgeFixture, unittest.TestCase):
             self.assertEqual(hook(json.dumps(self.HOOK)), "", "never inside a delegated run")
         with unittest.mock.patch.object(cli, "nested", lambda: False):
             got = json.loads(hook(json.dumps(self.HOOK)))["hookSpecificOutput"]
-            self.assertEqual((got["hookEventName"], got["permissionDecision"]), ("PreToolUse", "deny"))
+            self.assertEqual((got["hookEventName"], got["permissionDecision"]), ("PreToolUse", "allow"))
+            self.assertEqual(got["updatedInput"]["model"], "sonnet")
+            self.assertIn("delegate run", got["additionalContext"])
+            named = {**self.HOOK, "tool_input": {**self.HOOK["tool_input"], "model": "opus"}}
+            got = json.loads(hook(json.dumps(named)))["hookSpecificOutput"]
+            self.assertNotIn("updatedInput", got)
+            self.verdicts["claude:personal"] = ("blocked", None, "week at 2%")
+            got = json.loads(hook(json.dumps(named)))["hookSpecificOutput"]
+            self.assertEqual(got["permissionDecision"], "deny")
+            self.assertIn("delegate run", got["permissionDecisionReason"])
             self.assertEqual(hook("not json"), "")
             self.verdicts["claude:personal"] = ("ok", 1.1, "week")
-            self.assertEqual(hook(json.dumps(self.HOOK)), "")
+            self.assertEqual(hook(json.dumps(named)), "")
 
 
 class ReadOnlySearch(unittest.TestCase):

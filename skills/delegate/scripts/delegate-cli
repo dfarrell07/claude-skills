@@ -34,9 +34,11 @@ delegate: hand a self-contained task to agents on other models and accounts.
                                                unchecked: not read lately, a run checks it; not picked: never
                                                chosen automatically, with the reason)
   delegate nudge                              (one line when this session's own pool is behind pace; for hooks)
-  delegate subagent-gate                      (PreToolUse hook on Agent: refuses built-in subagents, except haiku
-                                               ones, while this session's own pool is behind pace and delegate has
-                                               room; DELEGATE_ALLOW_SUBAGENTS=1 lifts it)
+  delegate subagent-gate                      (PreToolUse hook on Agent: picks haiku for an unnamed Explore and
+                                               sonnet for an unnamed general-purpose (Plan too while behind pace),
+                                               keeps a named model, points to delegate while behind pace, refuses
+                                               only while this session's own pool is spent; DELEGATE_ALLOW_SUBAGENTS=1
+                                               lifts it)
   delegate group [--dir D] [--strict]         (prints work or personal: what `run --group auto` decides in D;
                                                --strict exits 4 when personal is not confirmed there)
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 0 all ok, 1 some failed, 124 still running)
@@ -813,48 +815,79 @@ def nudge_parts(now):
 
 
 SUBAGENT_TOOLS = ("Agent", "Task")
+# Built-in subagents whose model the steer may pick when the call names none. A custom agent's own `model:` is its
+# author's choice and is never overridden; a fork always keeps the parent's model and context.
+STEER_ALWAYS = {"Explore": "haiku", "general-purpose": "sonnet"}  # search on Haiku; everyday work on Sonnet
+STEER_BEHIND = {"Plan": "sonnet"}  # Plan inherits the main model: Sonnet only while the own pool is behind pace
+
+
+def subagent_steer(hook, now):
+    """-> None to leave a built-in subagent call alone, or (decision, input or None, note) for the PreToolUse hook:
+    ("allow", new input, note) picks a model for an unnamed built-in subagent, ("allow", None, note) adds only a
+    note, ("deny", None, why) refuses: only while this session's own pool is blocked (spent) and delegate has room in
+    this session's group, and never a haiku subagent. A model the call names is always kept: the calling agent judged
+    it. Nothing for another person's account, a delegated child, or DELEGATE_ALLOW_SUBAGENTS=1."""
+    if hook.get("tool_name") not in SUBAGENT_TOOLS or os.environ.get("DELEGATE_ALLOW_SUBAGENTS") == "1":
+        return None
+    _, own = b.caller()
+    if not own or own not in b.TARGETS or b.TARGETS[own].other or not own.startswith("claude:"):
+        return None
+    if any(os.environ.get(v, "").strip().lower() not in ("", "0", "false", "no", "off")
+           for v in ("CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY")):
+        return None  # a cloud provider may offer only some models: never name one it might not have
+    tool_input = dict(hook.get("tool_input") or {})
+    kind = tool_input.get("subagent_type") or "general-purpose"
+    named = str(tool_input.get("model") or "").strip().lower()
+    got = nudge_parts(now)
+    room = []
+    if got:
+        try:  # only room in the group this session's data would go to: never point where `run --group auto` can't
+            group, _ = resolve_group("auto", hook.get("cwd") or os.getcwd())
+            room = [x for x in got[3] if x.startswith(f"{group}: ")]
+        except SystemExit:
+            room = []
+    pointer = (f"While your own pool is tight, hand self-contained work to other models: write the prompt to a file, "
+               f"`delegate run --group auto --prompt-file F` (`--diverse 2` for a panel, `--write --in-place` for an "
+               f"implementation chunk), then `delegate wait DIR`. Room: {'; '.join(room)}.") if room else ""
+    pick = None
+    if not named and kind != "fork":
+        pick = STEER_ALWAYS.get(kind) or (STEER_BEHIND.get(kind) if got else None)
+    if got and got[1] == "blocked" and room and "haiku" not in (named or pick or "") and kind != "fork":
+        return ("deny", None, f"Built-in subagents are off while {got[0]}: they would spend a pool that is already "
+                f"spent. {pointer} If it needs this conversation's context, do it yourself; a subagent with model "
+                f"haiku is still allowed for small lookups. The owner can lift this with DELEGATE_ALLOW_SUBAGENTS=1.")
+    if pick:
+        tool_input["model"] = pick
+        note = (f"delegate: this {kind} subagent runs on {pick} (no model was named). Name model opus on the call "
+                f"only where judgment is the work.")
+        return ("allow", tool_input, " ".join(x for x in (note, pointer) if x))
+    if pointer and kind != "fork" and "haiku" not in named:
+        return ("allow", None, "delegate: " + pointer)
+    return None
 
 
 def subagent_gate(hook, now):
-    """-> why a built-in subagent call is refused while this session's own Claude pool is behind pace, or None to let
-    it run: on pace, no recent reading, nowhere for delegate to send it, another person's account, a haiku subagent
-    (a small fraction of the pool), or DELEGATE_ALLOW_SUBAGENTS=1 (the owner's override)."""
-    if hook.get("tool_name") not in SUBAGENT_TOOLS or os.environ.get("DELEGATE_ALLOW_SUBAGENTS") == "1":
-        return None
-    tool_input = hook.get("tool_input") or {}
-    if "haiku" in str(tool_input.get("model") or "").lower() and tool_input.get("subagent_type") != "fork":
-        return None  # a fork keeps the parent's model whatever it names
-    _, own = b.caller()
-    if not own or own not in b.TARGETS or b.TARGETS[own].other:
-        return None
-    got = nudge_parts(now)
-    if not got:
-        return None
-    try:  # only room in the group this session's data would go to: never send it where `run --group auto` can't
-        group, _ = resolve_group("auto", hook.get("cwd") or os.getcwd())
-    except SystemExit:
-        return None
-    tight, verdict, r, room = got
-    room = [x for x in room if x.startswith(f"{group}: ")]
-    if not room:
-        return None
-    return (f"Built-in subagents are off while {tight} ({verdict}, pace {'-' if r is None else f'{r:.2f}'}): they "
-            f"spend this session's own pool. Hand this task to another model instead: write the prompt to a file, run "
-            f"`delegate run --group auto --prompt-file F` (`--diverse 2` for a panel, `--write --in-place` for an "
-            f"implementation chunk), then `delegate wait DIR` and read the result files. Room: {'; '.join(room)}. If "
-            f"it needs this conversation's context, do it yourself instead; a subagent with model haiku is still "
-            f"allowed for small lookups. The owner can lift this with DELEGATE_ALLOW_SUBAGENTS=1.")
+    """-> why a built-in subagent call is refused, or None (kept for callers of 0.18; see subagent_steer)."""
+    got = subagent_steer(hook, now)
+    return got[2] if got and got[0] == "deny" else None
 
 
 def cmd_subagent_gate():
-    """For a PreToolUse hook on Agent: reads the hook's JSON on stdin and prints a deny decision, or nothing. Never
-    fails, never makes a request (cached readings only)."""
+    """For a PreToolUse hook on Agent: reads the hook's JSON on stdin and prints the steer's decision, or nothing.
+    Never fails, never makes a request (cached readings only)."""
     try:
         if not nested():
-            why = subagent_gate(json.load(sys.stdin), datetime.now(timezone.utc))
-            if why:
-                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                         "permissionDecisionReason": why}}))
+            got = subagent_steer(json.load(sys.stdin), datetime.now(timezone.utc))
+            if got:
+                decision, new_input, note = got
+                out = {"hookEventName": "PreToolUse", "permissionDecision": decision}
+                if decision == "deny":
+                    out["permissionDecisionReason"] = note
+                else:
+                    out["additionalContext"] = note
+                    if new_input is not None:
+                        out["updatedInput"] = new_input
+                print(json.dumps({"hookSpecificOutput": out}))
     except Exception:  # a hook must never fail or block a session on its own error
         pass
     sys.exit(0)

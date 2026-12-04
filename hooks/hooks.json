@@ -1,5 +1,5 @@
 {
-  "description": "delegate: while this session's own Claude pool is behind pace, built-in subagents are refused and pointed to delegate",
+  "description": "delegate: built-in subagents get a sensible model when none is named and a pointer to delegate while this session's own Claude pool is behind pace; refused only while it is spent",
   "hooks": {
     "PreToolUse": [
       {
