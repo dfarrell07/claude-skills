@@ -230,7 +230,7 @@ class NoTarget(unittest.TestCase):
                                 "codex:personal": {"at": NOW.timestamp(), "pools": "no usage source: y"},
                                 "claude:personal": {"at": NOW.timestamp() - 7200, "pools": "no quota: z"}}
         work, personal, rule = cli.where_lines(NOW)
-        self.assertEqual(work, "work: none: use built-in subagents (the Agent tool), never --group personal")
+        self.assertTrue(work.startswith("work (work accounts first, then your own personal ones): codex:personal;"), work)
         self.assertTrue(personal.startswith("personal: codex:personal; not picked: claude:personal (this session's"),
                         personal)
         self.assertIn("Built-in subagents", rule)
@@ -254,32 +254,47 @@ class FailClass(unittest.TestCase):
 
 
 class WorkDelegation(unittest.TestCase):
-    """Work content goes only to work accounts, even on a personal machine whose machine.json still has the old
-    work_delegation: personal."""
+    """Work content: the work accounts first, then the user's own personal accounts, never another person's."""
 
     def setUp(self):
         self.saved = b.machine_facts, b.rows, b.caller
-        self.facts = {"profile": "personal", "work_delegation": "personal"}
+        self.facts = {"profile": "personal"}
         b.machine_facts = lambda: self.facts
         b.caller = lambda: ("claude", "claude:personal")
-        rows = [row(t) for t in ("agy:personal", "codex:personal", "claude:personal", "claude:personal2",
-                                 "agy:personal2", "codex:work")] + [row("claude:work", "metered")]
-        b.rows = lambda targets, now, *a, **k: [r for r in rows if r["target"] in targets]
+        self.rows = {t: row(t) for t in ("agy:personal", "codex:personal", "claude:personal", "claude:personal2",
+                                         "agy:personal2", "codex:personal2")}
+        b.rows = lambda targets, now, *a, **k: [self.rows[t] for t in targets if t in self.rows]
 
     def tearDown(self):
         b.machine_facts, b.rows, b.caller = self.saved
 
-    def test_work_never_goes_to_personal_accounts(self):
+    def test_without_work_accounts_work_goes_to_own_personal_accounts_never_another_persons(self):
         got, _ = cli.pick("work", 6, NOW)
-        self.assertFalse([t for t in got if b.TARGETS[t].group != "work"], got)
-        self.assertEqual(b.group_targets("work"), b.GROUPS["work"])
+        self.assertEqual(set(got), {"agy:personal", "codex:personal"})  # never claude:personal (own), never personal2
+        self.assertFalse([t for t in b.group_targets("work") if b.TARGETS[t].other])
 
-    def test_a_personal_machine_without_work_accounts_keeps_work_local(self):
-        # the Mac: personal accounts have room, the work ones aren't set up; work still never reaches personal ones
-        b.rows = lambda targets, now, *a, **k: [row(t) if b.TARGETS[t].group == "personal"
-                                                else row(t, "not set up (no login)") for t in targets]
-        self.assertEqual(cli.pick("work", 2, NOW)[0], [])  # run exits 3: built-in subagents
-        self.assertTrue(cli.pick("personal", 2, NOW)[0])  # the stub does offer usable personal accounts
+    def test_work_accounts_come_first_where_there_are_some(self):
+        self.rows.update({"codex:work": row("codex:work"), "claude:work": row("claude:work", "metered")})
+        self.assertEqual(set(cli.pick("work", 2, NOW)[0]), {"codex:work", "claude:work"})
+        self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:work"])
+        got, _ = cli.pick("work", 3, NOW)  # a third family only a personal account has
+        self.assertEqual(got[:2], ["codex:work", "claude:work"])
+        self.assertEqual(got[2:], ["agy:personal"])
+
+    def test_the_old_work_delegation_key_changes_nothing(self):
+        own = [t for t in b.GROUPS["personal"] if not b.TARGETS[t].other]
+        for value in (None, "work", "personal"):
+            self.facts["work_delegation"] = value
+            self.assertEqual(b.group_tiers("work"), [b.GROUPS["work"], own], value)
+
+    def test_one_hold_target_per_call_across_tiers(self):
+        self.rows.update({"codex:work": row("codex:work", "hold", why="pace"),
+                          "claude:work": row("claude:work", "blocked"),
+                          "agy:personal": row("agy:personal", "hold", why="pace"),
+                          "codex:personal": row("codex:personal", "blocked")})
+        got, notes = cli.pick("work", 3, NOW)
+        self.assertEqual(got, ["codex:work"])
+        self.assertEqual(sum(n.endswith(": one run only") for n in notes), 1, notes)
 
     def test_a_guessed_group_never_reaches_another_persons_account(self):
         saved = cli.shared_ok
@@ -290,14 +305,15 @@ class WorkDelegation(unittest.TestCase):
         got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=False)
         self.assertIn("claude:personal2", got)  # said to be personal: the owner-first rule decides
 
-    def test_where_lists_only_work_accounts_for_work(self):
+    def test_where_says_work_accounts_come_first(self):
         saved = b.load_cache, b.here
         self.addCleanup(lambda: (setattr(b, "load_cache", saved[0]), setattr(b, "here", saved[1])))
         b.here = lambda ts: list(ts)
         b.load_cache = lambda: {"codex:personal": {"at": NOW.timestamp(), "pools": "no quota: x"}}
         work = cli.where_lines(NOW)[0]
-        self.assertTrue(work.startswith("work: "), work)
-        self.assertNotIn(":personal", work)
+        self.assertTrue(work.startswith("work (work accounts first, then your own personal ones)"), work)
+        self.assertIn("codex:personal", work)
+        self.assertNotIn("personal2", work)
 
     def test_where_rechecks_an_old_failure_instead_of_giving_up(self):
         saved = b.load_cache, b.here
@@ -305,10 +321,10 @@ class WorkDelegation(unittest.TestCase):
         b.here = lambda ts: [t for t in ts if t in ("agy:personal", "codex:personal")]
         old = NOW.timestamp() - 600
         b.load_cache = lambda: {t: {"at": old, "pools": "logged out: x"} for t in ("agy:personal", "codex:personal")}
-        self.assertIn("none confirmed", cli.where_lines(NOW)[1])
+        self.assertIn("none confirmed", cli.where_lines(NOW)[0])
         b.load_cache = lambda: {t: {"at": old, "pools": "logged out: x", "hold_until": NOW.timestamp() + 60}
                                 for t in ("agy:personal", "codex:personal")}
-        self.assertIn("none: use built-in subagents", cli.where_lines(NOW)[1])
+        self.assertIn("none: use built-in subagents", cli.where_lines(NOW)[0])
 
 
 class StaleCopy(unittest.TestCase):
@@ -893,18 +909,17 @@ class Refusals(unittest.TestCase):
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home)
         env = {"HOME": home, "AGENT_DATA_GROUP": ""}
-        self.machine(home, profile="personal", work_delegation="personal")
-        for t in ("agy:personal2", "claude:personal2", "codex:personal", "agy:personal"):  # old work_delegation too
+        self.machine(home, profile="personal")
+        for t in ("agy:personal2", "claude:personal2"):
             p = self.run_cli("run", "--group", "work", "--target", t, "--prompt", "x", env=env)
             self.assertEqual(p.returncode, 2, (t, p.stderr))
             self.assertIn("does not take work content", p.stderr)
-        p = self.run_cli("run", "--group", "work", "--target", "codex:work", "--prompt", "x", env=env)
-        self.assertEqual(p.returncode, 3, p.stderr)  # no work account here: stays with the caller
-        self.assertIn("built-in subagents", p.stderr)
-        self.machine(home, profile="work")
-        p = self.run_cli("run", "--group", "work", "--target", "codex:personal", "--prompt", "x", env=env)
-        self.assertEqual(p.returncode, 2, p.stderr)
-        self.assertIn("does not take work content", p.stderr)
+        for profile in ("personal", "work"):  # the user's own accounts may take it: here not set up, so exit 3
+            self.machine(home, profile=profile)
+            for t in ("codex:work", "codex:personal"):
+                p = self.run_cli("run", "--group", "work", "--target", t, "--prompt", "x", env=env)
+                self.assertEqual(p.returncode, 3, (profile, t, p.stderr))
+                self.assertIn("built-in subagents", p.stderr)
         self.machine(home, profile="personal")  # auto with no signal: a guess, so no other person's account
         p = self.run_cli("run", "--group", "auto", "--target", "agy:personal2", "--prompt", "x", env=env)
         self.assertEqual(p.returncode, 2, p.stderr)

@@ -38,10 +38,10 @@ Exit 3 from run: no usable target: use your built-in subagents, never another gr
   and work data, `personal` otherwise. Work is a floor: `personal` is refused under a machine.json
   work_dirs folder, in a repository with a remote, submodule, superproject, enclosing repository or
   GitHub fork parent in work_orgs (or a fork gh cannot check), in a repository git cannot read,
-  and with AGENT_DATA_GROUP=work. Work content goes only to the work accounts, on every machine;
-  with none here, `run` exits 3 (use built-in subagents). `auto` decides from AGENT_DATA_GROUP and
-  that repository signal, refusing when they disagree; with neither, this machine's profile (none:
-  work), and then never another person's account. Another
+  and with AGENT_DATA_GROUP=work. Work content goes to the work accounts first, then to your own
+  personal accounts (a personal machine has no work ones), never another person's. `auto`
+  decides from AGENT_DATA_GROUP and that repository signal, refusing when they disagree; with
+  neither, this machine's profile (none: work), and then never another person's account. Another
   person's account also needs a personal_owners repository, AGENT_DATA_GROUP=personal (as the
   session was started, never set per command), or an explicit personal outside a repository with
   remotes for a prompt naming no repository's files.
@@ -440,8 +440,27 @@ def owner_ok(target, now):
 
 
 def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
-    """-> ([targets], [notes]). Best first; a shared account only after a fresh read says its owner has room, and at
-    most once; a `hold` target at most once and only when nothing better fills the slot."""
+    """-> ([targets], [notes]). Tier by tier (b.group_tiers: work accounts before personal ones for work content), a
+    later tier only for the slots an earlier one left empty."""
+    want = diverse or 1
+    picked, notes = [], []
+    for tier in b.group_tiers(group):
+        got, more = pick_tier(tier, diverse and want - len(picked), now, exclude_agy, exclude_shared,
+                              avoid={b.TARGETS[t].family for t in picked},
+                              allow_hold=not any(n.endswith(": one run only") for n in notes))  # one hold per call
+        picked += got
+        notes += [n for n in more if n not in notes and not n.startswith("fewer model families")]
+        if len(picked) >= want:
+            break
+    if diverse and len({b.TARGETS[t].family for t in picked}) < min(want, 3):
+        notes.append("fewer model families have room than asked for")
+    return picked, notes
+
+
+def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, avoid=(), allow_hold=True):
+    """-> ([targets], [notes]) from one tier. Best first; a shared account only after a fresh read says its owner has
+    room, and at most once; a `hold` target at most once and only when nothing better fills the slot. `avoid`: model
+    families an earlier tier already has, tried last."""
     cli, own = b.caller()
     notes = []
 
@@ -459,7 +478,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
             return True
         return r["verdict"] in USABLE
 
-    cands = [r for r in b.rows(b.here(b.group_targets(group)), now) if candidate(r)]
+    cands = [r for r in b.rows(b.here(targets), now) if candidate(r)]
     if own:
         notes.append(f"skipped {own}: this session's own account (use the Agent tool for that)")
     checked = {}
@@ -476,12 +495,12 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
 
     good = [r for r in cands if r["verdict"] != "hold"]
     # A Codex or agy caller can't tell which of its accounts it runs on: another family first spreads the load.
-    good.sort(key=lambda r: b.TARGETS[r["target"]].family == CLI_FAMILY.get(cli))
+    good.sort(key=lambda r: (b.TARGETS[r["target"]].family in avoid, b.TARGETS[r["target"]].family == CLI_FAMILY.get(cli)))
     holds = [r for r in cands if r["verdict"] == "hold"]
     n = diverse or 1
     picked = []
     if diverse:
-        for fam in FAMILY_ORDER[cli]:
+        for fam in sorted(FAMILY_ORDER[cli], key=lambda f: f in avoid):  # families an earlier tier lacks first
             for r in good:
                 if len(picked) < n and b.TARGETS[r["target"]].family == fam and ok(r):
                     picked.append(r["target"])
@@ -507,7 +526,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
         picked = kept
     if len(picked) < n and any(r["target"] in metered for r in good):
         notes.append(f"at most {METERED_MAX} org-billed (metered) runs per call")
-    if len(picked) < n and holds and (holds[0]["target"] not in metered
+    if allow_hold and len(picked) < n and holds and (holds[0]["target"] not in metered
                                       or sum(1 for t in picked if t in metered) < METERED_MAX):
         picked.append(holds[0]["target"])
         notes.append(f"{holds[0]['target']} is on hold ({holds[0]['why']}): one run only")
@@ -822,7 +841,8 @@ def where_lines(now):
             line = "none: use built-in subagents (the Agent tool)"
         if group == "work" and not usable:
             line += ", never --group personal"
-        out.append(f"{group}: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else "")
+        label = "work (work accounts first, then your own personal ones)" if group == "work" else group
+        out.append(f"{label}: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else "")
                    + (f"; not picked: {', '.join(extra)}" if extra else ""))
     out.append("Built-in subagents share your account and model: use them for small work, work that needs your "
                "context, or when delegate has no target; delegate for other model families or to spare your quota.")

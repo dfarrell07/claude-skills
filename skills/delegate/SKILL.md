@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.17.0
+version: 0.17.1
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -52,8 +52,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   Code session's own personal account (`~/.claude`, `~/.claude-per2`) is never picked: use the Agent tool for that. A
   work (Vertex) Claude session, or a Codex or agy caller, can't tell its own account and may get it; Codex and agy
   callers get another family first. `budget` rows name the model each would run.
-- **Work content goes only to work accounts**, on every machine. Where there are none (a personal machine), `--group
-  work` exits 3: keep the work local with built-in subagents, never `--group personal`.
+- **Work content** goes to the work accounts first, then to your own personal accounts (on a personal machine, which
+  has no work accounts, only those), and never to another person's. `delegate where` shows the order.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): use your built-in subagents (the Agent tool),
   which run on your own account and may handle the same data. Don't retry, and for work content never switch to
   `--group personal`.
