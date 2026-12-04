@@ -844,7 +844,8 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.saved_env = {v: os.environ.pop(v, None) for v in ("DELEGATE_ALLOW_SUBAGENTS", "CLAUDE_CODE_USE_VERTEX",
-                                                               "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY")}
+                                                               "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY",
+                                                               "CLAUDE_CODE_SUBAGENT_MODEL")}
         self.saved_resolve, self.group = cli.resolve_group, "work"
         cli.resolve_group = lambda asked, cwd: (self.group, None)
 
@@ -866,7 +867,7 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
         self.on_pace()
         for kind, model in ((None, "sonnet"), ("general-purpose", "sonnet"), ("Explore", "haiku")):
             decision, new, note = self.steer(**({"subagent_type": kind} if kind else {}))
-            self.assertEqual((decision, new["model"]), ("allow", model), kind)
+            self.assertEqual((decision, new["model"]), ("steer", model), kind)
             self.assertEqual(new["prompt"], "review it", "the rest of the input is kept")
             self.assertIn(f"runs on {model}", note)
             self.assertIn("model opus", note)
@@ -880,19 +881,31 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
     def test_a_named_model_is_always_kept(self):
         for model in ("opus", "sonnet", "claude-opus-5-5"):
             got = self.steer(model=model)
-            self.assertEqual(got[0], "allow", model)
+            self.assertEqual(got[0], "note", model)
             self.assertIsNone(got[1], "the input is not rewritten")
             self.assertIn("delegate run --group auto --prompt-file F", got[2])
         self.on_pace()
         self.assertIsNone(self.steer(model="opus"), "on pace: nothing to add")
 
-    def test_never_a_fork_or_a_custom_agents_own_model(self):
-        self.assertIsNone(self.steer(subagent_type="fork"))
-        self.assertIsNone(self.steer(subagent_type="fork", model="haiku"))
+    def test_a_fork_or_a_custom_agents_own_model_is_never_rewritten(self):
+        for fork in ({"subagent_type": "fork"}, {"subagent_type": "fork", "model": "haiku"}):
+            decision, new, note = self.steer(**fork)
+            self.assertEqual((decision, new), ("note", None), "a fork keeps the parent's model whatever it names")
+            self.assertIn("whole context", note)
         got = self.steer(subagent_type="my-reviewer")  # its definition's model is its author's choice
-        self.assertEqual((got[0], got[1]), ("allow", None))
+        self.assertEqual((got[0], got[1]), ("note", None))
         self.on_pace()
         self.assertIsNone(self.steer(subagent_type="my-reviewer"))
+        self.assertIsNone(self.steer(subagent_type="fork"))
+
+    def test_the_subagent_model_setting_is_kept_where_claude_code_applies_it(self):
+        os.environ["CLAUDE_CODE_SUBAGENT_MODEL"] = "haiku"
+        self.assertIsNone(self.steer(), "general-purpose follows the setting (haiku): not rewritten, no note")
+        self.assertEqual(self.steer(subagent_type="Explore")[1]["model"], "haiku", "Explore ignores the setting")
+        self.assertEqual(self.steer(subagent_type="Plan")[1]["model"], "sonnet", "so does Plan")
+        self.verdicts["claude:personal"] = ("blocked", None, "week at 2%")
+        self.assertIsNone(self.steer(), "it runs on haiku: never refused")
+        self.assertEqual(self.steer(subagent_type="Plan")[0], "deny")
 
     def test_behind_pace_adds_the_delegate_pointer_with_room_in_this_group_only(self):
         _, new, note = self.steer()
@@ -915,7 +928,7 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
         self.assertEqual(cli.subagent_gate(self.HOOK, NOW), why)
         self.assertIsNone(self.steer(model="haiku"), "a haiku subagent is never refused")
         self.assertEqual(self.steer(subagent_type="Explore")[1]["model"], "haiku")
-        self.assertIsNone(self.steer(subagent_type="fork"), "a fork is never refused or steered")
+        self.assertEqual(self.steer(subagent_type="fork", model="haiku")[0], "deny", "a fork runs on the spent model")
         self.group = "personal"
         for t in ("agy:personal", "codex:personal"):
             self.verdicts[t] = ("blocked", None, "week empty")
@@ -935,7 +948,7 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
         self.verdicts["claude:personal2"] = ("hold", 0.55, "week")
         b.caller = lambda: ("claude", "claude:personal2")
         self.assertIsNone(self.steer())
-        b.caller = lambda: ("codex", "codex:personal")
+        b.caller = lambda: ("codex", "claude:personal")  # a codex shell that inherited CLAUDECODE=1
         self.assertIsNone(self.steer())
 
     def test_a_group_delegate_would_refuse_still_gets_its_model(self):
@@ -961,12 +974,14 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
             self.assertEqual(hook(json.dumps(self.HOOK)), "", "never inside a delegated run")
         with unittest.mock.patch.object(cli, "nested", lambda: False):
             got = json.loads(hook(json.dumps(self.HOOK)))["hookSpecificOutput"]
-            self.assertEqual((got["hookEventName"], got["permissionDecision"]), ("PreToolUse", "allow"))
+            self.assertEqual(got["hookEventName"], "PreToolUse")
+            self.assertNotIn("permissionDecision", got, "never approves a call: the session's own rules still apply")
             self.assertEqual(got["updatedInput"]["model"], "sonnet")
             self.assertIn("delegate run", got["additionalContext"])
             named = {**self.HOOK, "tool_input": {**self.HOOK["tool_input"], "model": "opus"}}
             got = json.loads(hook(json.dumps(named)))["hookSpecificOutput"]
             self.assertNotIn("updatedInput", got)
+            self.assertNotIn("permissionDecision", got)
             self.verdicts["claude:personal"] = ("blocked", None, "week at 2%")
             got = json.loads(hook(json.dumps(named)))["hookSpecificOutput"]
             self.assertEqual(got["permissionDecision"], "deny")
@@ -975,6 +990,27 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
             self.verdicts["claude:personal"] = ("ok", 1.1, "week")
             self.assertEqual(hook(json.dumps(named)), "")
 
+
+class SteerOffline(AutoGroup):
+    def test_the_hook_never_asks_gh(self):
+        cli.fork_owners = self.saved[2]  # the real one, with gh replaced by a tripwire
+        saved_run, saved_forks = cli.subprocess.run, cli.FORKS
+        def run(args, *a, **k):
+            if args and args[0] == "gh":
+                raise AssertionError("gh called from the hook")
+            return saved_run(args, *a, **k)
+        cli.subprocess.run, cli.FORKS = run, os.path.join(self.tmp, "forks.json")
+        self.addCleanup(setattr, cli.subprocess, "run", saved_run)
+        self.addCleanup(setattr, cli, "FORKS", saved_forks)
+        repo = self.repo("git@github.com:me/x.git")  # a fork check would need gh: unknown, so work
+        fixture = NudgeFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        hook = {"tool_name": "Agent", "tool_input": {"prompt": "p"}, "cwd": repo}
+        decision, new, note = cli.subagent_steer(hook, NOW)
+        self.assertEqual(new["model"], "sonnet")
+        self.assertIn("work: codex:work", note)
+        self.assertFalse(cli.OFFLINE, "reset after the hook")
 
 class ReadOnlySearch(unittest.TestCase):
     def rgs(self, *args, cwd):

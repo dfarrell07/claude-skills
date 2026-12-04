@@ -31,9 +31,11 @@ delegate nudge                              one line when your own pool is behin
 delegate report [--days N] [--json]         where this Claude home's tokens went (main vs subagents, models, context
                                             size and growth, compactions, hook steers, delegate runs); default 7 days
 delegate subagent-gate                      the plugin's PreToolUse hook: an unnamed Explore runs on haiku and an
-                                            unnamed general-purpose on sonnet (Plan too while behind pace); a named
-                                            model is kept; behind pace it adds a pointer to `delegate run`; refused
-                                            only while your own pool is spent; DELEGATE_ALLOW_SUBAGENTS=1 lifts it
+                                            unnamed general-purpose on sonnet, unless CLAUDE_CODE_SUBAGENT_MODEL
+                                            (which Explore ignores) picks one (Plan: sonnet while behind pace); a
+                                            named model and a fork's model are kept; behind pace it adds a pointer
+                                            to `delegate run`; it never approves a call, and refuses one only while
+                                            your own pool is spent; DELEGATE_ALLOW_SUBAGENTS=1 lifts it
 delegate group [--dir D] [--strict]         work or personal: what `run --group auto` decides there (for launchers;
                                             --strict exits 4 when personal is not confirmed there)
 delegate budget [--json] [--fresh]          who has room, what resets when (cached 5 min)
