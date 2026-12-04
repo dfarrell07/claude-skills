@@ -90,7 +90,8 @@ DELEGATE_SHARED_OK=1 DELEGATE_MODEL=opus DELEGATE_EFFORT=max DELEGATE_MAX_USD=50
   bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" "$tmp/out-shared" >/dev/null
 args=$(cat "$STUB_LOG.args")
 if [[ $args == *"--max-budget-usd 1 "* && $args == *"--model sonnet "* && $args == *"--effort low "* &&
-      $args != *opus* && $args == *"--tools Read,Grep,Glob,WebFetch,WebSearch"* ]]
+      $args != *opus* && $args == *"--tools Read,Grep,Glob,Bash,WebFetch,WebSearch"* &&
+      $args == *"Bash(ls:*)"* && $args == *"/rgs:*)"* && $args != *dangerously* && $args != *" Bash "* ]]
 then echo "ok   shared caps cannot be raised"; else echo "FAIL shared caps: $args"; fail=1; fi
 DELEGATE_SHARED_OK=1 DELEGATE_MAX_USD=0.25 bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 \
   "$tmp/prompt" "$tmp/out-shared" >/dev/null
