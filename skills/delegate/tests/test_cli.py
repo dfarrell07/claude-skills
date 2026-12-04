@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -253,7 +254,8 @@ class FailClass(unittest.TestCase):
 
 
 class WorkDelegation(unittest.TestCase):
-    """A machine whose work_delegation is personal sends work content to the user's own personal accounts."""
+    """Work content goes only to work accounts, even on a personal machine whose machine.json still has the old
+    work_delegation: personal."""
 
     def setUp(self):
         self.saved = b.machine_facts, b.rows, b.caller
@@ -267,10 +269,17 @@ class WorkDelegation(unittest.TestCase):
     def tearDown(self):
         b.machine_facts, b.rows, b.caller = self.saved
 
-    def test_work_goes_to_own_personal_accounts_never_another_persons(self):
+    def test_work_never_goes_to_personal_accounts(self):
         got, _ = cli.pick("work", 6, NOW)
-        self.assertEqual(set(got), {"agy:personal", "codex:personal"})  # never claude:personal (own), never personal2
-        self.assertEqual(set(b.group_targets("work")), {"agy:personal", "codex:personal", "claude:personal"})
+        self.assertFalse([t for t in got if b.TARGETS[t].group != "work"], got)
+        self.assertEqual(b.group_targets("work"), b.GROUPS["work"])
+
+    def test_a_personal_machine_without_work_accounts_keeps_work_local(self):
+        # the Mac: personal accounts have room, the work ones aren't set up; work still never reaches personal ones
+        b.rows = lambda targets, now, *a, **k: [row(t) if b.TARGETS[t].group == "personal"
+                                                else row(t, "not set up (no login)") for t in targets]
+        self.assertEqual(cli.pick("work", 2, NOW)[0], [])  # run exits 3: built-in subagents
+        self.assertTrue(cli.pick("personal", 2, NOW)[0])  # the stub does offer usable personal accounts
 
     def test_a_guessed_group_never_reaches_another_persons_account(self):
         saved = cli.shared_ok
@@ -281,20 +290,14 @@ class WorkDelegation(unittest.TestCase):
         got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=False)
         self.assertIn("claude:personal2", got)  # said to be personal: the owner-first rule decides
 
-    def test_anything_but_personal_keeps_work_on_work_accounts(self):
-        for value in (None, "work", "Personal", ["personal"]):
-            self.facts["work_delegation"] = value
-            self.assertEqual(b.group_targets("work"), b.GROUPS["work"], value)
-
-    def test_where_says_where_work_data_goes(self):
+    def test_where_lists_only_work_accounts_for_work(self):
         saved = b.load_cache, b.here
         self.addCleanup(lambda: (setattr(b, "load_cache", saved[0]), setattr(b, "here", saved[1])))
         b.here = lambda ts: list(ts)
         b.load_cache = lambda: {"codex:personal": {"at": NOW.timestamp(), "pools": "no quota: x"}}
         work = cli.where_lines(NOW)[0]
-        self.assertTrue(work.startswith("work data (to your own personal accounts on this machine"), work)
-        self.assertIn(": codex:personal", work)  # the personal targets, read for work content
-        self.assertNotIn("personal2", work)
+        self.assertTrue(work.startswith("work: "), work)
+        self.assertNotIn(":personal", work)
 
     def test_where_rechecks_an_old_failure_instead_of_giving_up(self):
         saved = b.load_cache, b.here
@@ -302,10 +305,49 @@ class WorkDelegation(unittest.TestCase):
         b.here = lambda ts: [t for t in ts if t in ("agy:personal", "codex:personal")]
         old = NOW.timestamp() - 600
         b.load_cache = lambda: {t: {"at": old, "pools": "logged out: x"} for t in ("agy:personal", "codex:personal")}
-        self.assertIn("none confirmed", cli.where_lines(NOW)[0])
+        self.assertIn("none confirmed", cli.where_lines(NOW)[1])
         b.load_cache = lambda: {t: {"at": old, "pools": "logged out: x", "hold_until": NOW.timestamp() + 60}
                                 for t in ("agy:personal", "codex:personal")}
-        self.assertIn("none: use built-in subagents", cli.where_lines(NOW)[0])
+        self.assertIn("none: use built-in subagents", cli.where_lines(NOW)[1])
+
+
+class StaleCopy(unittest.TestCase):
+    def tree(self, root, version):
+        d = os.path.join(root, "skills", "delegate")
+        os.makedirs(os.path.join(d, "scripts"))
+        with open(os.path.join(d, "SKILL.md"), "w") as f:
+            f.write(f"---\nname: delegate\nversion: {version}\n---\n")
+        cli_path = os.path.join(d, "scripts", "delegate-cli")
+        with open(cli_path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(cli_path, 0o755)
+        return cli_path
+
+    def test_a_cached_copy_hands_over_to_a_newer_marketplace_clone(self):
+        home = os.path.realpath(tempfile.mkdtemp())  # macOS's temp root is behind a symlink
+        self.addCleanup(shutil.rmtree, home)
+        plugins = os.path.join(home, ".claude", "plugins")
+        cached = self.tree(os.path.join(plugins, "cache", "claude-skills", "claude-skills", "fd70d270c165"), "0.4.0")
+        clone = self.tree(os.path.join(plugins, "marketplaces", "claude-skills"), "0.16.2")
+        self.assertEqual(cli.newer_copy(cached), clone)
+        self.assertIsNone(cli.newer_copy(clone))  # the clone itself runs
+        self.assertIsNone(cli.newer_copy(os.path.join(home, "src", "claude-skills", "delegate-cli")))  # a checkout
+        with open(os.path.join(os.path.dirname(os.path.dirname(clone)), "SKILL.md"), "w") as f:
+            f.write("version: 0.3.9\n")
+        self.assertIsNone(cli.newer_copy(cached))  # never to an older one
+        self.assertEqual(cli.skill_version(cached), (0, 4, 0))
+
+    def test_the_run_records_the_callers_own_session(self):
+        saved = b.caller
+        self.addCleanup(setattr, b, "caller", saved)
+        env = {"CLAUDE_CODE_SESSION_ID": "claude-1", "CODEX_THREAD_ID": "codex-1"}
+        with unittest.mock.patch.dict(os.environ, env):
+            b.caller = lambda: ("codex", None)  # a Codex started from a Claude shell sees both
+            self.assertEqual(cli.caller_session(), "codex-1")
+            b.caller = lambda: ("claude", "claude:personal")
+            self.assertEqual(cli.caller_session(), "claude-1")
+            b.caller = lambda: ("agy", "claude:personal")  # an agy started from a Claude shell
+            self.assertEqual(cli.caller_session(), "")
 
 
 class AutoGroup(unittest.TestCase):
@@ -443,6 +485,17 @@ class AutoGroup(unittest.TestCase):
             self.assertEqual(self.group(d), "work", d)
             with self.assertRaises(SystemExit):
                 self.group(d, "personal")
+
+    def test_an_empty_git_directory_above_is_no_repository(self):
+        # Codex's sandbox leaves an empty .git in /tmp and $TMPDIR while it runs a command
+        plain = os.path.join(self.tmp, "scratch", "notes")
+        os.makedirs(plain)
+        os.mkdir(os.path.join(self.tmp, ".git"))
+        self.assertFalse(cli.git_marker_above(plain))
+        self.assertEqual(self.group(plain), "personal")  # this machine's profile, as with no .git at all
+        with open(os.path.join(self.tmp, ".git", "HEAD"), "w") as f:
+            f.write("ref: refs/heads/main\n")
+        self.assertTrue(cli.git_marker_above(plain))
 
     def test_the_search_for_a_repository_stops_at_a_mount_point(self):
         outer = self.repo("git@github.com:me/home.git")  # a home directory kept in git, with ~/src mounted below it
@@ -712,10 +765,9 @@ class AutoGroup(unittest.TestCase):
 
 class Nudge(unittest.TestCase):
     def setUp(self):
-        self.saved = b.caller, b.load_cache, b.judge, b.machine_profile, b.work_delegation
+        self.saved = b.caller, b.load_cache, b.judge, b.machine_profile
         b.caller = lambda: ("claude", "claude:personal")
         b.machine_profile = lambda: "work"
-        b.work_delegation = lambda: "work"
         stamp = NOW.timestamp()
         week = [{"name": "week", "left": 33.0, "window": 7 * 86400, "reset": stamp + 4 * 86400 + 5 * 3600, "model": None}]
         self.cache = {t: {"at": stamp - 60, "pools": week} for t in ("claude:personal", "agy:personal", "codex:personal")}
@@ -727,7 +779,7 @@ class Nudge(unittest.TestCase):
         b.judge = lambda t, pools, now, own=None: self.verdicts[t]
 
     def tearDown(self):
-        b.caller, b.load_cache, b.judge, b.machine_profile, b.work_delegation = self.saved
+        b.caller, b.load_cache, b.judge, b.machine_profile = self.saved
 
     def test_silent_when_the_callers_pool_is_on_pace(self):
         self.verdicts["claude:personal"] = ("ok", 1.1, "week")
@@ -842,10 +894,13 @@ class Refusals(unittest.TestCase):
         self.addCleanup(shutil.rmtree, home)
         env = {"HOME": home, "AGENT_DATA_GROUP": ""}
         self.machine(home, profile="personal", work_delegation="personal")
-        for t in ("agy:personal2", "claude:personal2", "codex:work"):
+        for t in ("agy:personal2", "claude:personal2", "codex:personal", "agy:personal"):  # old work_delegation too
             p = self.run_cli("run", "--group", "work", "--target", t, "--prompt", "x", env=env)
             self.assertEqual(p.returncode, 2, (t, p.stderr))
             self.assertIn("does not take work content", p.stderr)
+        p = self.run_cli("run", "--group", "work", "--target", "codex:work", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 3, p.stderr)  # no work account here: stays with the caller
+        self.assertIn("built-in subagents", p.stderr)
         self.machine(home, profile="work")
         p = self.run_cli("run", "--group", "work", "--target", "codex:personal", "--prompt", "x", env=env)
         self.assertEqual(p.returncode, 2, p.stderr)
