@@ -42,7 +42,8 @@ fi
 shared=''; [[ $target == claude:personal2 ]] && shared=1
 [[ -z $shared || ${DELEGATE_SHARED_OK:-} == 1 ]] || {
   echo "refusing $target: a shared account is started only by \`delegate run\`, which checks its owner's headroom" >&2; exit 2; }
-[[ -z $shared || -z ${DELEGATE_WRITE:-} ]] || { echo "refusing $target: shared-account runs are read-only" >&2; exit 2; }
+[[ $target != *:personal2 || -z ${DELEGATE_WRITE:-} ]] || {
+  echo "refusing $target: another person's account runs read-only" >&2; exit 2; }
 out=${3:-$(mktemp "${TMPDIR:-/tmp}/delegate-${tool}-${account}-XXXXXX.md")}
 err="$out.err"
 mkdir -p "$(dirname "$out")"
@@ -87,7 +88,7 @@ fi
 # either (nor git's gh credential helper): children never push or comment. The claude branch sets what its own
 # account needs.
 vertex_project=${ANTHROPIC_VERTEX_PROJECT_ID:-} vertex_region=${CLOUD_ML_REGION:-} vertex_adc=${GOOGLE_APPLICATION_CREDENTIALS:-}
-while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$)' || true)
+while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GITHUB_PERSONAL_ACCESS_TOKEN$|GITLAB_TOKEN$|GL_TOKEN$)' || true)
 nogh=$HOME/.cache/delegate/no-gh
 mkdir -p "$nogh" && chmod 700 "$nogh"
 export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0

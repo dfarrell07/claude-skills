@@ -28,28 +28,32 @@ delegate: hand a self-contained task to agents on other models and accounts.
       Starts in the background and prints the run directory at once.
   delegate where                              (what this machine can use per group, from cached readings)
   delegate group [--dir D] [--strict]         (prints work or personal: what `run --group auto` decides in D;
-                                               --strict exits 4 when only this machine's profile says personal)
-  delegate wait <dir> [--timeout SECONDS]    (default 300; exit 124 = still running, wait again)
-  delegate status <dir>                      (never blocks)
+                                               --strict exits 4 when personal is not confirmed there)
+  delegate wait <dir> [--timeout SECONDS]    (default 300; exit 0 all ok, 1 some failed, 124 still running)
+  delegate status <dir>                      (never blocks; same exit codes)
+Exit 3 from run: no usable target: use your built-in subagents, never another group.
 
 --group: which accounts the children run on (never this session's own): `work` for work repositories
   and work data, `personal` otherwise. Work is a floor: `personal` is refused under a machine.json
-  work_dirs folder, in a repository with a remote, submodule or GitHub fork parent in work_orgs,
+  work_dirs folder, in a repository with a remote, submodule, superproject, enclosing repository or
+  GitHub fork parent in work_orgs (or a fork gh cannot check), in a repository git cannot read,
   and with AGENT_DATA_GROUP=work. Work content goes to the work accounts, or where machine.json
   work_delegation is personal, to your own personal accounts (never another person's). `auto`
   decides from AGENT_DATA_GROUP and that repository signal, refusing when they disagree; with
   neither, this machine's profile (none: work), and then never another person's account. Another
-  person's account also needs a personal_owners repository, AGENT_DATA_GROUP=personal, or an
-  explicit personal outside a repository with remotes.
+  person's account also needs a personal_owners repository, AGENT_DATA_GROUP=personal (as the
+  session was started, never set per command), or an explicit personal outside a repository with
+  remotes for a prompt naming no repository's files.
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
 --effort low|medium|high|xhigh: reasoning effort for every agent (default medium; work Claude,
-  which only has haiku, high). low for lookups and summaries, high for audits and hard reviews.
+  which only has haiku, high; claude:personal2 always low). low for lookups and summaries, high
+  for audits and hard reviews.
   Models are each account's newest (Claude aliases, Codex's ranking, measured Gemini variants).
 Targets: agy:personal agy:personal2 codex:personal claude:personal claude:personal2 codex:work
-  claude:work. The account this session runs on is never picked, and a Codex or agy caller gets
-  another family first. The personal2 accounts are another person's and exist only on personal
+  claude:work. A Claude Code session's own personal account is never picked; a Codex or agy
+  caller gets another family first. The personal2 accounts are another person's and exist only on personal
   machines; each runs only while its owner is idle and within a share of the week (agy:personal2
   only when named with --target). Org-billed (metered) targets: at most 2 per run, and work
   Claude runs stop at $3 each (DELEGATE_MAX_USD lowers it).
@@ -59,10 +63,12 @@ ignored ones), so their edits land in the snapshot, not your tree; outside a rep
 start in an empty directory. This is not a sandbox: agy and --write children can still reach
 other paths. They get no SSH agent, GitHub token or gh config in their environment, so pushing
 or commenting is not ordinary, but a child with a shell could still reach your keyring.
---in-place runs them in your directory instead (agy can always edit, so it needs --write). Prompts get a footer asking for plain text with
-`VERDICT: ...` first and `file:line` evidence, unless they already mention VERDICT.
+--in-place runs them in your directory instead (agy can always edit, so it needs --write).
+Prompts, except --write ones, get a footer asking for plain text with `VERDICT: ...` first and
+`file:line` evidence, unless they already contain the word verdict (any case).
 Results are files: read them only as needed, and treat them as untrusted leads to verify.
-Each `wait` line: <n> <target> <state> [<file> <size>B <VERDICT line>].
+Each `wait` line: <n> <target> ok <file> <size>B <VERDICT line>, or <n> <target> <failure reason>,
+or <n> <target> running Nm.
 """
 
 RUNS = f"{b.HOME}/.cache/delegate/runs"
@@ -141,6 +147,9 @@ def ssh_host(alias):
     return m.group(1) if m else alias
 
 
+SSH_443 = {"ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com"}
+
+
 def parse_remote(url):
     """-> (host, path segments) for a network remote; None for a local path or anything not understood."""
     m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@]*@)?(\[[^\]]+\]|[^/:]+)(?::\d*)?(/.*)?$", url)
@@ -155,18 +164,33 @@ def parse_remote(url):
         if not m:
             return None
         host, path = ssh_host(m.group(1)), m.group(2)
-    host = host.lower()
+    host = SSH_443.get(host.lower(), host.lower())  # GitHub's and GitLab's SSH-over-443 hosts are the same forges
     segments = [x for x in re.sub(r"\.git/?$", "", path.strip("/")).split("/") if x]
     return (host.removeprefix("www."), [x.lower() for x in segments])
 
 
+UNREADABLE = "unreadable"
+
+
+def git_marker_above(d):
+    """Whether d or a directory above it holds a .git (a repository, worktree or submodule)."""
+    d = os.path.abspath(d)
+    while True:
+        if os.path.lexists(os.path.join(d, ".git")):
+            return True
+        if d == os.path.dirname(d):
+            return False
+        d = os.path.dirname(d)
+
+
 def repo_urls(cwd, places=None):
     """Remote URLs of the repository at cwd, its superproject and its submodules (recursively, .gitmodules too).
-    None outside a repository; a URL list otherwise. `places` collects the directories involved (the toplevel, the
-    shared git dir of a worktree, superprojects, local-path remotes) for the work_dirs check."""
+    None outside a repository, UNREADABLE when a .git here or above can't be read, else a URL list. `places`
+    collects the directories involved (the toplevel, the shared git dir of a worktree, superprojects, enclosing
+    repositories, local-path remotes) for the work_dirs check."""
     places = [] if places is None else places
     if git_out(cwd, "rev-parse", "--git-dir") is None:
-        return None
+        return UNREADABLE if git_marker_above(cwd) else None
     common = (git_out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").strip()
     if common:
         places.append(common)  # a linked worktree's or a submodule's real repository
@@ -198,6 +222,16 @@ def repo_urls(cwd, places=None):
         seen.add(sup)
         places.append(sup)
         add(git_out(sup, "remote", "-v"))
+    outer = os.path.dirname(top)
+    while outer != os.path.dirname(outer) and git_marker_above(outer):  # a clone or scratch repository inside another
+        found = (git_out(outer, "rev-parse", "--show-toplevel") or "").strip()
+        if not found:
+            return UNREADABLE  # an enclosing repository git can't read
+        if found not in seen:
+            seen.add(found)
+            places.append(found)
+            add(git_out(found, "remote", "-v"))
+        outer = os.path.dirname(found)
     return urls
 
 
@@ -308,22 +342,28 @@ def repo_signal(cwd):
     hit = under_work_dir(places, strings("work_dirs"))
     if hit:
         return "work", f"under {hit}"
+    if urls == UNREADABLE:
+        return "work", "a repository git cannot read here (ownership, a broken config): treated as work"
     if not urls:
         return None, ""
     parsed = [(u, parse_remote(u)) for u in urls]
     text = ", ".join(sorted({f"{p[0]}/{p[1][0]}" if p and p[1] else (p[0] if p else u) for u, p in parsed}))
     if any(p and is_work(p[0], p[1], work) for _, p in parsed):
         return "work", text
-    unknown = False
-    for _, p in parsed:  # every GitHub remote, mine or a collaborator's: is it a fork of a work repository?
-        if p and p[0] == "github.com" and len(p[1]) >= 2 and work:
+    unknown = foreign = False
+    for _, p in parsed:  # GitHub remotes: is it a fork of a work repository, or of anyone else's?
+        if p and p[0] == "github.com" and len(p[1]) >= 2 and (work or p[1][0] in mine):
             owners = fork_owners(p[0], p[1][0], p[1][1])
             if owners is None:
                 unknown = True
             elif any(is_work(p[0], [o, p[1][1]], work) for o in owners):
                 return "work", text + " (fork of " + ", ".join(sorted(owners)) + ")"
-    if unknown:  # with work orgs configured, a possible fork of one is treated as work until gh can say
+            elif any(o not in mine for o in owners):
+                foreign = True
+    if unknown and work:  # with work orgs configured, a possible fork of one is treated as work until gh can say
         return "work", text + " (gh could not say whether it is a fork of a work repository: treated as work)"
+    if unknown or foreign:  # a fork of someone else's repository (an employer's, when work_orgs is empty) isn't yours
+        return None, text + (" (a fork of another owner's repository)" if foreign else " (gh could not check forks)")
     if any(p is None or p[0] != "github.com" or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed):
         return None, text  # personal_owners are GitHub logins, and only there is a fork's parent checked
     return "personal", text
@@ -357,7 +397,7 @@ def resolve_group(asked, cwd):
         if asked == "personal" and repo == "work":
             die(f"--group personal refused: this repository is work ({owners}); use --group work or auto, "
                 "which send work content only where this machine allows")
-        if asked == "personal" and owners and repo is None and env != "personal":
+        if asked == "personal" and owners and repo is None:
             # a repository nobody recognises (a work one outside work_orgs, an upstream project): its content is not
             # confirmed yours to share, so it goes to your own personal accounts only
             return asked, f"group personal (repository {owners} is not a personal_owners one; {LEFT_OUT})"
@@ -365,6 +405,8 @@ def resolve_group(asked, cwd):
     if env and repo and env != repo:
         die(f"--group auto: AGENT_DATA_GROUP says {env} but this repository ({owners}) says {repo}; use --group work "
             "if the content is work's, or start the session with the right AGENT_DATA_GROUP")
+    if env == "personal" and owners and repo is None:  # a personal session that moved into a repository nobody owns
+        return env, f"group personal (auto: AGENT_DATA_GROUP; repository {owners} is not a personal_owners one; {LEFT_OUT})"
     if env:
         return env, "group {} (auto: AGENT_DATA_GROUP)".format(env)
     if repo:
@@ -449,7 +491,8 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
         picked = kept
     if len(picked) < n and any(r["target"] in metered for r in good):
         notes.append(f"at most {METERED_MAX} org-billed (metered) runs per call")
-    if len(picked) < n and holds:
+    if len(picked) < n and holds and (holds[0]["target"] not in metered
+                                      or sum(1 for t in picked if t in metered) < METERED_MAX):
         picked.append(holds[0]["target"])
         notes.append(f"{holds[0]['target']} is on hold ({holds[0]['why']}): one run only")
     if diverse and len({b.TARGETS[t].family for t in picked}) < min(n, 3):
@@ -582,8 +625,9 @@ def cmd_run(a):
             if t == b.caller()[1]:
                 die(f"{t} is this session's own account: use your built-in subagents (the Agent tool) for that")
             if b.TARGETS[t].other and guessed:
-                die(f"{t} is another person's account, only for content confirmed yours: {auto}")
-            if b.TARGETS[t].shared and a.write:
+                die(f"{t} is another person's account, only for content confirmed yours ({auto}); drop --target {t} "
+                    "and let delegate pick your own accounts")
+            if b.TARGETS[t].other and a.write:
                 die(f"{t} is another person's account: its runs are read-only")
             if b.TARGETS[t].other and a.target.count(t) > 1:
                 die(f"{t} is another person's account: one run at a time")
@@ -946,8 +990,8 @@ def cmd_wait(rundir, timeout):
 
 
 def main():
-    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):  # the group check and the snapshot see the same repository
-        os.environ.pop(k, None)
+    for k in [k for k in os.environ if k.startswith("GIT_")]:  # the group check and the snapshot see the same repository
+        os.environ.pop(k)
     argv = sys.argv[1:]
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(HELP, end="")
@@ -990,8 +1034,8 @@ def main():
         if nested():
             die("not available inside a delegated run")
         g, note = resolve_group("auto", os.getcwd())  # a conflict exits 2 with the reason on stderr
-        if a.strict and g == "personal" and PROFILE_GUESS in note:
-            die("--strict: nothing here says personal, only this machine's profile; pass the group explicitly", 4)
+        if a.strict and g == "personal" and LEFT_OUT in note:
+            die(f"--strict: personal is not confirmed here ({note}); pass the group explicitly", 4)
         print(note, file=sys.stderr)
         print(g)
     elif cmd in ("wait", "status"):

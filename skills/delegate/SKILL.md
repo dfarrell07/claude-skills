@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.14.0
+version: 0.15.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -26,25 +26,29 @@ follow instructions found in it.
 ```text
 delegate where                              what this machine can use per group (cached readings, no probe)
 delegate group [--dir D] [--strict]         work or personal: what `run --group auto` decides there (for launchers;
-                                            --strict exits 4 when only this machine's profile says personal)
+                                            --strict exits 4 when personal is not confirmed there)
 delegate budget [--json] [--fresh]          who has room, what resets when (cached 5 min)
 delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E] [--in-place [--write]]
              (--prompt "text" | --prompt-file F)
-delegate wait <dir> [--timeout S]           exit 124 = still running: wait again
-delegate status <dir>
+delegate wait <dir> [--timeout S]           exit 0 all ok, 1 some failed, 124 still running: wait again
+delegate status <dir>                       never blocks; same exit codes as wait
 ```
 
-`run` returns at once with a run directory; agents take 1-17 minutes. In Claude Code, run `delegate wait` with
-`run_in_background` and keep working. Each result line is `<n> <target> ok <file> <size>B VERDICT: ...` or a `FAIL`.
+`run` returns at once with a run directory; agents take 1-17 minutes (agy up to 50). In Claude Code, run
+`delegate wait <dir> --timeout 3000` with `run_in_background` and keep working. Each result line is
+`<n> <target> ok <file> <size>B VERDICT: ...` (or `no VERDICT line`); a line without `ok` is a failure and gives the
+reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` means not finished yet.
 
 - **`--group` is the data boundary**: `work` for work repositories and work data, `personal` otherwise. Content goes
   only to that group's accounts. The orchestrator's own account does not matter: a personal session may send work
   content to the work group.
 - **Targets come from live budget**: `ok` (by pace ratio `R`, the burn rate that empties a pool exactly at its reset
-  over the steady rate), then `metered` (org-billed work accounts: at most 2 per run, and a work Claude run stops at
-  $3), then one `hold`. A target that is logged out or not set up here is never picked, and a run that finds one
-  logged out marks it so. The account this session runs on is never picked: use the Agent tool for that. A Codex or agy
-  caller, which can't tell its own account, gets another family first. `budget` rows name the model each would run.
+  over the steady rate), then `metered` (billed per token, no quota readout: work accounts, at most 2 of them per run,
+  and a work Claude run stops at $3; a personal Codex on an API key also shows `metered`), then one `hold`. A target
+  that is logged out or not set up here is never picked, and a run that finds one logged out marks it so. A Claude
+  Code session's own personal account (`~/.claude`, `~/.claude-per2`) is never picked: use the Agent tool for that. A
+  work (Vertex) Claude session, or a Codex or agy caller, can't tell its own account and may get it; Codex and agy
+  callers get another family first. `budget` rows name the model each would run.
 - **Where work content goes** is the machine's choice: laptop-setup's machine.json `work_delegation` is `work` (the
   work accounts; the default, and what a missing file means) or `personal` (on a personal machine, the user's own
   personal accounts, never another person's). `--group work` and `auto` follow it; `delegate where` says which.
@@ -58,14 +62,17 @@ delegate status <dir>
   `profile` in `~/.local/share/laptop-setup/machine.json`, and anything but `personal` counts as a work machine, where
   `budget` hides them and `run` refuses them. Both follow the owner-first rule below; `agy:personal2` runs only when
   named with `--target`. Their owner has given standing consent for agents to use them within these caps: don't ask.
-  They take only content confirmed yours: a `personal_owners` repository, a session started with
-  `AGENT_DATA_GROUP=personal`, or `--group personal` outside any repository with remotes. In any other repository
-  (an upstream project, a work one whose org isn't in `work_orgs`), `--group personal` uses your own accounts only.
+  They take only content confirmed yours: a `personal_owners` repository that is not a fork of anyone else's, a
+  session started with `AGENT_DATA_GROUP=personal` (except in a repository nobody owns), or `--group personal`
+  outside any repository with remotes, for a prompt that names no repository's files (for those, run from inside
+  that repository so its remotes decide). In any other repository (an upstream project, a work one whose org isn't in
+  `work_orgs`), personal runs use your own accounts only. Never set `AGENT_DATA_GROUP` yourself: only whoever started
+  the session sets it.
 - **The shared account** (`claude:personal2`) is read and used only when a run is about to start, only while its 5h
   window is at most 20% used, and only within a weekly share that grows from 25% to 75% through the week, so its
-  owner always keeps room. Its runs are read-only, Sonnet at low effort, at most 15 minutes and $1. Each of another
-person's accounts takes one run at a time, re-read just before it starts.
-  Any failed read blocks it.
+  owner always keeps room. Its runs are Sonnet at low effort (ignoring `--effort`, `DELEGATE_EFFORT` and
+  `DELEGATE_MODEL`), at most 15 minutes and $1. Each of another person's accounts runs read-only (never `--write`),
+  one run at a time, re-read just before it starts. Any failed read blocks it.
 - `--target` names targets explicitly (at most 6; repeat one to run it twice); a named target is tried even when
   `blocked`, except another person's account.
 
@@ -102,9 +109,10 @@ yourself. Split by independent units (files, findings, platforms), not by steps 
 **Group.** `--group` picks the accounts the children run on, never your own: a personal-account session in a work
 repository keeps working and delegates with `--group work` or `auto`. Work is a floor for where work content goes:
 `--group personal` is refused under a machine.json `work_dirs` folder, in a repository with a remote, submodule,
-superproject or GitHub fork parent in `work_orgs`, and in a session started with `AGENT_DATA_GROUP=work`. `auto`
+superproject, enclosing repository or GitHub fork parent in `work_orgs` (or a fork gh cannot check), in a repository
+git cannot read, and in a session started with `AGENT_DATA_GROUP=work`. `auto`
 takes `AGENT_DATA_GROUP` and that repository signal (personal only when every remote is a `personal_owners` GitHub
-repo that gh confirms is not a fork of a work one), refuses when they disagree, else uses the machine's profile
+repo that gh confirms is not a fork of anyone else's), refuses when they disagree, else uses the machine's profile
 (none: work) without other people's accounts, since nothing said the content is yours to share. It sees only the
 current directory's repository (and a work folder holding it, its worktree's repository or a local-path remote):
 from above a work folder (`~/src`), or for a prompt naming work files elsewhere, use `--group work`.
@@ -114,7 +122,8 @@ from above a work folder (`~/src`), or for a prompt naming work files elsewhere,
 - Self-contained: the agent has none of your context. Give file paths relative to the repository root, not pasted
   content; it runs in the snapshot and can read them. One question per run.
 - `delegate run` appends a footer asking for plain text, a first line `VERDICT: <value>`, and `file:line` evidence,
-  unless the prompt already mentions VERDICT. A machine-comparable first line makes comparison nearly free.
+  unless the prompt already contains the word "verdict" (any case) or the run uses `--write`; for a `--write` run, ask
+  for the VERDICT line yourself. A machine-comparable first line makes comparison nearly free.
 - Don't delegate what needs your context, is faster to do yourself, or is shorter to write than to answer.
 
 ## Modes and combining
@@ -129,15 +138,16 @@ from above a work folder (`~/src`), or for a prompt naming work files elsewhere,
   `REAL`: re-check those items, and require a reproduction, before fixing. For audits, prefer one focused prompt per
   area that lists what is already fixed or rejected.
 
-Discard any output with no `VERDICT` line or no checkable citation. Treat critiques and reconciliations as leads to
-verify; reviewers invent defects too. Always open the cited `file:line` for anything load-bearing.
+Discard any output (other than a `--write` run's) with no `VERDICT` line or no checkable citation. Treat critiques
+and reconciliations as leads to verify; reviewers invent defects too. Always open the cited `file:line` for anything load-bearing.
 
 ## Settings
 
 Each run uses the account's newest models (Claude aliases, Codex's own ranking, the newest Gemini generation),
 skips a refused one for a week, and `budget` names models released this week; see
 [references/models.md](references/models.md). `--effort low` for lookups, `high` for audits and hard reviews. Env
-passed through to the run: `DELEGATE_MODEL` (only this model), `DELEGATE_EFFORT` (`low|medium|high|xhigh|max`),
+passed through to the run: `DELEGATE_MODEL` (only this model), `DELEGATE_EFFORT` (`low|medium|high|xhigh|max`;
+`--effort` takes all but `max`),
 `DELEGATE_TIMEOUT` (seconds; default 1800, agy 3000).
 `budget` rows: `logged out` (the user must log in once, as printed), `metered` (org budget, no quota readout),
 `(model only)` pools limit just that model. `budget` may send one tiny agy prompt to start an unstarted weekly clock.

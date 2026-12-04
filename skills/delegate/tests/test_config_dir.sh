@@ -67,9 +67,9 @@ chmod +x "$tmp/bin/codex"
 mkdir -p "$tmp/home/.codex-personal"
 CLAUDECODE=1 CLAUDE_CODE_MESSAGING_TOKEN=secret CLAUDE_CODE_SESSION_ID=s ANTHROPIC_VERTEX_PROJECT_ID=p \
   CODEX_THREAD_ID=t ANTIGRAVITY_AGENT=1 DELEGATE_SHARED_OK=1 OPENAI_API_KEY=k CODEX_API_KEY=k SSH_AUTH_SOCK=/s \
-  GH_TOKEN=g GITHUB_TOKEN=g \
+  GH_TOKEN=g GITHUB_TOKEN=g GITHUB_PERSONAL_ACCESS_TOKEN=g GITLAB_TOKEN=g \
   bash "$root/skills/delegate/scripts/delegate.sh" codex:personal "$tmp/prompt" "$tmp/out-env" >/dev/null
-leaked=$(grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|OPENAI_)|^(CODEX_THREAD_ID|DELEGATE_SHARED_OK|CODEX_API_KEY|SSH_AUTH_SOCK|GH_TOKEN|GITHUB_TOKEN)$' "$tmp/out-env" || true)
+leaked=$(grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|OPENAI_)|^(CODEX_THREAD_ID|DELEGATE_SHARED_OK|CODEX_API_KEY|SSH_AUTH_SOCK|GH_TOKEN|GITHUB_TOKEN|GITHUB_PERSONAL_ACCESS_TOKEN|GITLAB_TOKEN)$' "$tmp/out-env" || true)
 if [[ -z $leaked ]] && grep -qx DELEGATE_DEPTH "$tmp/out-env" && grep -qx GH_CONFIG_DIR "$tmp/out-env" &&
    grep -q '^delegate=.*/nodelegate/delegate$' "$tmp/out-env"
 then echo "ok   child env carries no session and cannot delegate"; else echo "FAIL child env: ${leaked//$'\n'/ }"; fail=1; fi
