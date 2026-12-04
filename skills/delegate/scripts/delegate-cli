@@ -742,9 +742,12 @@ def nudge_line(now):
     verdict, r, why = b.judge(own, pools, now, own)
     if not (verdict in ("hold", "blocked") or (r is not None and r < NUDGE_PACE)):
         return None
-    pool = next((p for p in pools if p.name == why), None) or min(pools, key=lambda p: p.left, default=None)
-    tight = (f"your {own} {pool.name} pool is at {pool.left:.0f}%"
-             + (f" with {b.until(pool.reset, now)} to reset" if pool.reset else "") if pool else f"your {own} pool")
+    pool = next((p for p in pools if p.name == why), None)  # the pool the pace verdict came from, if it names one
+    if pool:
+        tight = (f"your {own} {pool.name} pool is at {pool.left:.0f}%"
+                 + (f" with {b.until(pool.reset, now)} to reset" if pool.reset else "") + ", behind pace")
+    else:  # blocked, or near a floor: judge's own reason says which limit
+        tight = f"your {own} pool is {verdict}: {why}"
     room = []
     for group in ("work", "personal"):
         names = []
@@ -760,7 +763,7 @@ def nudge_line(now):
         if names:
             room.append(f"{group}: {', '.join(names)}")
     where = "; ".join(room) if room else "nothing usable read recently (`delegate where` shows more)"
-    return (f"delegate: {tight}, behind pace ({verdict}, R={'-' if r is None else f'{r:.2f}'}). Room: {where}. Send "
+    return (f"delegate: {tight} ({verdict}, R={'-' if r is None else f'{r:.2f}'}). Room: {where}. Send "
             "panels, reviews, audits and self-contained side tasks through `delegate run --group auto --prompt-file F`"
             " (built-in subagents spend your own pool).")
 

@@ -744,6 +744,12 @@ class Nudge(unittest.TestCase):
         self.assertNotIn("claude:personal ", line.split("Room:")[1])  # never offers the caller's own account
         self.assertIn("delegate run --group auto", line)
 
+    def test_a_blocked_pool_gives_judges_reason_not_another_pool(self):
+        self.verdicts["claude:personal"] = ("blocked", None, "5h window at 5%, under the 25% floor")
+        line = cli.nudge_line(NOW)
+        self.assertIn("blocked: 5h window at 5%", line)
+        self.assertNotIn("behind pace", line)
+
     def test_silent_when_unknown_or_stale(self):
         b.caller = lambda: ("codex", None)
         self.assertIsNone(cli.nudge_line(NOW))
