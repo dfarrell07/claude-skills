@@ -242,10 +242,11 @@ def agy_env(account):
 
 
 def kill_group(proc):
-    """The whole process group: the npm `codex` is a node wrapper whose child would keep the pipe open."""
+    """The whole process group: the npm `codex` is a node wrapper whose child would keep the pipe open. A group that
+    has already exited is gone: Linux says ESRCH, macOS says EPERM."""
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 

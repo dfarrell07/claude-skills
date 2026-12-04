@@ -178,6 +178,18 @@ class Shared(unittest.TestCase):
         self.assertEqual((env["KEEP_ME"], env["CODEX_HOME"]), ("1", "/h"))
 
 
+class Run(unittest.TestCase):
+    def test_a_probe_that_already_exited_still_gives_its_output_on_macos(self):
+        # macOS answers killpg on a group whose processes have all exited with EPERM, not ESRCH: every agy probe there
+        # read "error: PermissionError" although agy had answered.
+        def eperm(pgid, sig):
+            raise PermissionError(1, "Operation not permitted")
+        saved = b.os.killpg
+        self.addCleanup(setattr, b.os, "killpg", saved)
+        b.os.killpg = eperm
+        self.assertEqual(b.run([sys.executable, "-c", "print('usage 42%')"], timeout=20), "usage 42%\n")
+
+
 class Order(unittest.TestCase):
     def test_verdict_then_ratio(self):
         got = b.order([("a", "hold", 0.5, ""), ("b", "ok", 1.1, ""), ("c", "blocked", None, ""),
