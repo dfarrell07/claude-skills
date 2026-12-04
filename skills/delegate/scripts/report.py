@@ -10,7 +10,7 @@ import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-# $ per million tokens: input, output, cache write (5 min), cache read
+# $ per million tokens: input, output, cache write (5 min; 1-hour writes cost 2x input, added in cost()), cache read
 PRICES = {"opus": (4, 20, 5, 0.20), "sonnet": (2, 10, 2.5, 0.10), "haiku": (0.10, 0.50, 0.125, 0.01),
           "fable": (4, 20, 5, 0.20)}
 KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
@@ -25,7 +25,13 @@ def family(model):
 
 def cost(model, u):
     p = PRICES.get(family(model), PRICES["opus"])
-    return sum((u.get(k, 0) or 0) * v for k, v in zip(KEYS, p)) / 1e6
+    return sum((u.get(k, 0) or 0) * v for k, v in zip(KEYS, p)) / 1e6 + hour_writes(u) * p[0] * 0.75 / 1e6
+
+
+def hour_writes(u):
+    """Cache writes with the 1-hour lifetime: 2x the input rate, not the 1.25x the 5-minute price in PRICES."""
+    c = u.get("cache_creation")
+    return (c.get("ephemeral_1h_input_tokens") or 0) if isinstance(c, dict) else 0
 
 
 def context(u):
@@ -103,6 +109,7 @@ def collect(home, since):
                 p = PRICES.get(family(msg.get("model")), PRICES["opus"])
                 for k, v in zip(KEYS, p):
                     s["parts"][k] += (u.get(k, 0) or 0) * v / 1e6
+                s["parts"]["cache_creation_input_tokens"] += hour_writes(u) * p[0] * 0.75 / 1e6
                 x = context(u)
                 s["ctx"].append(x)
                 if x > 200_000:
