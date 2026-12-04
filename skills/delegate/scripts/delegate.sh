@@ -114,8 +114,10 @@ fi
 if [[ -z $model && -n ${DELEGATE_AVOID_MODELS:-} && ${#models[@]} -gt 1 ]]; then
   front=() back=()
   for m in "${models[@]}"; do
-    hit=''
-    for a in $DELEGATE_AVOID_MODELS; do [[ $m == *"$a"* ]] && hit=1; done
+    hit='' lm=$(tr '[:upper:]' '[:lower:]' <<<"$m")
+    while IFS= read -r a; do  # one name per line; exact, or a family prefix
+      [[ -n $a && ( $lm == "$a" || $lm == "$a"-* ) ]] && hit=1
+    done < <(tr '[:upper:]' '[:lower:]' <<<"$DELEGATE_AVOID_MODELS")
     if [[ -n $hit ]]; then back+=("$m"); else front+=("$m"); fi
   done
   models=(${front[@]+"${front[@]}"} ${back[@]+"${back[@]}"})
@@ -130,7 +132,7 @@ trap '{ [[ -z $tpid ]] || { kill -TERM "$tpid" 2>/dev/null; wait "$tpid"; }; } |
 run() { timeout "$timeout_s" "$@" & tpid=$!; local rc=0; wait "$tpid" || rc=$?; tpid=''; return "$rc"; }
 
 launch() {
-local model=$1
+local model=$1 cprompt=''  # each try starts from the task's own prompt
 rm -f "$out" "$err"
 case $tool in
   agy)
@@ -176,7 +178,7 @@ case $tool in
     else  # read-only: Glob and Grep can come back empty, so rgs (ripgrep without its program-running flags) and ls too
       opts+=(--tools "Read,Grep,Glob,Bash,WebFetch,WebSearch" --permission-mode dontAsk
              --allowedTools "Read Grep Glob WebFetch WebSearch Bash($here/rgs:*) Bash(ls:*)")
-      prompt="To list and search files, use \`$here/rgs\` (ripgrep: \`rgs --files\`, \`rgs -n PATTERN\`) and \`ls\` through Bash; the Glob and Grep tools can return nothing here.
+      cprompt="To list and search files, use \`$here/rgs\` (ripgrep: \`rgs --files\`, \`rgs -n PATTERN\`) and \`ls\` through Bash; the Glob and Grep tools can return nothing here.
 
 $prompt"
     fi
@@ -202,7 +204,7 @@ $prompt"
       personal2) export CLAUDE_CODE_USE_VERTEX=0 CLAUDE_CONFIG_DIR=$HOME/.claude-per2 ;;
       *) unsupported "unknown account" ;;
     esac
-    run claude -p "${opts[@]}" -- "$prompt" </dev/null >"$out" 2>"$err" ;;
+    run claude -p "${opts[@]}" -- "${cprompt:-$prompt}" </dev/null >"$out" 2>"$err" ;;
 esac || { rc=$?; echo "delegate: $tool ${model:-default} exited $rc" >>"$err"; return 1; }
 # Some CLIs exit 0 and write API/quota errors to stdout as the "answer"; a signed-out agy prints its login prompt.
 # Signed out, agy exits 0 with its login prompt as the whole reply: a short reply that starts with it, never an answer
@@ -254,5 +256,5 @@ if [[ -z $ok ]]; then
   false
 fi
 rm -f "$err"
-echo "model: ${m:-default}"
+echo "delegate-model: ${m:-default}"
 echo "$out $(wc -c <"$out")B"

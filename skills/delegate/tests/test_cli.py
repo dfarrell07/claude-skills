@@ -978,7 +978,7 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
             self.assertNotIn("permissionDecision", got, "never approves a call: the session's own rules still apply")
             self.assertEqual(got["updatedInput"]["model"], "sonnet")
             self.assertIn("delegate run", got["additionalContext"])
-            named = {**self.HOOK, "tool_input": {**self.HOOK["tool_input"], "model": "opus"}}
+            named = {**self.HOOK, "tool_input": {**self.HOOK["tool_input"], "model": "Opus"}}
             got = json.loads(hook(json.dumps(named)))["hookSpecificOutput"]
             self.assertNotIn("updatedInput", got)
             self.assertNotIn("permissionDecision", got)
@@ -1032,9 +1032,11 @@ class ModelMix(Pick):
     def test_a_panel_slot_starts_at_its_familys_next_model(self):
         self.assertEqual([cli.rung_of(["agy:personal", "codex:personal", "agy:personal"], i) for i in (1, 2, 3)],
                          [0, 0, 1])
-        self.assertEqual([cli.rung_of(["codex:work", "codex:personal"], i) for i in (1, 2)], [0, 1],
-                         "two Codex accounts are one family: the second gets the next model")
-        self.assertEqual(cli.rung_of(["nope:x", "nope:x"], 2), 0)
+        self.assertEqual([cli.rung_of(["codex:work", "codex:personal"], i) for i in (1, 2)], [0, 0],
+                         "two Codex accounts list different models: each keeps its best")
+        self.assertEqual([cli.rung_of(["codex:work", "codex:work"], i) for i in (1, 2)], [0, 1])
+        self.assertEqual([cli.rung_of(["claude:personal", "claude:personal2"], i) for i in (1, 2)], [0, 1],
+                         "Claude accounts share aliases")
 
     def test_a_model_whose_own_limit_is_tight_is_tried_last(self):
         stamp = NOW.timestamp()

@@ -219,11 +219,18 @@ first_model() {  # <what> <want> [VAR=value ...]
   : >"$STUB_LOG.model"
   out=$(env "$@" bash "$root/skills/delegate/scripts/delegate.sh" claude:personal "$tmp/prompt" "$tmp/out-rung" 2>/dev/null) || true
   got=$(head -n1 "$STUB_LOG.model")
-  if [[ $got == "$want" && $out == *"model: $want"* ]]; then echo "ok   $what"; else echo "FAIL $what: ran $got, said: $out"; fail=1; fi
+  if [[ $got == "$want" && $out == *"delegate-model: $want"* ]]; then echo "ok   $what"; else echo "FAIL $what: ran $got, said: $out"; fail=1; fi
 }
 first_model "a single run starts at the account's first model" sonnet
 first_model "a panel's second Claude slot starts at the next model" opus DELEGATE_RUNG=1
 first_model "the rung wraps around the list" sonnet DELEGATE_RUNG=2
 first_model "a model whose own limit is tight goes last" opus DELEGATE_AVOID_MODELS=sonnet
+first_model "avoiding ignores case" opus DELEGATE_AVOID_MODELS=SONNET
+first_model "avoiding matches whole names, not substrings" sonnet DELEGATE_AVOID_MODELS=sonn
 first_model "DELEGATE_MODEL wins over the rung" haiku DELEGATE_RUNG=1 DELEGATE_MODEL=haiku
+# A fallback model gets the task's own prompt, not one with the read-only preamble added twice.
+stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; done; [ "$m" = sonnet ] && exit 1; for a in "$@"; do last=$a; done; printf "%s" "$last" | grep -c "To list and search files"'
+out=$(bash "$root/skills/delegate/scripts/delegate.sh" claude:personal "$tmp/prompt" "$tmp/out-dup" 2>/dev/null) || true
+if [[ $(cat "$tmp/out-dup" 2>/dev/null) == 1 ]]; then echo "ok   the fallback model's prompt has one preamble"
+else echo "FAIL fallback prompt: $(cat "$tmp/out-dup" 2>/dev/null) $out"; fail=1; fi
 exit $fail
