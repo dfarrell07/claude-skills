@@ -514,7 +514,8 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
 
     good = [r for r in cands if r["verdict"] != "hold"]
     # A Codex or agy caller can't tell which of its accounts it runs on: another family first spreads the load.
-    good.sort(key=lambda r: (b.TARGETS[r["target"]].family in avoid, b.TARGETS[r["target"]].family == CLI_FAMILY.get(cli)))
+    good.sort(key=lambda r: (b.TARGETS[r["target"]].family in avoid, b.TARGETS[r["target"]].family == CLI_FAMILY.get(cli)
+                             or b.TARGETS[r["target"]].tool == cli))  # an agy caller may itself run a Claude model
     holds = [r for r in cands if r["verdict"] == "hold"]
     n = diverse or 1
     picked = []
@@ -740,8 +741,8 @@ def cmd_run(a):
             die(no_target(a.group, why), 3)
     if auto:
         notes.insert(0, auto)
-    if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].tool for t in targets}) > 1:
-        notes.append("DELEGATE_MODEL ignored: the targets run different CLIs")
+    if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].kind for t in targets}) > 1:
+        notes.append("DELEGATE_MODEL ignored: the targets run different CLIs or model families")
     spare = own_spare(now) if (a.diverse or 0) > 1 and not a.write and not a.chain else None
     if spare:
         notes.append(spare)
@@ -762,7 +763,7 @@ def cmd_run(a):
             f.write(prompt)
         plan = {"targets": targets, "chain": a.chain, "write": a.write, "workdir": workdir, "group": a.group,
                 "caller": b.caller()[0], "started": now.timestamp(), "from": os.getcwd(), "session": caller_session(),
-                "keep_model": len({b.TARGETS[t].tool for t in targets}) == 1, "effort": a.effort}
+                "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort}
         write_json(f"{rundir}/plan.json", plan)
         with open(f"{rundir}/supervisor.log", "w") as log:
             proc = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_supervise", rundir],
@@ -850,7 +851,9 @@ def nudge_parts(now):
             v = b.judge(t, got, now)[0]
             if v not in USABLE:
                 continue
-            left = min((p.left for p in got), default=None) if not isinstance(got, str) else None
+            tt = b.TARGETS[t]
+            left = min((p.left for p in got if b.routed(tt.tool, p, tt.family)), default=None) \
+                if not isinstance(got, str) else None
             names.append(t + (f" {left:.0f}%" if left is not None else f" ({v})"))
         if names:
             room.append(f"{group}: {', '.join(names)}")
@@ -1009,7 +1012,9 @@ def record_unusable(results, now):
     own markers count, never words in a child's output."""
     for r in results:
         if not r["ok"] and r["target"] in b.TARGETS and r["line"].startswith(("signin failed: ", "unsupported: ")):
-            b.mark_unusable(r["target"], "logged out: a run failed: " + r["line"][:120], now)
+            t = b.TARGETS[r["target"]]
+            for twin in [x for x in b.TARGETS.values() if (x.tool, x.account) == (t.tool, t.account)]:  # one login
+                b.mark_unusable(twin.id, "logged out: a run failed: " + r["line"][:120], now)
 
 
 def fail_class(line):

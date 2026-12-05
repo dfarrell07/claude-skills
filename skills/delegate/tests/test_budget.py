@@ -397,5 +397,17 @@ class AgyClaude(unittest.TestCase):
         self.assertEqual([p.name for p in (gem, cl) if b.routed("agy", p, "claude")], ["Claude/GPT week"])
         self.assertEqual([p.name for p in (gem, cl) if b.routed("agy", p)], ["Gemini week"])
 
+    def test_an_unstarted_pool_with_a_zero_reset_survives_the_cache(self):
+        now = datetime.now(timezone.utc)
+        cl = b.Pool("Claude/GPT week", 100.0, timedelta(days=7), datetime.fromtimestamp(0, timezone.utc))
+        back = b.from_json(json.loads(json.dumps(b.to_json([cl]))))
+        self.assertEqual(b.judge("agy-claude:personal", back, now)[0], "ok")
+
+    def test_no_claude_pool_read_means_no_run(self):
+        gem = b.Pool("Gemini week", 31.0, timedelta(days=7), None)
+        self.assertEqual(b.judge("agy-claude:personal", [gem], datetime.now(timezone.utc))[0],
+                         "no Claude/GPT pool reported")
+        self.assertEqual(b.TARGETS["agy-claude:personal"].kind, "agy-claude")
+
 if __name__ == "__main__":
     unittest.main()
