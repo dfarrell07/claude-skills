@@ -51,8 +51,9 @@ A failed model falls through to the next candidate; the last error is what `FAIL
   `claude-opus-5-5-{low,medium,high}`, `claude-sonnet-5-5-{low,medium,high}`, and `gemini-pro-orchestrator*` agents.
 - Pass either a suffixed id alone, or the base name plus `--effort` (the default does the latter). A suffixed id plus
   `--effort` errors.
-- `claude-*` through agy spends Google-side tokens on a Claude model, but it is the same family as a Claude
-  orchestrator, so its errors correlate with yours. Prefer Gemini for diversity.
+- `claude-*` through agy (the `agy-claude:personal` target) spends agy's Claude/GPT pools, not your Claude
+  subscription: it is a panel's Claude slot. It is still the same family as a Claude orchestrator, so its errors
+  correlate with yours; panels fill Gemini and GPT slots first for a Claude caller.
 - `personal2` keeps its login in `~/.gemini-per2` (the null DBUS address disables the shared keyring); `delegate
   budget` says when either account is logged out.
 - Measured 2026-12-02: "reply ok" at low effort took hydrogen 11 s, neon 19 s, carbon 57 s (hydrogen starts the
