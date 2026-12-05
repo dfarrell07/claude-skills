@@ -673,6 +673,9 @@ def judge(target, pools, now, own=None, learned=None):
     return ("surge", r, hot) if hot and verdict == "ok" else (verdict, r, why)
 
 
+LOGIN_PROBLEMS = ("logged out", "not set up")  # a read can't fix these: only a login can
+
+
 def renew_due(target, c, now):
     """Whether `budget` should read another person's account again to notice a surge: only from an old reading of a
     week that is still running (a read after its reset would start the owner's next week) and that could surge by now
@@ -684,11 +687,15 @@ def surge_possible(target, c, now, second=False):
     """Whether a fresh read of another person's account could say surge, judged from its cached reading `c` without
     a request: the week left and an open 5h window's left only fall, so a reading that can't surge (or can't start a
     run in a surge) at this moment rules it out; so does a lapsed week, a hold, another machine, or the caller's own."""
-    if not c or not isinstance(c.get("pools"), list) or c.get("hold_until", 0) > now.timestamp():
+    if not c or c.get("hold_until", 0) > now.timestamp():
         return False
     if not available(target) or target == caller()[1]:
         return False
-    pools = from_json(c["pools"])
+    # after a failed read, its last good pools: a passed reset reads as full (fresh), and the next read decides
+    got = c.get("pools") if isinstance(c.get("pools"), list) else c.get("last")
+    if not isinstance(got, list):
+        return False
+    pools = from_json(got)
     if second and any(p.left < SURGE_SECOND_5H for p in (fresh(p, now) for p in pools)
                       if p.window <= H5 and p.model is None and p.reset is not None):
         return False  # a second run at once needs SURGE_SECOND_5H of the 5h window
@@ -720,7 +727,12 @@ def readings(targets, now, refresh=False, probe_shared=(), renew_shared=False):
                     pair = window_week(mine(got))
                     hot = surge(mine(got), now, ratio_of(t, learned), learned.get("on"))
                     learned["on"] = pair[1].reset.timestamp() if hot else None
-                cache[t] = {"at": stamp, "pools": to_json(got), **({"ratio": learned} if learned else {})}
+                # A failed read (a 5h limit, say) keeps the last good pools: without them a shared account's next
+                # surge read would never be judged possible, and its error would stand for good
+                last = old.get("pools") if isinstance(old.get("pools"), list) else old.get("last")
+                keep = isinstance(got, str) and not got.startswith(LOGIN_PROBLEMS) and last
+                cache[t] = {"at": stamp, "pools": to_json(got), **({"ratio": learned} if learned else {}),
+                            **({"last": last} if keep else {})}
         save_cache(cache)
         for t in want:
             got = from_json(cache[t]["pools"])
