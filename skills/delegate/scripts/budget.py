@@ -704,6 +704,11 @@ def surge_possible(target, c, now, second=False):
     return judge(target, pools, now, None, c.get("ratio"))[0] == "surge"
 
 
+def unmade(t):
+    """claude:personal2 is optional: with no home here it is not enabled on this machine, and is never read."""
+    return t == "claude:personal2" and not os.path.isdir(f"{HOME}/.claude-per2")
+
+
 def readings(targets, now, refresh=False, probe_shared=(), renew_shared=False):
     """{target: (pools or status, age in seconds)}. Cached readings younger than CACHE_TTL are reused unless
     `refresh`. A shared account is never read here unless named in `probe_shared` (each read is a real request on
@@ -712,6 +717,8 @@ def readings(targets, now, refresh=False, probe_shared=(), renew_shared=False):
     want = []
     for t in targets:
         c = cache.get(t)
+        if unmade(t):  # a local check, no request
+            continue
         if TARGETS[t].shared:  # renew_shared: an old reading is renewed while a surge is possible (one haiku probe)
             if t in probe_shared or renew_shared and renew_due(t, c, now):
                 want.append(t)
@@ -744,7 +751,9 @@ def readings(targets, now, refresh=False, probe_shared=(), renew_shared=False):
     out = {}
     for t in targets:
         c = cache.get(t)
-        if c is None:
+        if unmade(t):
+            out[t] = ("not set up (~/.claude-per2 missing)", None)
+        elif c is None:
             out[t] = ("unread: a shared account is read only when a run is about to use it", None)
         else:
             out[t] = (from_json(c["pools"]), stamp - c["at"])
