@@ -36,7 +36,7 @@ class Pick(unittest.TestCase):
         self.saved = b.rows, b.caller, cli.shared_ok, b.machine_profile
         b.machine_profile = lambda: "personal"
         self.shared = (True, "shared: fine")
-        cli.shared_ok = lambda t, now: self.shared
+        cli.shared_ok = lambda t, now, need_surge=False: self.shared
         self.as_caller("claude", "claude:personal")
 
     def tearDown(self):
@@ -91,7 +91,7 @@ class Pick(unittest.TestCase):
 
     def test_shared_account_read_as_unavailable_is_not_reread_at_once(self):
         calls = []
-        cli.shared_ok = lambda t, now: calls.append(t) or (True, "")
+        cli.shared_ok = lambda t, now, need_surge=False: calls.append(t) or (True, "")
         self.readings([row("agy:personal"), row("claude:personal2", "logged out: x", age=60)])
         self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "agy:personal"])
         self.assertEqual(calls, [])
@@ -99,10 +99,30 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "claude:personal2"])
         self.assertEqual(calls, ["claude:personal2"])
 
+    def test_surging_shared_account_takes_work_content_on_a_personal_machine(self):
+        asked = []
+        cli.shared_ok = lambda t, now, need_surge=False: asked.append((t, need_surge)) or (True, "surge: x")
+        self.readings([row("codex:work", "metered", None), row("claude:personal2", "surge")])
+        self.assertEqual(cli.pick("work", 0, NOW)[0], ["claude:personal2"])
+        self.assertEqual(asked, [("claude:personal2", True)], "a fresh read must still say surge")
+        asked.clear()
+        self.readings([row("codex:work", "metered", None), row("claude:personal2", "ok")])
+        self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:work"])
+        self.assertEqual(asked, [], "outside a surge work content never reaches it")
+        b.machine_profile = lambda: "work"
+        self.readings([row("codex:work", "metered", None), row("claude:personal2", "surge")])
+        self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:work"], "never on a work machine")
+
+    def test_surging_account_goes_first_but_a_panel_keeps_its_families(self):
+        self.readings([row("agy:personal", r=2), row("codex:personal", r=2), row("claude:personal2", "surge")])
+        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["claude:personal2"])
+        self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "codex:personal"])
+        self.assertIn("claude:personal2", cli.pick("personal", 3, NOW)[0])
+
     def test_work_machine_never_offers_another_persons_accounts(self):
         b.machine_profile = lambda: "work"
         calls = []
-        cli.shared_ok = lambda t, now: calls.append(t) or (True, "")
+        cli.shared_ok = lambda t, now, need_surge=False: calls.append(t) or (True, "")
         self.readings([row("agy:personal"), row("agy:personal2", r=0.1), row("claude:personal2", "unread: x")])
         self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal"] * 3)
         self.assertEqual(calls, [])
@@ -306,7 +326,7 @@ class WorkDelegation(unittest.TestCase):
     def test_a_guessed_group_never_reaches_another_persons_account(self):
         saved = cli.shared_ok
         self.addCleanup(setattr, cli, "shared_ok", saved)
-        cli.shared_ok = lambda t, now: (True, "owner idle")
+        cli.shared_ok = lambda t, now, need_surge=False: (True, "owner idle")
         got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=True)
         self.assertFalse([t for t in got if b.TARGETS[t].other], got)
         got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=False)
@@ -799,7 +819,7 @@ class NudgeFixture:
         self.verdicts = {"claude:personal": ("hold", 0.55, "week"), "agy:personal": ("ok", 1.2, "week"),
                          "codex:personal": ("hold", 0.7, "30d"), "codex:work": ("metered", None, ""),
                          "claude:work": ("metered", None, "")}
-        b.judge = lambda t, pools, now, own=None: self.verdicts[t]
+        b.judge = lambda t, pools, now, own=None, learned=None: self.verdicts[t]
 
     def tearDown(self):
         b.caller, b.load_cache, b.judge, b.machine_profile = self.saved
@@ -1151,10 +1171,17 @@ class Refusals(unittest.TestCase):
         self.addCleanup(shutil.rmtree, home)
         env = {"HOME": home, "AGENT_DATA_GROUP": ""}
         self.machine(home, profile="personal")
-        for t in ("agy:personal2", "claude:personal2"):
-            p = self.run_cli("run", "--group", "work", "--target", t, "--prompt", "x", env=env)
-            self.assertEqual(p.returncode, 2, (t, p.stderr))
-            self.assertIn("does not take work content", p.stderr)
+        p = self.run_cli("run", "--group", "work", "--target", "agy:personal2", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("does not take work content", p.stderr)
+        # The shared account takes work content only in a surge, which a fresh read decides: none here
+        p = self.run_cli("run", "--group", "work", "--target", "claude:personal2", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("not started", p.stderr)
+        self.machine(home, profile="work")  # never on a work machine
+        p = self.run_cli("run", "--group", "work", "--target", "claude:personal2", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.machine(home, profile="personal")
         for profile in ("personal", "work"):  # the user's own accounts may take it: here not set up, so exit 3
             self.machine(home, profile=profile)
             for t in ("codex:work", "codex:personal"):

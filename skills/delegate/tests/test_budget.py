@@ -409,5 +409,75 @@ class AgyClaude(unittest.TestCase):
                          "no Claude/GPT pool reported")
         self.assertEqual(b.TARGETS["agy-claude:personal"].kind, "agy-claude")
 
+class Surge(unittest.TestCase):
+    """Use it or lose it: a week that only hard use of its remaining 5h windows can spend."""
+
+    def test_most_of_a_week_left_a_day_before_reset_surges(self):
+        # 72% left, 45h to reset, no window open: ~8.5 windows x 15% ~ 128% spendable; 72 > 0.5 * 128
+        self.assertIn("surge", b.surge([week(72, timedelta(hours=45))], NOW, 15))
+        self.assertIsNone(b.surge([week(60, timedelta(hours=45))], NOW, 15))
+        self.assertIsNone(b.surge([week(72, timedelta(hours=45))], NOW, None), "no ratio: no surge")
+
+    def test_hysteresis_keeps_a_surge_until_well_spent(self):
+        self.assertIsNone(b.surge([week(40, timedelta(hours=45))], NOW, 15))
+        self.assertIsNotNone(b.surge([week(40, timedelta(hours=45))], NOW, 15, was=True))
+        self.assertIsNone(b.surge([week(30, timedelta(hours=45))], NOW, 15, was=True))
+
+    def test_a_lapsed_week_never_surges(self):  # a read then would start the owner's next week
+        self.assertIsNone(b.surge([week(90, -timedelta(hours=1))], NOW, 15))
+
+    def test_an_open_window_counts_only_what_is_left_of_it(self):
+        pools = [five(10, timedelta(hours=4)), week(40, timedelta(hours=9))]
+        # 0.05 of this window + 0.95 of the 5h after it: ~15% spendable, 40% left
+        self.assertIsNotNone(b.surge(pools, NOW, 15))
+
+    def test_ratio_learned_within_a_window_and_from_a_new_one(self):
+        prev = [five(80, timedelta(hours=3)), week(70, timedelta(days=2))]
+        cur = [five(50, timedelta(hours=3)), week(65.5, timedelta(days=2))]
+        self.assertEqual(b.learn_ratio(prev, cur, {"on": True}), {"on": True, "d5": 30, "dw": 4.5})
+        idle = [week(70, timedelta(days=2))]
+        opened = [five(60, timedelta(hours=4, minutes=30)), week(64, timedelta(days=2))]
+        at = (NOW - timedelta(hours=1)).timestamp()
+        self.assertEqual(b.learn_ratio(idle, opened, {}, at), {"d5": 40, "dw": 6})
+        self.assertEqual(b.learn_ratio(idle, opened, {}, NOW.timestamp()), {}, "window opened before the reading")
+        self.assertEqual(b.learn_ratio(prev, [five(0, timedelta(hours=3)), week(60, timedelta(days=2))], {}), {},
+                         "a spent window under-counts")
+        self.assertEqual(b.learn_ratio(prev, [cur[0], week(65, timedelta(days=3))], {}), {}, "another week")
+
+    def test_ratio_needs_enough_use_and_stays_in_bounds(self):
+        self.assertEqual(b.ratio_of("claude:personal2", {"d5": 30, "dw": 9}), 15.0, "too little: the prior")
+        self.assertEqual(b.ratio_of("claude:personal2", {"d5": 100, "dw": 12}), 12.0)
+        self.assertIsNone(b.ratio_of("claude:personal2", {"d5": 100, "dw": 70}))
+        self.assertIsNone(b.ratio_of("codex:personal", None))
+
+    def test_shared_account_in_surge_starts_runs_down_to_its_floor(self):
+        wk = week(70, timedelta(hours=45))
+        self.assertEqual(b.shared_assess([five(25, timedelta(hours=2)), wk], NOW, surging=True)[0], "ok")
+        self.assertEqual(b.shared_assess([five(15, timedelta(hours=2)), wk], NOW, surging=True)[0], "blocked")
+        self.assertEqual(b.shared_assess([five(75, timedelta(hours=2)), wk], NOW)[0], "blocked")
+        self.assertEqual(b.shared_assess([week(1, timedelta(hours=4))], NOW, surging=True)[0], "blocked")
+
+    def test_judge_says_surge_except_for_the_callers_own_account(self):
+        pools = [week(72, timedelta(hours=45))]
+        self.assertEqual(b.judge("claude:personal2", pools, NOW)[0], "surge")
+        self.assertNotEqual(b.judge("claude:personal2", pools, NOW, own="claude:personal2")[0], "surge")
+
+    def test_shared_reading_renewed_only_while_a_surge_is_possible(self):
+        saved = b.available
+        self.addCleanup(setattr, b, "available", saved)
+        b.available = lambda t: True
+        old = NOW.timestamp() - 2 * b.SURGE_READ_EVERY
+        hot = {"at": old, "pools": b.to_json([week(72, timedelta(hours=45))])}
+        self.assertTrue(b.renew_due("claude:personal2", hot, NOW))
+        self.assertFalse(b.renew_due("claude:personal2", {**hot, "at": NOW.timestamp()}, NOW), "recent")
+        self.assertFalse(b.renew_due("claude:personal2", {"at": old, "pools": b.to_json([week(20, timedelta(
+            hours=45))])}, NOW), "can't surge yet: no request")
+        self.assertFalse(b.renew_due("claude:personal2", {"at": old, "pools": b.to_json([week(90, -timedelta(
+            hours=1))])}, NOW), "lapsed week")
+        self.assertFalse(b.renew_due("claude:personal2", None, NOW), "never read")
+        b.available = lambda t: False
+        self.assertFalse(b.renew_due("claude:personal2", hot, NOW), "work machine")
+
+
 if __name__ == "__main__":
     unittest.main()

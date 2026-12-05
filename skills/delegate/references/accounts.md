@@ -20,6 +20,28 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   `DELEGATE_MODEL`), at most 15 minutes and $1. Each of another person's accounts runs read-only (never `--write`),
   one run at a time, re-read just before it starts. Any failed read blocks it.
 
+## Surge (use it or lose it)
+
+An account whose week can't be spent before its reset at normal pace surges: its week left is more than half
+(`SURGE_AT`) of what its remaining 5h windows could spend at most (each used down to 5%), and it stays in surge until
+that falls below a quarter (`SURGE_EXIT`). One full 5h window spends `k` percent of the week: learned per account from
+consecutive readings (60% of 5h use and 5% of week use seen first), with a prior of 15 for `claude:personal2` (Claude
+Pro); an account with no ratio never surges. A surging account shows verdict `surge` and a `SURGE` line in `budget`,
+a line in `nudge` and a note on built-in subagent calls, and is picked first (a panel keeps its family order; the
+surging account takes its family's slot). In a surge:
+
+- the user's own accounts may be used down to 5% of each 5h window;
+- the shared account starts a run while 20% of its 5h window is left (a run lands near the 5% kept for its owner),
+  two at once while 40% is left, with no weekly share; its runs keep the requested effort (default medium), up to
+  30 minutes and $3; still read-only;
+- **work content** may go to the shared account on a personal machine (the user's decision: its week would
+  otherwise lapse), only when a fresh read just before the run says surge. Never on a work machine, never
+  `agy:personal2`, and never outside a surge.
+
+Surge reorders and widens routing of work agents already delegate; nothing is ever generated to spend quota. `budget`
+and the `nudge` hook read the shared account again only when its reading is over 30 minutes old, its week is still
+running (a read after its reset would start the owner's next week) and its cached reading could already surge.
+
 ## Groups
 
 **Group.** `--group` picks the accounts the children run on, never your own: a personal-account session in a work
