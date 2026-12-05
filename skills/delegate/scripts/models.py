@@ -168,20 +168,24 @@ def agy_claude_list():
     return (agy_claude_ids(out) or None) if out else None
 
 
+RANK = 2  # bump when a ranking changes: lists cached under another ranking are listed again at once
+
+
 def listed(tool, account, now):
     if tool == "claude":
         return CLAUDE.get(account)
     key = tool if tool in ("agy", "agy-claude") else f"{tool}:{account}"
     cached = load().get("lists", {}).get(key)
-    if cached and now - cached.get("at", 0) < (LIST_TTL if cached.get("models") else FAIL_TTL):
+    if cached and cached.get("rank") == RANK and now - cached.get("at", 0) < (LIST_TTL if cached.get("models")
+                                                                             else FAIL_TTL):
         return cached.get("models")
     got = codex_list(account) if tool == "codex" and account in CODEX_HOME else agy_list() if tool == "agy" else \
         agy_claude_list() if tool == "agy-claude" else None
     with updating() as s:  # a failed listing is cached too, briefly, so a hung CLI does not delay every run
         stored = s.get("lists", {}).get(key) or {}
-        if not got and stored.get("models") and stored.get("at", 0) >= now - LIST_TTL:
+        if not got and stored.get("models") and stored.get("rank") == RANK and stored.get("at", 0) >= now - LIST_TTL:
             return stored["models"]  # a parallel run listed it meanwhile: keep that
-        s.setdefault("lists", {})[key] = {"at": now, "models": got or []}
+        s.setdefault("lists", {})[key] = {"at": now, "models": got or [], "rank": RANK}
         if got:
             old = set(s.get("seen", {}).get(key, []))
             if old:  # the first listing is the baseline, not news
