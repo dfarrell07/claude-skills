@@ -492,6 +492,17 @@ class Surge(unittest.TestCase):
         b.available = lambda t: False
         self.assertFalse(b.renew_due("claude:personal2", hot, NOW), "work machine")
 
+    def test_a_second_run_needs_40_percent_cached_and_a_surge_beats_the_pace_hold(self):
+        saved = b.available, b.caller
+        self.addCleanup(lambda: (setattr(b, "available", saved[0]), setattr(b, "caller", saved[1])))
+        b.available, b.caller = (lambda t: True), (lambda: ("claude", "claude:personal"))
+        c = {"at": NOW.timestamp(), "pools": b.to_json([five(30, timedelta(hours=2)), week(72, timedelta(hours=45))])}
+        self.assertTrue(b.surge_possible("claude:personal2", c, NOW))
+        self.assertFalse(b.surge_possible("claude:personal2", c, NOW, second=True))
+        held = [five(80, timedelta(hours=2)), week(45, timedelta(hours=100))]
+        self.assertEqual(b.assess(held, NOW)[0], "hold")
+        self.assertEqual(b.assess(held, NOW, floor=5, surging=True)[0], "ok")
+
     def test_agy_personal2_never_surges(self):
         self.assertNotEqual(b.judge("agy:personal2", [week(72, timedelta(hours=45))], NOW, None,
                                     {"d5": 100, "dw": 15})[0], "surge")
