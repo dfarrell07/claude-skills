@@ -492,6 +492,26 @@ class Surge(unittest.TestCase):
         b.available = lambda t: False
         self.assertFalse(b.renew_due("claude:personal2", hot, NOW), "work machine")
 
+    def test_a_failed_shared_read_keeps_its_last_pools_so_a_surge_read_can_follow(self):
+        saved = b.available, b.caller, b.collect
+        self.addCleanup(lambda: (setattr(b, "available", saved[0]), setattr(b, "caller", saved[1]),
+                                 setattr(b, "collect", saved[2])))
+        b.available, b.caller = (lambda t: True), (lambda: ("claude", "claude:personal"))
+        t = "claude:personal2"
+        b.collect = lambda t, now: [five(70, timedelta(hours=1)), week(72, timedelta(hours=45))]
+        b.readings([t], NOW, probe_shared=[t])
+        b.collect = lambda t, now: "error: You've hit your 5-hour limit"
+        b.readings([t], NOW + timedelta(minutes=30), probe_shared=[t])
+        b.readings([t], NOW + timedelta(minutes=50), probe_shared=[t])  # failing twice keeps the same last pools
+        c = b.load_cache()[t]
+        self.assertEqual(c["pools"], "error: You've hit your 5-hour limit")
+        later = NOW + timedelta(hours=1, minutes=25)  # the 5h window that hit its limit has reset
+        self.assertTrue(b.surge_possible(t, c, later))
+        self.assertTrue(b.renew_due(t, c, later))
+        b.collect = lambda t, now: "logged out: run /login"
+        b.readings([t], later, probe_shared=[t])
+        self.assertFalse(b.surge_possible(t, b.load_cache()[t], later), "only a login fixes that")
+
     def test_a_second_run_needs_40_percent_cached_and_a_surge_beats_the_pace_hold(self):
         saved = b.available, b.caller
         self.addCleanup(lambda: (setattr(b, "available", saved[0]), setattr(b, "caller", saved[1])))
