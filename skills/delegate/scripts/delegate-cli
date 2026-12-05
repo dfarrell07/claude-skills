@@ -175,10 +175,14 @@ def slots_held(target):
     base, held = f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}", 0
     for path in (f"{base}.lock", f"{base}-2.lock"):
         try:
-            with open(path, "a") as f:
+            f = open(path, "rb")
+        except FileNotFoundError:  # never taken: free
+            continue
+        with f:
+            try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            held += 1
+            except OSError:
+                held += 1
     return held
 
 
@@ -816,7 +820,10 @@ def cmd_run(a):
         for t in dict.fromkeys(a.target):  # read another person's account only once every other check has passed
             if not b.TARGETS[t].other:
                 continue
-            good, why = owner_ok(t, now, t not in b.group_targets(a.group))  # work content: only in a surge
+            held = slots_held(t)
+            if held > 1 or held and not b.TARGETS[t].shared:
+                die(f"{t} not started: busy with other delegated runs", 1)
+            good, why = owner_ok(t, now, t not in b.group_targets(a.group), second=held == 1)  # work: only in a surge
             if not good:
                 die(f"{t} not started: {why}", 1)
         for r in b.rows([t for t in dict.fromkeys(a.target) if not b.TARGETS[t].other], now):
