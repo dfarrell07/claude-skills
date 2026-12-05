@@ -1459,8 +1459,8 @@ def cmd_tokens(argv):
                if b.available(t) and not (profile == "personal" and x.group == "work")]
     caller = b.caller()[1]
     rs = b.with_models(b.rows(targets, now, refresh=a.fresh, renew_shared=True))
-    # Another person's account whose home was never made (agy:personal2 is Linux-only, made on first use) is not used
-    # here; once made, a lost login warns like any other
+    # Another person's account whose home doesn't exist here ("not set up") is not used here: personal2 is optional
+    # and agy:personal2 Linux-only. Once its home exists, a lost login reads "logged out" and warns like any other.
     rs = [x for x in rs if not (b.TARGETS[x["target"]].other and x["verdict"].startswith("not set up"))]
     targets = [x["target"] for x in rs]
     for x in rs:  # each target's own windows, as budget shows them: agy and agy-claude share a login, not pools
@@ -1492,7 +1492,8 @@ def cmd_tokens(argv):
         if verdict == "metered":
             line += "  billed per token"
         print(line)
-        if b.TARGETS[target].tool == "claude" and x["pools"] and not any(p.window <= b.H5 for p in x["pools"]):
+        if b.TARGETS[target].tool == "claude" and x["pools"] and not any(
+                p.window <= b.H5 for p in x["pools"] if p.model is None):
             print("            session 5h             not reported by the provider in this reading")
         for pool in sorted(x["pools"], key=lambda pool: pool.window.total_seconds()):
             reset = f"{pool.reset:%Y-%m-%dT%H:%MZ}  {b.until(pool.reset, now)}" if pool.reset else "unknown"

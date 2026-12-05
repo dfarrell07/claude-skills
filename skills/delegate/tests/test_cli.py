@@ -124,6 +124,16 @@ class Tokens(unittest.TestCase):
         self.assertEqual({x["target"]: [p["name"] for p in x["pools"]] for x in data["accounts"]},
                          {"agy:personal": ["Gemini week"], "agy-claude:personal": ["Claude/GPT week"]})
 
+    def test_missing_claude_5h_noted_only_for_account_wide_pools(self):
+        now = datetime.now(timezone.utc)
+        x = row("claude:personal")
+        x["pools"] = [b.Pool("week", 60, timedelta(days=7), now + timedelta(days=3)),
+                      b.Pool("opus 5h", 50, timedelta(hours=5), now + timedelta(hours=2), "opus")]
+        self.rs = [x]
+        self.assertIn("session 5h             not reported", self.output())
+        x["pools"].append(b.Pool("session 5h", 40, timedelta(hours=5), now + timedelta(hours=2)))
+        self.assertNotIn("not reported", self.output())
+
     def test_stale_shared_reading_counts_as_usable(self):
         self.profile = "personal"
         self.rs = [row("claude:personal2", "stale"), row("claude:personal", "blocked")]

@@ -422,6 +422,8 @@ def claude(account, now):
     # Always name the config dir: on macOS an unset CLAUDE_CONFIG_DIR is a separate Keychain login from an explicit
     # ~/.claude (the one cper uses), and it may be logged out.
     env["CLAUDE_CONFIG_DIR"] = f"{HOME}/.claude-per2" if account == "personal2" else f"{HOME}/.claude"
+    if account == "personal2" and not os.path.isdir(env["CLAUDE_CONFIG_DIR"]):  # not enabled on this machine
+        return "not set up (~/.claude-per2 missing)"
     # `/usage` in -p mode stopped printing limits in late 2026; a one-word haiku run (about $0.0004) returns them all.
     # It runs in an empty dir so no project instructions load.
     d = f"{HOME}/.cache/delegate/probe"
