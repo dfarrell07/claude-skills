@@ -62,6 +62,13 @@ class Pick(unittest.TestCase):
         self.as_caller("codex")
         self.assertEqual(cli.pick("personal", 3, NOW)[0], ["claude:personal", "agy:personal", "codex:personal"])
 
+    def test_a_panel_takes_a_held_missing_family_before_repeating(self):
+        self.readings([row("agy-claude:personal", r=1.0), row("codex:personal", "hold", r=0.4),
+                       row("agy:personal", "blocked")])
+        got, notes = cli.pick("personal", 3, NOW)
+        self.assertEqual(got, ["agy-claude:personal", "codex:personal", "agy-claude:personal"])
+        self.assertEqual(sum(n.endswith("one run only") for n in notes), 1)
+
     def test_shared_account_only_after_a_fresh_check(self):
         self.readings([row("agy:personal"), row("claude:personal2", "unread: x")])
         self.shared = (False, "shared: owner active")

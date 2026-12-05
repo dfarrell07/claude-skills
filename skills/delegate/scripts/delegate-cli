@@ -66,7 +66,7 @@ Exit 3 from run: no usable target: use your built-in subagents, never another gr
   for audits and hard reviews.
   Models are each account's newest (Claude aliases, Codex's ranking, measured Gemini variants); a panel's repeat of
   a family starts at the account's next model. Accounts are picked best pace first, so they drain evenly.
-Targets: agy:personal agy:personal2 codex:personal claude:personal claude:personal2 codex:work
+Targets: agy:personal agy:personal2 agy-claude:personal codex:personal claude:personal claude:personal2 codex:work
   claude:work. A Claude Code session's own personal account is never picked; a Codex or agy
   caller gets another family first. The personal2 accounts are another person's and exist only on personal
   machines; each runs only while its owner is idle and within a share of the week (agy:personal2
@@ -524,13 +524,22 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
                 if len(picked) < n and b.TARGETS[r["target"]].family == fam and ok(r):
                     picked.append(r["target"])
                     break
+    metered = METERED_TARGETS
+    held = None
+    if diverse and allow_hold:  # a family missing from the panel is worth its one held run more than a repeat
+        have = {b.TARGETS[x].family for x in picked}
+        held = next((r for r in holds if len(picked) < n and b.TARGETS[r["target"]].family not in have
+                     and (r["target"] not in metered or sum(1 for x in picked if x in metered) < METERED_MAX)
+                     and ok(r)), None)
+        if held:
+            picked.append(held["target"])
+            notes.append(f"{held['target']} is on hold ({held['why']}): one run only")
     for r in good:  # one target, or too few families: the best own accounts again
         if len(picked) >= n:
             break
         if r["target"] not in picked and ok(r):
             picked.append(r["target"])
-    metered = METERED_TARGETS
-    reuse = [t for t in picked if not b.TARGETS[t].shared]
+    reuse = [t for t in picked if not b.TARGETS[t].shared and not (held and t == held["target"])]
     while reuse and len(picked) < n:  # repeat own accounts; org-billed ones only up to METERED_MAX runs
         if sum(1 for t in picked if t in metered) >= METERED_MAX:
             reuse = [t for t in reuse if t not in metered]
@@ -545,7 +554,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         picked = kept
     if len(picked) < n and any(r["target"] in metered for r in good):
         notes.append(f"at most {METERED_MAX} org-billed (metered) runs per call")
-    if allow_hold and len(picked) < n and holds and (holds[0]["target"] not in metered
+    if allow_hold and not held and len(picked) < n and holds and (holds[0]["target"] not in metered
                                       or sum(1 for t in picked if t in metered) < METERED_MAX):
         picked.append(holds[0]["target"])
         notes.append(f"{holds[0]['target']} is on hold ({holds[0]['why']}): one run only")
@@ -697,7 +706,7 @@ def cmd_run(a):
                 die(f"{t} does not take {a.group} content on this machine: content stays in the group you chose")
             if not b.available(t):
                 die(f"{t} is another person's account, used only on personal machines; this is a work machine")
-            if exclude_agy and t.startswith("agy:"):
+            if exclude_agy and b.TARGETS[t].tool == "agy":
                 die("agy cannot run read-only; drop --in-place, or add --write")
             if t == b.caller()[1]:
                 die(f"{t} is this session's own account: use your built-in subagents (the Agent tool) for that")

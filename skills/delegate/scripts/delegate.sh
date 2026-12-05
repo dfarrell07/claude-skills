@@ -21,7 +21,8 @@ target=${1:?target: <agy|codex|claude>:<work|personal|personal2>}
 prompt_file=${2:?prompt file}
 [[ $target == *:* ]] || { echo "target must be <tool>:<account>" >&2; exit 2; }
 [[ -r $prompt_file ]] || { echo "cannot read $prompt_file" >&2; exit 2; }
-tool=${target%%:*} account=${target#*:}
+kind=${target%%:*} account=${target#*:}
+tool=${kind%%-*}  # agy-claude runs on agy
 # A delegated agent never delegates again: depth is passed down, and children also find a refusing `delegate` first
 # on PATH in case their CLI drops the variable.
 ((${DELEGATE_DEPTH:-0} < 1)) || { echo "refusing: already inside a delegated run" >&2; exit 2; }
@@ -61,8 +62,9 @@ unsupported() { echo "unsupported: $target ($1)" >&2; exit 2; }
 need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
 
 # Defaults per target (see references/models.md for what each account can use).
-case $tool:$account in
+case $kind:$account in
 # These lists are fallbacks: models.py picks the newest models each account lists (Claude: aliases that track releases).
+  agy-claude:*) dmodels="claude-opus-5-5 claude-sonnet-5-5" deffort=medium; dtimeout=3000 ;;  # agy's Claude/GPT pools
   agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=3000 ;;  # both draw on the Gemini pools
   codex:work)  dmodels="gpt-6.2-sol gpt-5.6-luna" deffort=medium ;;  # org-billed: --effort high for audits
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
