@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.24.0
+version: 0.25.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -39,6 +39,7 @@ delegate subagent-gate                      the plugin's PreToolUse hook: an unn
 delegate group [--dir D] [--strict]         work or personal: what `run --group auto` decides there (for launchers;
                                             --strict exits 4 when personal is not confirmed there)
 delegate budget [--json] [--fresh] [--legend] who has room, what resets when (cached 5 min)
+delegate tokens [--json] [--fresh]                  every account this machine should use, tokens left, and resets
 delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E] [--in-place [--write]]
              (--prompt "text" | --prompt-file F)
 delegate wait <dir> [--timeout S]           exit 0 all ok, 1 some failed, 124 still running: wait again
@@ -61,6 +62,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   Code session's own personal account (`~/.claude`, `~/.claude-per2`) is never picked: use the Agent tool for that. A
   work (Vertex) Claude session, or a Codex or agy caller, can't tell its own account and may get it; Codex and agy
   callers get another family first. `budget` rows name the model each would run.
+- **Machine token report**: `delegate tokens` shows every account expected here and warns about missing logins;
+  laptop-setup installs `token-stats` as an alias for it.
 - **Work content** goes to the work accounts first, then to your own personal accounts (on a personal machine, which
   has no work accounts, only those), and never to another person's except in a surge. `delegate where` shows the
   order.
