@@ -109,6 +109,16 @@ class Ranking(Base):
         self.assertEqual(m.listed("codex", "work", T + m.LIST_TTL - 1), self.codex)
 
 
+    def test_a_list_cached_under_an_older_ranking_is_listed_again(self):
+        with m.updating() as s:  # what a machine holds from before the flagship ranking: sol first, no rank
+            s["lists"] = {"codex:work": {"at": T, "models": ["gpt-6.2-sol", "gpt-6.2-astra"]}}
+        m.codex_list = lambda account: m.codex_rank([
+            {"slug": "gpt-6.2-sol", "description": "Fast, go-to model."},
+            {"slug": "gpt-6.2-astra", "description": "Our most capable model."}])
+        self.assertEqual(m.candidates("codex:work", (), T + 60), ["gpt-6.2-astra", "gpt-6.2-sol"])
+        self.assertEqual(m.load()["lists"]["codex:work"]["rank"], m.RANK)
+
+
 class Memory(Base):
     def test_refusal_skipped_for_a_week_then_retried(self):
         m.record("codex:work", "gpt-7-sol", "denied", T)
