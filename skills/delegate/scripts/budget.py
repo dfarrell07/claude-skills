@@ -226,7 +226,7 @@ def surge(pools, now, k, was=None):
             f"{can:.0f}% by then (1 window ~ {k:.0f}% of the week): use each down to {SURGE_KEEP_5H}%")
 
 
-def assess(pools, now, orchestrator=False, floor=None):
+def assess(pools, now, orchestrator=False, floor=None, surging=False):
     """(verdict, R or None, reason) for one target from the pools it draws on."""
     floor = floor if floor is not None else FLOOR_5H_ORCH if orchestrator else FLOOR_5H
     blocked, near, worst = [], [], None
@@ -251,7 +251,7 @@ def assess(pools, now, orchestrator=False, floor=None):
     if near:
         return "hold", r, near[0]
     hold = HOLD_BELOW_ORCH if orchestrator else HOLD_BELOW
-    return ("hold" if r is not None and r < hold else "ok"), r, name
+    return ("hold" if r is not None and r < hold and not surging else "ok"), r, name  # a surge: the week lapses
 
 
 def shared_assess(pools, now, surging=False):
@@ -668,7 +668,8 @@ def judge(target, pools, now, own=None, learned=None):
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why
         return ("surge", r, hot) if hot and verdict == "ok" else (verdict, r, why)
-    verdict, r, why = assess(mine, now, orchestrator=target == own, floor=SURGE_KEEP_5H if hot else None)
+    verdict, r, why = assess(mine, now, orchestrator=target == own, floor=SURGE_KEEP_5H if hot else None,
+                             surging=bool(hot))
     return ("surge", r, hot) if hot and verdict == "ok" else (verdict, r, why)
 
 
@@ -679,7 +680,7 @@ def renew_due(target, c, now):
     return bool(c) and now.timestamp() - c.get("at", 0) > SURGE_READ_EVERY and surge_possible(target, c, now)
 
 
-def surge_possible(target, c, now):
+def surge_possible(target, c, now, second=False):
     """Whether a fresh read of another person's account could say surge, judged from its cached reading `c` without
     a request: the week left and an open 5h window's left only fall, so a reading that can't surge (or can't start a
     run in a surge) at this moment rules it out; so does a lapsed week, a hold, another machine, or the caller's own."""
@@ -688,6 +689,9 @@ def surge_possible(target, c, now):
     if not available(target) or target == caller()[1]:
         return False
     pools = from_json(c["pools"])
+    if second and any(p.left < SURGE_SECOND_5H for p in (fresh(p, now) for p in pools)
+                      if p.window <= H5 and p.model is None and p.reset is not None):
+        return False  # a second run at once needs SURGE_SECOND_5H of the 5h window
     return judge(target, pools, now, None, c.get("ratio"))[0] == "surge"
 
 

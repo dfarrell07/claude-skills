@@ -163,18 +163,30 @@ def take_slot(target):
         if other:
             other.close()
             return lock, False
-        if hot:
+        if hot and b.surge_possible(target, c, datetime.now(timezone.utc), second=True):
             return lock, True
         lock.close()
         return None, False
     return None, False
 
 
+def slots_held(target):
+    """How many of a shared account's two run slots other runs hold now (probed, never kept)."""
+    base, held = f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}", 0
+    for path in (f"{base}.lock", f"{base}-2.lock"):
+        try:
+            with open(path, "a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            held += 1
+    return held
+
+
 def shared_ok(target, now, need_surge=False, second=False):
     """A fresh read of a shared account, judged by its owner-first rule. `need_surge` (work content) or `second` (a
     second concurrent run): only in a surge, and not even read unless its cached reading could surge; `second` also
     needs SURGE_SECOND_5H of the 5h window left."""
-    if (need_surge or second) and not b.surge_possible(target, b.load_cache().get(target), now):
+    if (need_surge or second) and not b.surge_possible(target, b.load_cache().get(target), now, second):
         return False, "only while it surges, and its last reading can't"
     (row,) = b.rows([target], now, probe_shared=[target])
     if (need_surge or second) and row["verdict"] == "ok":
@@ -533,8 +545,10 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
     hot = surge_tier(group, now, exclude_agy, exclude_shared)
     surge_only = set(hot) - set(b.group_targets(group))  # personal2 takes work content only in a surge
     tiers = [[t for t in tier if t not in hot] for tier in b.group_tiers(group)]
-    if diverse:  # a panel keeps its family order; a surging account takes its family's slot first
-        tiers = [hot + tiers[0]] + tiers[1:] if tiers else [hot]
+    if diverse:  # a panel keeps its family order; a surging account takes its family's slot first, in its own tier
+        tiers = tiers or [[]]
+        home = [next((i for i, tier in enumerate(b.group_tiers(group)) if t in tier), len(tiers) - 1) for t in hot]
+        tiers = [[t for t, i in zip(hot, home) if i == n] + tier for n, tier in enumerate(tiers)]
     elif hot:  # a single run goes to a surging account first: its week lapses unless used
         tiers = [hot] + tiers
     for tier in tiers:
@@ -583,14 +597,17 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         if not b.TARGETS[t].shared:
             return True
         if t not in checked:
-            checked[t] = shared_ok(t, now, t in surge_only)
+            held = slots_held(t)
+            checked[t] = (False, "busy with other delegated runs") if held > 1 else \
+                shared_ok(t, now, t in surge_only, second=held == 1)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
         return checked[t][0]
 
     good = [r for r in cands if r["verdict"] != "hold"]
     # A Codex or agy caller can't tell which of its accounts it runs on: another family first spreads the load.
-    good.sort(key=lambda r: (b.TARGETS[r["target"]].family in avoid, b.TARGETS[r["target"]].family == CLI_FAMILY.get(cli)
+    good.sort(key=lambda r: (b.TARGETS[r["target"]].family in avoid, r["verdict"] != "surge",
+                             b.TARGETS[r["target"]].family == CLI_FAMILY.get(cli)
                              or b.TARGETS[r["target"]].tool == cli))  # an agy caller may itself run a Claude model
     holds = [r for r in cands if r["verdict"] == "hold"]
     n = diverse or 1
@@ -924,7 +941,7 @@ def nudge_parts(now):
             if t == own or b.TARGETS[t].other or t not in cache or stamp - cache[t].get("at", 0) > NUDGE_MAX_AGE:
                 continue
             got = b.from_json(cache[t]["pools"])
-            v = b.judge(t, got, now)[0]
+            v = b.judge(t, got, now, None, cache[t].get("ratio"))[0]
             if v not in USABLE:
                 continue
             tt = b.TARGETS[t]
@@ -1035,20 +1052,20 @@ def surge_line(now, renew=True):
     renewed by a detached `budget`."""
     cache, stamp = b.load_cache(), now.timestamp()
     _, own = b.caller()
-    hot, old = [], False
+    hot, old = [], []
     for t in dict.fromkeys(b.here(b.group_targets("personal")) + surge_extra("work")):
         c = cache.get(t)
         if b.TARGETS[t].other and not b.TARGETS[t].shared:  # never picked automatically
             continue
         if b.TARGETS[t].shared and b.renew_due(t, c, now):
-            old = True
+            old.append(t)
         if t == own or not c or stamp - c.get("at", 0) > NUDGE_MAX_AGE:
             continue
         got = b.from_json(c["pools"])
         if not isinstance(got, str) and b.judge(t, got, now, own, c.get("ratio"))[0] == "surge":
             hot.append(t)
     if old and renew:  # in the background: a hook never waits on a request
-        subprocess.Popen([sys.executable, "-I", f"{HERE}/budget.py", "personal"], stdin=subprocess.DEVNULL,
+        subprocess.Popen([sys.executable, "-I", f"{HERE}/budget.py", *old], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     if not hot:
         return None
@@ -1094,7 +1111,7 @@ def where_lines(now):
             if c is None:
                 unchecked.append(t)
                 continue
-            verdict = b.judge(t, b.from_json(c["pools"]), now)[0]
+            verdict = b.judge(t, b.from_json(c["pools"]), now, None, c.get("ratio"))[0]
             age = stamp - c["at"]
             if verdict not in USABLE and age > b.CACHE_TTL and c.get("hold_until", 0) <= stamp:
                 unchecked.append(f"{t} (unusable {int(age // 60)}m ago)")  # `run` reads it again before picking

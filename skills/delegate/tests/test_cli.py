@@ -33,14 +33,15 @@ def row(target, verdict="ok", r=1.0, why="", age=0):
 
 class Pick(unittest.TestCase):
     def setUp(self):
-        self.saved = b.rows, b.caller, cli.shared_ok, b.machine_profile
+        self.saved = b.rows, b.caller, cli.shared_ok, b.machine_profile, cli.slots_held
         b.machine_profile = lambda: "personal"
+        cli.slots_held = lambda t: 0
         self.shared = (True, "shared: fine")
-        cli.shared_ok = lambda t, now, need_surge=False: self.shared
+        cli.shared_ok = lambda t, now, need_surge=False, second=False: self.shared
         self.as_caller("claude", "claude:personal")
 
     def tearDown(self):
-        b.rows, b.caller, cli.shared_ok, b.machine_profile = self.saved
+        b.rows, b.caller, cli.shared_ok, b.machine_profile, cli.slots_held = self.saved
 
     def as_caller(self, cli_name, own=None):
         b.caller = lambda: (cli_name, own)
@@ -91,7 +92,7 @@ class Pick(unittest.TestCase):
 
     def test_shared_account_read_as_unavailable_is_not_reread_at_once(self):
         calls = []
-        cli.shared_ok = lambda t, now, need_surge=False: calls.append(t) or (True, "")
+        cli.shared_ok = lambda t, now, need_surge=False, second=False: calls.append(t) or (True, "")
         self.readings([row("agy:personal"), row("claude:personal2", "logged out: x", age=60)])
         self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "agy:personal"])
         self.assertEqual(calls, [])
@@ -101,7 +102,7 @@ class Pick(unittest.TestCase):
 
     def test_surging_shared_account_takes_work_content_on_a_personal_machine(self):
         asked = []
-        cli.shared_ok = lambda t, now, need_surge=False: asked.append((t, need_surge)) or (True, "surge: x")
+        cli.shared_ok = lambda t, now, need_surge=False, second=False: asked.append((t, need_surge)) or (True, "surge: x")
         self.readings([row("codex:work", "metered", None), row("claude:personal2", "surge")])
         self.assertEqual(cli.pick("work", 0, NOW)[0], ["claude:personal2"])
         self.assertEqual(asked, [("claude:personal2", True)], "a fresh read must still say surge")
@@ -118,6 +119,26 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("personal", 0, NOW)[0], ["claude:personal2"])
         self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "codex:personal"])
         self.assertIn("claude:personal2", cli.pick("personal", 3, NOW)[0])
+        self.readings([row("agy:personal"), row("codex:personal"), row("agy-claude:personal"),
+                       row("claude:personal2", "surge")])
+        self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal", "codex:personal", "claude:personal2"],
+                         "the surging account takes its family's slot over agy-claude")
+
+    def test_a_panel_with_a_surging_account_still_spans_families(self):
+        self.readings([row("agy:personal", "surge"), row("codex:personal"), row("agy-claude:personal")])
+        got = cli.pick("work", 3, NOW)[0]
+        self.assertEqual(len(set(got)), 3, got)
+
+    def test_a_busy_shared_account_is_skipped_or_checked_as_a_second_run(self):
+        asked = []
+        cli.shared_ok = lambda t, now, need_surge=False, second=False: asked.append(second) or (True, "surge: x")
+        self.readings([row("agy:personal", r=2), row("claude:personal2", "surge")])
+        cli.slots_held = lambda t: 2
+        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal"])
+        self.assertEqual(asked, [])
+        cli.slots_held = lambda t: 1
+        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["claude:personal2"])
+        self.assertEqual(asked, [True])
 
     def test_shared_slots_one_run_outside_a_surge_two_in_it(self):
         home = tempfile.mkdtemp()
@@ -127,7 +148,7 @@ class Pick(unittest.TestCase):
         self.addCleanup(lambda: (setattr(b, "HOME", saved[0]), setattr(b, "surge_possible", saved[1])))
         b.HOME = home
         hot = [False]
-        b.surge_possible = lambda t, c, now: hot[0]
+        b.surge_possible = lambda t, c, now, second=False: hot[0]
         a, second = cli.take_slot("claude:personal2")
         self.assertTrue(a and not second)
         self.assertEqual(cli.take_slot("claude:personal2"), (None, False), "outside a surge: one at a time")
@@ -147,7 +168,7 @@ class Pick(unittest.TestCase):
     def test_work_machine_never_offers_another_persons_accounts(self):
         b.machine_profile = lambda: "work"
         calls = []
-        cli.shared_ok = lambda t, now, need_surge=False: calls.append(t) or (True, "")
+        cli.shared_ok = lambda t, now, need_surge=False, second=False: calls.append(t) or (True, "")
         self.readings([row("agy:personal"), row("agy:personal2", r=0.1), row("claude:personal2", "unread: x")])
         self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal"] * 3)
         self.assertEqual(calls, [])
@@ -351,7 +372,7 @@ class WorkDelegation(unittest.TestCase):
     def test_a_guessed_group_never_reaches_another_persons_account(self):
         saved = cli.shared_ok
         self.addCleanup(setattr, cli, "shared_ok", saved)
-        cli.shared_ok = lambda t, now, need_surge=False: (True, "owner idle")
+        cli.shared_ok = lambda t, now, need_surge=False, second=False: (True, "owner idle")
         got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=True)
         self.assertFalse([t for t in got if b.TARGETS[t].other], got)
         got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=False)
