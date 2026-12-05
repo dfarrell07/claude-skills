@@ -51,6 +51,13 @@ class Ranking(Base):
         self.assertEqual(m.candidates("claude:personal", (), T), ["sonnet"])
         self.assertEqual(m.candidates("claude:work", (), T), ["haiku"])
 
+    def test_agy_claude_takes_the_newest_opus_first(self):
+        text = ("gemini-4-neon-high\tGemini 4 Neon (High)\nclaude-sonnet-5-5-low\tx\nclaude-opus-5-5-low\tx\n"
+                "claude-opus-5-5-high\tx\nclaude-opus-6-medium\tx\nclaude-haiku-5-5\tx\n")
+        self.assertEqual(m.agy_claude_ids(text), ["claude-opus-6", "claude-opus-5-5", "claude-sonnet-5-5",
+                                                   "claude-haiku-5-5"])
+        self.assertEqual(m.agy_claude_ids("gemini-4-neon-high\tx\n"), [])
+
     def test_codex_follows_the_accounts_priority(self):
         self.assertEqual(m.candidates("codex:work", (), T), ["gpt-7-sol", "gpt-6.2-sol"])
 

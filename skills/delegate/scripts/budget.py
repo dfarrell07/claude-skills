@@ -37,7 +37,8 @@ class Target:
 
     @property
     def tool(self):
-        return self.id.split(":")[0]
+        """The CLI that runs it: `agy-claude` is agy running Claude models."""
+        return self.id.split(":")[0].split("-")[0]
 
     @property
     def account(self):
@@ -47,6 +48,7 @@ class Target:
 TARGETS = {t.id: t for t in [
     Target("agy:personal", "personal", "gemini"),
     Target("agy:personal2", "personal", "gemini", other=True),
+    Target("agy-claude:personal", "personal", "claude"),  # agy's Claude models, on its own Claude/GPT pools
     Target("codex:personal", "personal", "gpt"),
     Target("claude:personal", "personal", "claude"),
     Target("claude:personal2", "personal", "claude", shared=True, other=True),
@@ -196,10 +198,12 @@ def order(results):
                                           -(x[2] or 0)))
 
 
-def routed(tool, pool):
-    """Pools a target draws on: agy runs Gemini models only (its Claude/GPT pool is never routed); elsewhere the
-    account-wide limits, not ones for a single model the default doesn't use."""
-    return pool.name.startswith("Gemini") if tool == "agy" else pool.model is None
+def routed(tool, pool, family="gemini"):
+    """Pools a target draws on: agy's Gemini pools for its Gemini models, its Claude/GPT pools for its Claude models
+    (agy-claude); elsewhere the account-wide limits, not ones for a single model the default doesn't use."""
+    if tool == "agy":
+        return pool.name.startswith("Claude" if family == "claude" else "Gemini")
+    return pool.model is None
 
 
 def kicks(tool, pools, now, shared=False):
@@ -551,7 +555,7 @@ def judge(target, pools, now, own=None):
     t = TARGETS[target]
     if isinstance(pools, str):
         return ("metered", None, pools) if pools.startswith(METERED) else (pools, None, "")
-    mine = [p for p in pools if routed(t.tool, p)]
+    mine = [p for p in pools if routed(t.tool, p, t.family)]
     if t.shared or t.other:  # another person's account: owner first, whatever the tool
         verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now)
         if verdict == "ok" and target == own:  # the caller runs on the shared account: stricter rule wins
@@ -642,7 +646,7 @@ def print_rows(title, rs, now):
             continue
         r = "-" if x["r"] is None else f"{x['r']:.2f}"
         print(f"  {x['verdict']:<7} {label} pace={r:<5} {x['why']}  [{', '.join(tags)}]")
-        for p in sorted([p for p in x["pools"] if routed(t.tool, p) or p.model],
+        for p in sorted([p for p in x["pools"] if routed(t.tool, p, t.family) or p.model],
                         key=lambda p: p.reset or now + timedelta(days=999)):
             when = f"{p.reset:%Y-%m-%dT%H:%MZ}  {until(p.reset, now)}" if p.reset else "unknown"
             tag = " (model only)" if p.model else " unstarted" if unstarted(p, now) else ""

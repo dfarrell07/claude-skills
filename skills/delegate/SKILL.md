@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.20.0
+version: 0.21.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -76,6 +76,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   (best pace first), so accounts drain evenly without naming targets. All limits today are account-wide; if an account
   gains a limit for one model only, a model whose limit is tight is tried last. A single run uses the account's best
   measured model.
+- **`agy-claude:personal`** runs Claude models (the newest Opus first) through agy, on agy's own Claude/GPT pools,
+  not your Claude subscription: a panel's Claude slot from quota that would otherwise lapse. Same account and data
+  rules as `agy:personal`.
 - **Another person's accounts** (`*:personal2`) exist only on personal machines: laptop-setup records the machine's
   `profile` in `~/.local/share/laptop-setup/machine.json`, and anything but `personal` counts as a work machine, where
   `budget` hides them and `run` refuses them. Both follow the owner-first rule below; `agy:personal2` runs only when

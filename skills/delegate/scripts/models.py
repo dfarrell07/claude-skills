@@ -43,6 +43,8 @@ CLAUDE = {"personal": ["sonnet"], "personal2": ["sonnet"], "work": ["haiku"]}  #
 # new generation's cheap tier must not displace the measured best.
 PREFER = ["neon", "hydrogen", "carbon"]
 CODEX_HOME = {"work": ".codex", "personal": ".codex-personal", "personal2": ".codex-personal2"}
+AGY_CLAUDE = re.compile(r"^((?:claude-)([a-z]+)-(\d+(?:-\d+)*))(?:-(?:low|medium|high|xhigh|max))?$")
+CLAUDE_TIERS = ["opus", "sonnet", "haiku"]
 GEMINI = re.compile(r"^gemini-(\d+(?:\.\d+)?)-([a-z]+)$")
 
 
@@ -114,14 +116,40 @@ def agy_list():
     return (agy_ids(out) or None) if out else None
 
 
+def agy_claude_ids(text):
+    """`agy models` lines -> its Claude models (effort suffix dropped): Opus first, then Sonnet, then the rest, newest
+    version first within each, so a new Opus is adopted without an edit."""
+    bases = []
+    for line in text.splitlines():
+        m = AGY_CLAUDE.match(line.split("\t")[0].strip())
+        if m and m.group(1) not in bases:
+            bases.append(m.group(1))
+
+    def key(b):
+        m = AGY_CLAUDE.match(b)
+        tier, ver = m.group(2), tuple(int(x) for x in m.group(3).split("-"))
+        return (CLAUDE_TIERS.index(tier) if tier in CLAUDE_TIERS else len(CLAUDE_TIERS), tuple(-v for v in ver))
+    return sorted(bases, key=key)
+
+
+def agy_claude_list():
+    try:
+        env = budget.agy_env("personal")
+    except RuntimeError:
+        return None
+    out = run(["agy", "models"], env)
+    return (agy_claude_ids(out) or None) if out else None
+
+
 def listed(tool, account, now):
     if tool == "claude":
         return CLAUDE.get(account)
-    key = "agy" if tool == "agy" else f"{tool}:{account}"
+    key = tool if tool in ("agy", "agy-claude") else f"{tool}:{account}"
     cached = load().get("lists", {}).get(key)
     if cached and now - cached.get("at", 0) < (LIST_TTL if cached.get("models") else FAIL_TTL):
         return cached.get("models")
-    got = codex_list(account) if tool == "codex" and account in CODEX_HOME else agy_list() if tool == "agy" else None
+    got = codex_list(account) if tool == "codex" and account in CODEX_HOME else agy_list() if tool == "agy" else \
+        agy_claude_list() if tool == "agy-claude" else None
     with updating() as s:  # a failed listing is cached too, briefly, so a hung CLI does not delay every run
         stored = s.get("lists", {}).get(key) or {}
         if not got and stored.get("models") and stored.get("at", 0) >= now - LIST_TTL:

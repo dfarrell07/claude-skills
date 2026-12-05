@@ -7,6 +7,7 @@ Models are picked at run time, newest first, so delegation follows new releases 
   work (the org's Vertex allow-list has nothing else).
 - **codex**: the account's own list (`codex debug models`, local, about 0.25 s), in the provider's priority order: the
   two newest, then the last model that answered, then delegate.sh's static fallbacks.
+- **agy-claude**: the Claude models in `agy models`, Opus first, newest version first (`agy_claude_ids`).
 - **agy**: `agy models` (one list for every agy account): the measured variants `neon`, `hydrogen`, `carbon`
   (`PREFER`), newest generation first, so a new generation's neon is adopted at once; then variants not measured yet,
   which never displace the measured best (a new cheap tier is not a better default).
@@ -29,6 +30,7 @@ Models are picked at run time, newest first, so delegation follows new releases 
 | Target | Model (2026-12-02) | Effort | Why |
 | --- | --- | --- | --- |
 | `agy:*` | `gemini-4-neon`, then `gemini-4-hydrogen` | medium | plentiful quota; neon gave the best review |
+| `agy-claude:personal` | the newest Opus agy lists (`claude-opus-5-5`), then Sonnet | medium | agy's Claude/GPT pools |
 | `codex:personal` | `gpt-6-luna` (the account lists only luna models) | medium | free account, scarce 30-day pool |
 | `codex:work` | `gpt-6.2-sol` (newest; answered on 2026-12-02) | medium | org-billed: `--effort high` for audits |
 | `claude:personal` | `sonnet` (Sonnet 5.5); `opus` in a panel's second Claude slot | medium | the orchestrator's pool; Sonnet is cheaper |

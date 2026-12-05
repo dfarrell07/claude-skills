@@ -258,7 +258,8 @@ class Local(unittest.TestCase):
         self.assertEqual(b.here(b.GROUPS["personal"]), b.GROUPS["personal"])
         with open(f"{d}/machine.json", "w") as f:
             f.write('{"profile": "work"}')
-        self.assertEqual(b.here(b.GROUPS["personal"]), ["agy:personal", "codex:personal", "claude:personal"])
+        self.assertEqual(b.here(b.GROUPS["personal"]), ["agy:personal", "agy-claude:personal", "codex:personal",
+                                                       "claude:personal"])
 
     def test_kick_waits_out_its_cooldown(self):
         launched = []
@@ -386,6 +387,15 @@ class Parsers(unittest.TestCase):
         self.assertTrue(b.parse_claude_probe('{"type":"result","is_error":true,"result":"API Error: 529"}')
                         .startswith("error: API Error"))
 
+
+class AgyClaude(unittest.TestCase):
+    def test_runs_on_agy_and_is_judged_by_its_claude_pools(self):
+        t = b.TARGETS["agy-claude:personal"]
+        self.assertEqual((t.tool, t.account, t.family, t.group), ("agy", "personal", "claude", "personal"))
+        gem = b.Pool("Gemini week", 31.0, timedelta(days=7), None)
+        cl = b.Pool("Claude/GPT week", 100.0, timedelta(days=7), None)
+        self.assertEqual([p.name for p in (gem, cl) if b.routed("agy", p, "claude")], ["Claude/GPT week"])
+        self.assertEqual([p.name for p in (gem, cl) if b.routed("agy", p)], ["Gemini week"])
 
 if __name__ == "__main__":
     unittest.main()
