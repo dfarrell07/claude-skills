@@ -122,6 +122,7 @@ SURGE_AT, SURGE_EXIT = 0.5, 0.25  # enter when the week left exceeds this share 
 SURGE_PRIOR = {"claude:personal2": 15.0}  # week percent one full 5h window spends, until learned (Claude Pro: ~15)
 RATIO_MIN_5H, RATIO_MIN_WEEK = 60, 5  # percent of 5h and week use seen before a learned ratio replaces the prior
 RATIO_BOUNDS = (2, 60)  # a ratio outside these is noise; no surge on it
+SURGE_RESET_MARGIN = timedelta(minutes=15)  # no surge (and no read for one) this close to the week's reset
 RATIO_HALVE_AT = 300  # the learned sums halve past this, so a plan change shows within a few windows
 SURGE_READ_EVERY = 1800  # seconds: a shared account's reading older than this is renewed while a surge is possible
 
@@ -179,7 +180,8 @@ def learn_ratio(prev, cur, ratio, prev_at=None):
         return ratio
     if a[0] and same(a[0], b[0]):
         d5 = a[0].left - b[0].left
-    elif not a[0] and prev_at is not None and (b[0].reset - H5).timestamp() >= prev_at - 60:
+    elif not a[0] and prev_at is not None and 0 <= (b[0].reset - H5).timestamp() - prev_at + 60 < H5.total_seconds():
+        # opened after the earlier reading, and too soon after it for a whole window to have come and gone between
         d5 = 100 - b[0].left
     else:
         return ratio
@@ -200,13 +202,15 @@ def ratio_of(target, learned):
     return SURGE_PRIOR.get(target)
 
 
-def surge(pools, now, k, was=False):
+def surge(pools, now, k, was=None):
     """-> a reason when the week left can't be spent at normal pace (more than SURGE_AT of every remaining 5h window
-    would be needed; SURGE_EXIT once `was` surging), else None. k: week percent per full 5h window."""
+    would be needed; SURGE_EXIT while this same week already surged: `was` is the reset of the week that last
+    surged), else None. k: week percent per full 5h window."""
     pair = k and window_week(pools)
-    if not pair or pair[1].reset is None or pair[1].reset <= now:  # a lapsed week: the next starts on first use
-        return None
+    if not pair or pair[1].reset is None or pair[1].reset - now < SURGE_RESET_MARGIN:  # a read after the reset
+        return None  # would start the owner's next week; that week starts on first use
     p5, wk = pair[0] and fresh(pair[0], now), pair[1]
+    was = bool(was) and abs(was - wk.reset.timestamp()) < 120
     if wk.left <= 0:
         return None
     t = (wk.reset - now).total_seconds()
@@ -656,7 +660,8 @@ def judge(target, pools, now, own=None, learned=None):
     mine = [p for p in pools if routed(t.tool, p, t.family)]
     if not mine and t.tool == "agy" and t.family != "gemini":  # judged only by those pools: none read, no run
         return "no Claude/GPT pool reported", None, ""
-    hot = None if target == own else surge(mine, now, ratio_of(target, learned), (learned or {}).get("on", False))  # own account: the Agent tool's
+    hot = None if target == own or t.other and not t.shared else surge(mine, now, ratio_of(target, learned),
+                                                                           (learned or {}).get("on"))  # own account: the Agent tool's
     if t.shared or t.other:  # another person's account: owner first, whatever the tool
         verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, surging=bool(hot))
         if verdict == "ok" and target == own:  # the caller runs on the shared account: stricter rule wins
@@ -671,13 +676,19 @@ def renew_due(target, c, now):
     """Whether `budget` should read another person's account again to notice a surge: only from an old reading of a
     week that is still running (a read after its reset would start the owner's next week) and that could surge by now
     (the week left only falls, so a reading that can't surge at this moment rules it out), never while held."""
+    return bool(c) and now.timestamp() - c.get("at", 0) > SURGE_READ_EVERY and surge_possible(target, c, now)
+
+
+def surge_possible(target, c, now):
+    """Whether a fresh read of another person's account could say surge, judged from its cached reading `c` without
+    a request: the week left and an open 5h window's left only fall, so a reading that can't surge (or can't start a
+    run in a surge) at this moment rules it out; so does a lapsed week, a hold, another machine, or the caller's own."""
     if not c or not isinstance(c.get("pools"), list) or c.get("hold_until", 0) > now.timestamp():
         return False
-    if now.timestamp() - c["at"] <= SURGE_READ_EVERY or not available(target):
+    if not available(target) or target == caller()[1]:
         return False
-    t, learned = TARGETS[target], c.get("ratio") or {}
-    mine = [p for p in from_json(c["pools"]) if routed(t.tool, p, t.family)]
-    return bool(surge(mine, now, ratio_of(target, learned), learned.get("on", False)))
+    pools = from_json(c["pools"])
+    return judge(target, pools, now, None, c.get("ratio"))[0] == "surge"
 
 
 def readings(targets, now, refresh=False, probe_shared=(), renew_shared=False):
@@ -698,10 +709,13 @@ def readings(targets, now, refresh=False, probe_shared=(), renew_shared=False):
             for t, got in zip(want, ex.map(lambda t: collect(t, now), want)):
                 old, learned = cache.get(t) or {}, dict((cache.get(t) or {}).get("ratio") or {})
                 if not isinstance(got, str):
+                    def mine(ps, x=TARGETS[t]):
+                        return [p for p in ps if routed(x.tool, p, x.family)]
                     if isinstance(old.get("pools"), list):
-                        learned = learn_ratio(from_json(old["pools"]), got, learned, old.get("at"))
-                    mine = [p for p in got if routed(TARGETS[t].tool, p, TARGETS[t].family)]
-                    learned["on"] = bool(surge(mine, now, ratio_of(t, learned), learned.get("on", False)))
+                        learned = learn_ratio(mine(from_json(old["pools"])), mine(got), learned, old.get("at"))
+                    pair = window_week(mine(got))
+                    hot = surge(mine(got), now, ratio_of(t, learned), learned.get("on"))
+                    learned["on"] = pair[1].reset.timestamp() if hot else None
                 cache[t] = {"at": stamp, "pools": to_json(got), **({"ratio": learned} if learned else {})}
         save_cache(cache)
         for t in want:
