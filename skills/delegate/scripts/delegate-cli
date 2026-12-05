@@ -27,6 +27,9 @@ delegate: hand a self-contained task to agents on other models and accounts.
       billed per token, work accounts 2 runs at most), account, pace (1.00 spends what is left exactly by
       the reset; above 1, spare that lapses; below 1, would run out early) and the pool that decides;
       indented lines give each pool's percent left and its reset. The output opens with a full legend.
+  delegate tokens [--json] [--fresh]
+      Every account this machine should use: tokens left in each window and when each resets; warns about any that
+      should be logged in here and aren't.
   delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E]
                [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
@@ -1445,6 +1448,66 @@ def newer_copy(me):
     return clone if skill_version(clone) > skill_version(me) else None
 
 
+def cmd_tokens(argv):
+    p = argparse.ArgumentParser(prog="delegate tokens")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--fresh", action="store_true")
+    a = p.parse_args(argv)
+    now = datetime.now(timezone.utc)
+    profile = b.machine_profile()
+    targets = [t for t, x in b.TARGETS.items()
+               if b.available(t) and not (profile == "personal" and x.group == "work")]
+    caller = b.caller()[1]
+    rs = b.with_models(b.rows(targets, now, refresh=a.fresh, renew_shared=True))
+    unauthenticated = [x for x in rs if x["verdict"].startswith(("logged out", "not set up"))]
+    accounts = [x for x in rs if not x["verdict"].startswith(("logged out", "not set up"))]
+    if a.json:
+        current = [{**x, "pools": [b.fresh(pool, now) for pool in x["pools"]]} for x in accounts]
+        print(json.dumps({"now": now.isoformat(), "machine": f"{profile} machine",
+                          "accounts": b.rows_json(current),
+                          "unauthenticated": [{"target": x["target"], "why": x["verdict"]}
+                                              for x in unauthenticated]}, indent=1))
+        return
+
+    print(f"{profile} machine  {now:%Y-%m-%dT%H:%MZ}")
+    usable, shown = 0, {}  # shown: login (tool, account) -> the target whose windows were printed for it
+    for x in accounts:
+        target = x["target"]
+        verdict = x["verdict"]
+        usable += verdict in ("ok", "surge", "hold", "metered")
+        model = x.get("model") or "unknown"
+        age = "unknown" if x["age"] is None else f"{int(x['age'])}s ago"
+        tags = [f"model {model}"]
+        if target == caller:
+            tags.append("this session")
+        line = f"  {target:<17} {verdict}  {', '.join(tags)}  read {age}"
+        if x.get("why") and verdict != "metered":
+            line += f"  {x['why']}"
+        if verdict == "metered":
+            line += "  billed per token"
+        print(line)
+        login = (b.TARGETS[target].tool, b.TARGETS[target].account)
+        if x["pools"] and login in shown:  # agy and agy-claude share one login and its windows
+            print(f"            same login and windows as {shown[login]}")
+            continue
+        if x["pools"]:
+            shown[login] = target
+        if b.TARGETS[target].tool == "claude" and x["pools"] and not any(p.window <= b.H5 for p in x["pools"]):
+            print("            session 5h             not reported by the provider in this reading")
+        for pool in sorted(x["pools"], key=lambda pool: pool.window.total_seconds()):
+            pool = b.fresh(pool, now)
+            reset = f"{pool.reset:%Y-%m-%dT%H:%MZ}  {b.until(pool.reset, now)}" if pool.reset else "unknown"
+            tag = " (model only)" if pool.model else " unstarted" if b.unstarted(pool, now) else ""
+            print(f"            {pool.name:<22} {pool.left:>3.0f}% left  resets {reset}{tag}")
+    if unauthenticated:
+        n = len(unauthenticated)
+        print(f"WARNING: {n} account(s) should be authenticated on this machine but are not; their tokens can't be "
+              "used until you log in:")
+        for x in unauthenticated:
+            print(f"  {x['target']}  {x['verdict']}")
+    print(f"Accounts usable now: {usable} of {len(targets)} expected.")
+
+
 def main():
     clone = newer_copy(__file__)
     if clone:
@@ -1462,6 +1525,8 @@ def main():
         if nested():
             die("not available inside a delegated run")
         b.main(rest)
+    elif cmd == "tokens":
+        cmd_tokens(rest)
     elif cmd == "run":
         p = argparse.ArgumentParser(prog="delegate run", add_help=False)
         p.add_argument("--group", required=True, choices=["work", "personal", "auto"])

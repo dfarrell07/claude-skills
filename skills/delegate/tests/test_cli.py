@@ -32,6 +32,78 @@ def row(target, verdict="ok", r=1.0, why="", age=0):
     return {"target": target, "verdict": verdict, "r": r, "why": why, "age": age, "pools": [], "own": False}
 
 
+class Tokens(unittest.TestCase):
+    def setUp(self):
+        self.saved = b.rows, b.caller, b.machine_profile, b.with_models
+        self.profile = "work"
+        self.rs = []
+        self.read_targets = []
+        b.machine_profile = lambda: self.profile
+        b.caller = lambda: ("claude", "claude:personal")
+        def rows(targets, now, refresh=False, **kw):
+            self.read_targets = list(targets)
+            return [x for x in self.rs if x["target"] in targets]
+        b.rows = rows
+        b.with_models = lambda rs: [dict(x, model="test-model") for x in rs]
+
+    def tearDown(self):
+        b.rows, b.caller, b.machine_profile, b.with_models = self.saved
+
+    def output(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.cmd_tokens(list(args))
+        return out.getvalue()
+
+    def test_work_machine_omits_personal2(self):
+        self.rs = [row(t) for t in b.TARGETS]
+        out = self.output()
+        self.assertNotIn("personal2", out)
+        self.assertFalse(any("personal2" in t for t in self.read_targets))
+
+    def test_personal_machine_omits_work_targets(self):
+        self.profile = "personal"
+        self.rs = [row(t) for t in b.TARGETS]
+        out = self.output()
+        self.assertNotIn("codex:work", out)
+        self.assertNotIn("claude:work", out)
+
+    def test_logged_out_target_only_appears_in_warning_with_instruction(self):
+        self.rs = [row("codex:work", "logged out: run `codex login`"), row("claude:work")]
+        out = self.output()
+        table, warning = out.split("WARNING:", 1)
+        self.assertNotIn("codex:work", table)
+        self.assertIn("codex:work  logged out: run `codex login`", warning)
+
+    def test_windows_are_shortest_first_and_show_percent_left(self):
+        x = row("claude:personal")
+        now = datetime.now(timezone.utc)
+        x["pools"] = [b.Pool("week", 60, timedelta(days=7), now + timedelta(days=3)),
+                      b.Pool("5h", 35, timedelta(hours=5), now + timedelta(hours=2))]
+        self.rs = [x]
+        out = self.output()
+        self.assertLess(out.index("5h "), out.index("week "))
+        self.assertIn("35% left", out)
+        self.assertIn("60% left", out)
+
+    def test_metered_line_says_billed_per_token_without_windows(self):
+        self.rs = [row("codex:work", "metered", why="no quota: org")]
+        out = self.output()
+        self.assertIn("codex:work", out)
+        self.assertIn("billed per token", out)
+        self.assertNotIn("resets", out)
+
+    def test_json_has_machine_accounts_and_unauthenticated(self):
+        self.rs = [row("codex:work", "metered", why="no quota: org"),
+                   row("claude:work", "not set up (run login)")]
+        data = json.loads(self.output("--json"))
+        self.assertEqual(data["machine"], "work machine")
+        self.assertEqual([x["target"] for x in data["accounts"]], ["codex:work"])
+        self.assertEqual(data["unauthenticated"], [{"target": "claude:work", "why": "not set up (run login)"}])
+        self.assertIn("now", data)
+        self.assertIn("verdict", data["accounts"][0])
+
+
 class Pick(unittest.TestCase):
     def setUp(self):
         self.saved = b.rows, b.caller, cli.shared_ok, b.machine_profile, cli.slots_held
