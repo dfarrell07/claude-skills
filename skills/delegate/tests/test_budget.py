@@ -386,6 +386,8 @@ class Parsers(unittest.TestCase):
         self.assertTrue(b.parse_claude_probe("").startswith("error"))
         self.assertTrue(b.parse_claude_probe('{"type":"result","is_error":true,"result":"API Error: 529"}')
                         .startswith("error: API Error"))
+        # personal2 is optional: with no home here it is not set up, and no probe runs
+        self.assertEqual(b.claude("personal2", NOW), "not set up (~/.claude-per2 missing)")
 
 
 class AgyClaude(unittest.TestCase):
