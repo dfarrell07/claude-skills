@@ -21,7 +21,7 @@ import budget as b  # noqa: E402
 HELP = """\
 delegate: hand a self-contained task to agents on other models and accounts.
 
-  delegate budget [--json] [--fresh] [personal|work|<target>...]
+  delegate budget [--json] [--fresh] [--legend] [personal|work|<target>...]
       Who has room now and when each pool resets (cached 5 min). Unused quota lapses at reset. Each row is
       verdict (ok: picked; hold: behind pace, one run at most; blocked: none until its reset; metered:
       billed per token, work accounts 2 runs at most), account, pace (1.00 spends what is left exactly by

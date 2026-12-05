@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Where delegated work should go now: live usage per target, judged by the timing rules.
 
-Usage: budget.py [--json] [--fresh] [personal|work|<tool>:<account> ...]   (default: personal and work)
+Usage: budget.py [--json] [--fresh] [--legend] [personal|work|<tool>:<account> ...]   (default: personal and work)
 Prints each group's targets best first (`ok` > `metered` > `hold` > `blocked`, then pace ratio R), each followed by
 its pools: percent LEFT, reset time (UTC) and time until reset. Readings are cached for 5 minutes (`--fresh` rereads).
 Asks each CLI for its own usage and reads no credential file; a Claude reading is a one-word haiku run. A shared
@@ -699,8 +699,8 @@ def new_models():
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
-    as_json, refresh = "--json" in args, "--fresh" in args
-    args = [a for a in args if a not in ("--json", "--fresh")] or ["personal", "work"]
+    as_json, refresh, legend = "--json" in args, "--fresh" in args, "--legend" in args
+    args = [a for a in args if a not in ("--json", "--fresh", "--legend")] or ["personal", "work"]
     groups = []  # (title, targets)
     for a in args:
         if a in GROUPS:
@@ -719,8 +719,10 @@ def main(argv=None):
         print(json.dumps({"now": now.isoformat(), "groups": {title: rows_json([got[t] for t in order_of(ts, got)])
                                                              for title, ts in groups}, "new_models": news}, indent=1))
     else:
-        print(f"now {now:%Y-%m-%dT%H:%MZ}")
-        print(LEGEND)
+        # The legend is the same every time and stays in the caller's context: one line points to it.
+        print(f"now {now:%Y-%m-%dT%H:%MZ}" + ("" if legend else "  (what the columns mean: delegate budget --legend)"))
+        if legend:
+            print(LEGEND)
         for title, ts in groups:
             print_rows(title, [got[t] for t in order_of(ts, got)], now)
         for t, ms in news.items():
