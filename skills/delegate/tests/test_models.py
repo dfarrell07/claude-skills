@@ -61,6 +61,22 @@ class Ranking(Base):
     def test_codex_follows_the_accounts_priority(self):
         self.assertEqual(m.candidates("codex:work", (), T), ["gpt-7-sol", "gpt-6.2-sol"])
 
+    def test_codex_puts_the_providers_most_capable_model_first(self):
+        def entries(*pairs):
+            return [{"slug": s, "description": d} for s, d in pairs]
+        live = entries(("gpt-6.2-sol", "Fast, go-to model for coding and everyday work."),
+                       ("gpt-6.2-astra", "Our most capable model for complex coding and professional work."),
+                       ("gpt-6.1-sol", "Previous generation model for coding and everyday work."),
+                       ("gpt-6-astra", "Previous generation model for complex coding and professional work."))
+        self.assertEqual(m.codex_rank(live), ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra"])
+        # The label moves to a new flagship, whatever its tier is called.
+        moved = entries(("gpt-7-nova", "Our most capable model yet."), ("gpt-6.2-astra", "Previous flagship."))
+        self.assertEqual(m.codex_rank(moved + live[:1])[0], "gpt-7-nova")
+        # No descriptions: provider order, with the preferred tier first.
+        self.assertEqual(m.codex_rank(entries(("gpt-new", ""), ("gpt-mid", None), ("gpt-5.6-luna", ""))),
+                         ["gpt-new", "gpt-mid", "gpt-5.6-luna"])
+        self.assertEqual(m.codex_rank(entries(("gpt-6.2-sol", ""), ("gpt-6.2-astra", ""))), ["gpt-6.2-astra", "gpt-6.2-sol"])
+
     def test_fallbacks_follow_the_list_minus_retired_models(self):
         self.assertEqual(m.candidates("codex:work", ["gpt-5.6-luna", "gpt-4-old"], T),
                          ["gpt-7-sol", "gpt-6.2-sol", "gpt-5.6-luna", "gpt-4-old"])  # the last one always stays

@@ -66,7 +66,7 @@ case $kind:$account in
 # These lists are fallbacks: models.py picks the newest models each account lists (Claude: aliases that track releases).
   agy-claude:*) dmodels="claude-opus-5-5 claude-sonnet-5-5" deffort=medium; dtimeout=3000 ;;  # agy's Claude/GPT pools
   agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=3000 ;;  # both draw on the Gemini pools
-  codex:work)  dmodels="gpt-6.2-sol gpt-5.6-luna" deffort=medium ;;  # org-billed: --effort high for audits
+  codex:work)  dmodels="gpt-6.2-astra gpt-5.6-luna" deffort=medium ;;  # org-billed: --effort high for audits
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="haiku"                    deffort=high ;;
   claude:personal2) dmodels="sonnet"              deffort=low; dtimeout=900 ;;  # shared: short and cheap

@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.22.0
+version: 0.23.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -69,7 +69,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **`--diverse N`** takes N targets from different model families (gemini, gpt, claude), filling families other than
   the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review panel
   before merging, for second opinions, and for audits. When a panel has to repeat a family (or an account), the repeat
-  that would run the same model starts at the account's next one (neon then hydrogen, sol then astra, sonnet then
+  that would run the same model starts at the account's next one (neon then hydrogen, astra then sol, sonnet then
   opus), so it still adds a different view. When your own Claude pool is well ahead of pace, a `--diverse` panel (not
   `--write` or `--chain`) says so in its notes: add one built-in subagent reviewer on the other Claude model, from a
   pool that would otherwise lapse.

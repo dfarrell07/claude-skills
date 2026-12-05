@@ -42,6 +42,12 @@ CLAUDE = {"personal": ["sonnet"], "personal2": ["sonnet"], "work": ["haiku"]}  #
 # Gemini variants, best first, from measurement (references/models.md). One not listed here is never put first: a
 # new generation's cheap tier must not displace the measured best.
 PREFER = ["neon", "hydrogen", "carbon"]
+# Codex lists by its UI default (a fast tier first), not by capability. Delegated work is mostly reviews and audits, so
+# the model the provider describes as its most capable goes first: that label moves to each new flagship, whatever its
+# tier is called; the rest keep the provider's order. Without the label, CODEX_PREFER tiers lead.
+FLAGSHIP = re.compile(r"\bmost capable\b", re.I)
+CODEX_PREFER = ["astra"]
+CODEX_TIER = re.compile(r"^gpt-[\d.]+-([a-z]+)$")
 CODEX_HOME = {"work": ".codex", "personal": ".codex-personal", "personal2": ".codex-personal2"}
 AGY_CLAUDE = re.compile(r"^((?:claude-)([a-z]+)-(\d+(?:-\d+)*))(?:-(?:low|medium|high|xhigh|max))?$")
 CLAUDE_TIERS = ["opus", "sonnet", "haiku"]
@@ -86,7 +92,22 @@ def codex_list(account):
         ms = [m for m in json.loads(out)["models"] if m.get("visibility") == "list" and m.get("slug")]
     except (TypeError, ValueError, KeyError, AttributeError):
         return None
-    return [m["slug"] for m in sorted(ms, key=lambda m: m.get("priority", 99))]
+    return codex_rank(sorted(ms, key=lambda m: m.get("priority", 99)))
+
+
+def codex_rank(ms):
+    """`codex debug models` entries (provider order) -> slugs: the one described as most capable first, then the rest
+    in the provider's order (newest first), so a panel's second Codex slot gets the newest fast model, not an old
+    flagship. With no such label, the CODEX_PREFER tiers lead instead."""
+    flag = [bool(FLAGSHIP.search(str(m.get("description") or ""))) for m in ms]
+
+    def key(i_m):
+        i, m = i_m
+        if any(flag):
+            return (not flag[i], i)
+        tier = CODEX_TIER.match(m["slug"])
+        return (not (tier and tier.group(1) in CODEX_PREFER), i)
+    return [m["slug"] for _, m in sorted(enumerate(ms), key=key)]
 
 
 def agy_ids(text):
