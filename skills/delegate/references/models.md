@@ -5,8 +5,10 @@ Models are picked at run time, newest first, so delegation follows new releases 
 
 - **claude**: aliases, which Claude Code resolves to the newest release: `sonnet` on personal accounts, `haiku` on
   work (the org's Vertex allow-list has nothing else).
-- **codex**: the account's own list (`codex debug models`, local, about 0.25 s), in the provider's priority order: the
-  two newest, then the last model that answered, then delegate.sh's static fallbacks.
+- **codex**: the account's own list (`codex debug models`, local, about 0.25 s). The model Codex describes as its "most
+  capable" goes first (Codex's own order puts its fast default first; the label moves to each new flagship, whatever
+  it is called), then `CODEX_PREFER` tiers, then the provider's order: the two best, then the last model that
+  answered, then delegate.sh's static fallbacks.
 - **agy-claude**: the Claude models in `agy models`, Opus first, newest version first (`agy_claude_ids`).
 - **agy**: `agy models` (one list for every agy account): the measured variants `neon`, `hydrogen`, `carbon`
   (`PREFER`), newest generation first, so a new generation's neon is adopted at once; then variants not measured yet,
@@ -27,12 +29,12 @@ Models are picked at run time, newest first, so delegation follows new releases 
 
 ## Defaults by account and task
 
-| Target | Model (2026-12-02) | Effort | Why |
+| Target | Model (2026-12-04) | Effort | Why |
 | --- | --- | --- | --- |
-| `agy:*` | `gemini-4-neon`, then `gemini-4-hydrogen` | medium | plentiful quota; neon gave the best review |
+| `agy:*` | `gemini-4-neon` (the top tier), then `gemini-4-hydrogen` | medium | plentiful quota; neon gave the best review |
 | `agy-claude:personal` | the newest Opus agy lists (`claude-opus-5-5`), then Sonnet | medium | agy's Claude/GPT pools |
 | `codex:personal` | `gpt-6-luna` (the account lists only luna models) | medium | free account, scarce 30-day pool |
-| `codex:work` | `gpt-6.2-sol` (newest; answered on 2026-12-02) | medium | org-billed: `--effort high` for audits |
+| `codex:work` | `gpt-6.2-astra` ("most capable"), then `gpt-6.2-sol` | medium | org-billed: `--effort high` for audits |
 | `claude:personal` | `sonnet` (Sonnet 5.5); `opus` in a panel's second Claude slot | medium | the orchestrator's pool; Sonnet is cheaper |
 | `claude:personal2` | `sonnet` | low | another person's account: 15 min, $1 at most |
 | `claude:work` | `haiku` | high | the only model the org allows; cheap enough for high |
@@ -67,7 +69,8 @@ A failed model falls through to the next candidate; the last error is what `FAIL
 ## codex
 
 - Personal (`~/.codex-personal`, free account) offers `gpt-6-luna`, `gpt-5.6-terra`, `gpt-5.6-luna`. All cheap tier.
-- Work (`~/.codex`) lists eleven, `gpt-6.2-sol` first. On 2026-10-27 the project refused all but `gpt-5.6-luna`; on
+- Work (`~/.codex`) lists eleven: Codex puts `gpt-6.2-sol` ("fast, go-to") first and describes `gpt-6.2-astra` as its
+  most capable, which delegate runs first (2026-12-04). On 2026-10-27 the project refused all but `gpt-5.6-luna`; on
   2026-12-02 `gpt-6.2-sol` answered, so access changes: models.py retries refused models weekly.
 - `codex debug models` with `CODEX_HOME` set prints the full list with supported efforts.
 - Efforts: low, medium, high, xhigh, max (some models add ultra, and `minimal` is rejected).
