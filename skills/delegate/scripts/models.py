@@ -46,8 +46,9 @@ PREFER = ["neon", "hydrogen", "carbon"]
 # the model the provider describes as its most capable goes first: that label moves to each new flagship, whatever its
 # tier is called; the rest keep the provider's order. Without the label, CODEX_PREFER tiers lead.
 FLAGSHIP = re.compile(r"\bmost capable\b", re.I)
+NOT_FLAGSHIP = re.compile(r"\b(small|smaller|mini|nano|lite|fast|faster|efficient|cheap|cheaper)\b", re.I)
 CODEX_PREFER = ["astra"]
-CODEX_TIER = re.compile(r"^gpt-[\d.]+-([a-z]+)$")
+CODEX_TIER = re.compile(r"^gpt-([\d.]+)-([a-z]+)$")
 CODEX_HOME = {"work": ".codex", "personal": ".codex-personal", "personal2": ".codex-personal2"}
 AGY_CLAUDE = re.compile(r"^((?:claude-)([a-z]+)-(\d+(?:-\d+)*))(?:-(?:low|medium|high|xhigh|max))?$")
 CLAUDE_TIERS = ["opus", "sonnet", "haiku"]
@@ -98,15 +99,20 @@ def codex_list(account):
 def codex_rank(ms):
     """`codex debug models` entries (provider order) -> slugs: the one described as most capable first, then the rest
     in the provider's order (newest first), so a panel's second Codex slot gets the newest fast model, not an old
-    flagship. With no such label, the CODEX_PREFER tiers lead instead."""
-    flag = [bool(FLAGSHIP.search(str(m.get("description") or ""))) for m in ms]
+    flagship ("most capable small model" is not one). With no such label, a CODEX_PREFER tier of the provider's first
+    model's generation leads instead."""
+    def flagship(m):
+        d = str(m.get("description") or "")
+        return bool(FLAGSHIP.search(d)) and not NOT_FLAGSHIP.search(d)
+    flag = [flagship(m) for m in ms]
+    first = CODEX_TIER.match(ms[0]["slug"]) if ms else None
 
     def key(i_m):
         i, m = i_m
         if any(flag):
             return (not flag[i], i)
-        tier = CODEX_TIER.match(m["slug"])
-        return (not (tier and tier.group(1) in CODEX_PREFER), i)
+        tier = CODEX_TIER.match(m["slug"])  # a preferred tier leads only in the provider's newest generation
+        return (not (tier and first and tier.group(1) == first.group(1) and tier.group(2) in CODEX_PREFER), i)
     return [m["slug"] for _, m in sorted(enumerate(ms), key=key)]
 
 

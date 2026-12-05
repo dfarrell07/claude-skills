@@ -76,6 +76,12 @@ class Ranking(Base):
         self.assertEqual(m.codex_rank(entries(("gpt-new", ""), ("gpt-mid", None), ("gpt-5.6-luna", ""))),
                          ["gpt-new", "gpt-mid", "gpt-5.6-luna"])
         self.assertEqual(m.codex_rank(entries(("gpt-6.2-sol", ""), ("gpt-6.2-astra", ""))), ["gpt-6.2-astra", "gpt-6.2-sol"])
+        # An older generation's preferred tier never jumps a newer model.
+        self.assertEqual(m.codex_rank(entries(("gpt-7-nova", ""), ("gpt-6.2-astra", "")))[0], "gpt-7-nova")
+        # "Most capable small model" is not the flagship.
+        small = entries(("gpt-6.2-mini", "Our most capable small model."),
+                        ("gpt-6.2-astra", "Our most capable model for complex work."))
+        self.assertEqual(m.codex_rank(small), ["gpt-6.2-astra", "gpt-6.2-mini"])
 
     def test_fallbacks_follow_the_list_minus_retired_models(self):
         self.assertEqual(m.candidates("codex:work", ["gpt-5.6-luna", "gpt-4-old"], T),
