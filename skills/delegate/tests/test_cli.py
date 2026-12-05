@@ -1,5 +1,6 @@
 """delegate-cli: target choice, snapshots, refusals and wait, offline (stub readings, a throwaway repository)."""
 import contextlib
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
@@ -128,6 +129,20 @@ class Pick(unittest.TestCase):
         self.readings([row("agy:personal", "surge"), row("codex:personal"), row("agy-claude:personal")])
         got = cli.pick("work", 3, NOW)[0]
         self.assertEqual(len(set(got)), 3, got)
+
+    def test_slots_held_counts_only_locks_other_runs_hold(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        saved = b.HOME
+        self.addCleanup(setattr, b, "HOME", saved)
+        b.HOME = home
+        real = self.saved[4]  # setUp stubs cli.slots_held
+        self.assertEqual(real("claude:personal2"), 0, "no cache dir yet: free")
+        os.makedirs(f"{home}/.cache/delegate")
+        with open(f"{home}/.cache/delegate/claude-personal2.lock", "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(real("claude:personal2"), 1)
+        self.assertEqual(real("claude:personal2"), 0)
 
     def test_a_busy_shared_account_is_skipped_or_checked_as_a_second_run(self):
         asked = []
@@ -330,7 +345,8 @@ class WorkDelegation(unittest.TestCase):
     """Work content: the work accounts first, then the user's own personal accounts, never another person's."""
 
     def setUp(self):
-        self.saved = b.machine_facts, b.rows, b.caller
+        self.saved = b.machine_facts, b.rows, b.caller, cli.slots_held
+        cli.slots_held = lambda t: 0
         self.facts = {"profile": "personal"}
         b.machine_facts = lambda: self.facts
         b.caller = lambda: ("claude", "claude:personal")
@@ -339,7 +355,7 @@ class WorkDelegation(unittest.TestCase):
         b.rows = lambda targets, now, *a, **k: [self.rows[t] for t in targets if t in self.rows]
 
     def tearDown(self):
-        b.machine_facts, b.rows, b.caller = self.saved
+        b.machine_facts, b.rows, b.caller, cli.slots_held = self.saved
 
     def test_without_work_accounts_work_goes_to_own_personal_accounts_never_another_persons(self):
         got, _ = cli.pick("work", 6, NOW)
