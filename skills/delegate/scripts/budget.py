@@ -42,6 +42,11 @@ class Target:
         return self.id.split(":")[0].split("-")[0]
 
     @property
+    def kind(self):
+        """The id before the colon: `agy` and `agy-claude` are one CLI but take different models."""
+        return self.id.split(":")[0]
+
+    @property
     def account(self):
         return self.id.split(":")[1]
 
@@ -509,7 +514,8 @@ def from_json(v):
     if isinstance(v, str):
         return v
     return [Pool(p["name"], p["left"], timedelta(seconds=p["window"]),
-                 p["reset"] and datetime.fromtimestamp(p["reset"], timezone.utc), p["model"]) for p in v]
+                 None if p["reset"] is None else datetime.fromtimestamp(p["reset"], timezone.utc), p["model"])
+            for p in v]
 
 
 def load_cache():
@@ -557,6 +563,8 @@ def judge(target, pools, now, own=None):
     if isinstance(pools, str):
         return ("metered", None, pools) if pools.startswith(METERED) else (pools, None, "")
     mine = [p for p in pools if routed(t.tool, p, t.family)]
+    if not mine and t.tool == "agy" and t.family != "gemini":  # judged only by those pools: none read, no run
+        return "no Claude/GPT pool reported", None, ""
     if t.shared or t.other:  # another person's account: owner first, whatever the tool
         verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now)
         if verdict == "ok" and target == own:  # the caller runs on the shared account: stricter rule wins
@@ -586,7 +594,8 @@ def readings(targets, now, refresh=False, probe_shared=()):
         save_cache(cache)
         for t in want:
             got = from_json(cache[t]["pools"])
-            if not isinstance(got, str) and kicks(TARGETS[t].tool, got, now, TARGETS[t].other):
+            if not isinstance(got, str) and TARGETS[t].family == "gemini" and kicks(TARGETS[t].tool, got, now,
+                                                                                 TARGETS[t].other):
                 kick(TARGETS[t].account)
     out = {}
     for t in targets:
