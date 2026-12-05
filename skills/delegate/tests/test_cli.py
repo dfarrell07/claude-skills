@@ -103,6 +103,32 @@ class Tokens(unittest.TestCase):
         self.assertIn("now", data)
         self.assertIn("verdict", data["accounts"][0])
 
+    def test_unmade_home_of_another_persons_account_is_left_out(self):
+        self.profile = "personal"
+        self.rs = [row("agy:personal2", "not set up (no agy login for this account)"),
+                   row("claude:personal2", "logged out: start a session in that profile and run /login")]
+        out = self.output()
+        self.assertNotIn("agy:personal2", out)
+        self.assertIn("claude:personal2  logged out", out.split("WARNING:", 1)[1])
+        self.assertIn("of 1 expected", out)
+
+    def test_each_agy_target_shows_its_own_pools_in_text_and_json(self):
+        now = datetime.now(timezone.utc)
+        pools = [b.Pool("Gemini week", 40, timedelta(days=7), now + timedelta(days=3)),
+                 b.Pool("Claude/GPT week", 20, timedelta(days=7), now + timedelta(days=4))]
+        self.rs = [dict(row("agy:personal"), pools=pools), dict(row("agy-claude:personal"), pools=pools)]
+        out = self.output()
+        self.assertEqual(out.count("Gemini week"), 1)
+        self.assertEqual(out.count("Claude/GPT week"), 1)
+        data = json.loads(self.output("--json"))
+        self.assertEqual({x["target"]: [p["name"] for p in x["pools"]] for x in data["accounts"]},
+                         {"agy:personal": ["Gemini week"], "agy-claude:personal": ["Claude/GPT week"]})
+
+    def test_stale_shared_reading_counts_as_usable(self):
+        self.profile = "personal"
+        self.rs = [row("claude:personal2", "stale"), row("claude:personal", "blocked")]
+        self.assertIn("usable now: 1 of 2", self.output())
+
 
 class Pick(unittest.TestCase):
     def setUp(self):

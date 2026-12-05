@@ -1459,22 +1459,28 @@ def cmd_tokens(argv):
                if b.available(t) and not (profile == "personal" and x.group == "work")]
     caller = b.caller()[1]
     rs = b.with_models(b.rows(targets, now, refresh=a.fresh, renew_shared=True))
+    # Another person's account whose home was never made (agy:personal2 is Linux-only, made on first use) is not used
+    # here; once made, a lost login warns like any other
+    rs = [x for x in rs if not (b.TARGETS[x["target"]].other and x["verdict"].startswith("not set up"))]
+    targets = [x["target"] for x in rs]
+    for x in rs:  # each target's own windows, as budget shows them: agy and agy-claude share a login, not pools
+        t = b.TARGETS[x["target"]]
+        x["pools"] = [b.fresh(p, now) for p in x["pools"] if b.routed(t.tool, p, t.family) or p.model]
     unauthenticated = [x for x in rs if x["verdict"].startswith(("logged out", "not set up"))]
     accounts = [x for x in rs if not x["verdict"].startswith(("logged out", "not set up"))]
     if a.json:
-        current = [{**x, "pools": [b.fresh(pool, now) for pool in x["pools"]]} for x in accounts]
         print(json.dumps({"now": now.isoformat(), "machine": f"{profile} machine",
-                          "accounts": b.rows_json(current),
+                          "accounts": b.rows_json(accounts),
                           "unauthenticated": [{"target": x["target"], "why": x["verdict"]}
                                               for x in unauthenticated]}, indent=1))
         return
 
     print(f"{profile} machine  {now:%Y-%m-%dT%H:%MZ}")
-    usable, shown = 0, {}  # shown: login (tool, account) -> the target whose windows were printed for it
+    usable = 0
     for x in accounts:
         target = x["target"]
         verdict = x["verdict"]
-        usable += verdict in ("ok", "surge", "hold", "metered")
+        usable += verdict in ("ok", "surge", "hold", "metered", "stale")  # stale: a run re-reads it first
         model = x.get("model") or "unknown"
         age = "unknown" if x["age"] is None else f"{int(x['age'])}s ago"
         tags = [f"model {model}"]
@@ -1486,16 +1492,9 @@ def cmd_tokens(argv):
         if verdict == "metered":
             line += "  billed per token"
         print(line)
-        login = (b.TARGETS[target].tool, b.TARGETS[target].account)
-        if x["pools"] and login in shown:  # agy and agy-claude share one login and its windows
-            print(f"            same login and windows as {shown[login]}")
-            continue
-        if x["pools"]:
-            shown[login] = target
         if b.TARGETS[target].tool == "claude" and x["pools"] and not any(p.window <= b.H5 for p in x["pools"]):
             print("            session 5h             not reported by the provider in this reading")
         for pool in sorted(x["pools"], key=lambda pool: pool.window.total_seconds()):
-            pool = b.fresh(pool, now)
             reset = f"{pool.reset:%Y-%m-%dT%H:%MZ}  {b.until(pool.reset, now)}" if pool.reset else "unknown"
             tag = " (model only)" if pool.model else " unstarted" if b.unstarted(pool, now) else ""
             print(f"            {pool.name:<22} {pool.left:>3.0f}% left  resets {reset}{tag}")
@@ -1526,6 +1525,8 @@ def main():
             die("not available inside a delegated run")
         b.main(rest)
     elif cmd == "tokens":
+        if nested():
+            die("not available inside a delegated run")
         cmd_tokens(rest)
     elif cmd == "run":
         p = argparse.ArgumentParser(prog="delegate run", add_help=False)
