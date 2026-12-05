@@ -419,12 +419,16 @@ class Surge(unittest.TestCase):
         self.assertIsNone(b.surge([week(72, timedelta(hours=45))], NOW, None), "no ratio: no surge")
 
     def test_hysteresis_keeps_a_surge_until_well_spent(self):
+        on = (NOW + timedelta(hours=45)).timestamp()  # the reset of the week that surged
         self.assertIsNone(b.surge([week(40, timedelta(hours=45))], NOW, 15))
-        self.assertIsNotNone(b.surge([week(40, timedelta(hours=45))], NOW, 15, was=True))
-        self.assertIsNone(b.surge([week(30, timedelta(hours=45))], NOW, 15, was=True))
+        self.assertIsNotNone(b.surge([week(40, timedelta(hours=45))], NOW, 15, was=on))
+        self.assertIsNone(b.surge([week(30, timedelta(hours=45))], NOW, 15, was=on))
+        self.assertIsNone(b.surge([week(40, timedelta(hours=45))], NOW, 15, was=on - b.WEEK.total_seconds()),
+                          "a surge last week is not this week's")
 
     def test_a_lapsed_week_never_surges(self):  # a read then would start the owner's next week
         self.assertIsNone(b.surge([week(90, -timedelta(hours=1))], NOW, 15))
+        self.assertIsNone(b.surge([week(90, timedelta(minutes=10))], NOW, 15), "too close to the reset")
 
     def test_an_open_window_counts_only_what_is_left_of_it(self):
         pools = [five(10, timedelta(hours=4)), week(40, timedelta(hours=9))]
@@ -440,6 +444,8 @@ class Surge(unittest.TestCase):
         at = (NOW - timedelta(hours=1)).timestamp()
         self.assertEqual(b.learn_ratio(idle, opened, {}, at), {"d5": 40, "dw": 6})
         self.assertEqual(b.learn_ratio(idle, opened, {}, NOW.timestamp()), {}, "window opened before the reading")
+        self.assertEqual(b.learn_ratio(idle, opened, {}, (NOW - timedelta(hours=6)).timestamp()), {},
+                         "a whole window may have come and gone in between")
         self.assertEqual(b.learn_ratio(prev, [five(0, timedelta(hours=3)), week(60, timedelta(days=2))], {}), {},
                          "a spent window under-counts")
         self.assertEqual(b.learn_ratio(prev, [cur[0], week(65, timedelta(days=3))], {}), {}, "another week")
@@ -466,6 +472,9 @@ class Surge(unittest.TestCase):
         saved = b.available
         self.addCleanup(setattr, b, "available", saved)
         b.available = lambda t: True
+        saved_caller = b.caller
+        self.addCleanup(setattr, b, "caller", saved_caller)
+        b.caller = lambda: ("claude", "claude:personal")
         old = NOW.timestamp() - 2 * b.SURGE_READ_EVERY
         hot = {"at": old, "pools": b.to_json([week(72, timedelta(hours=45))])}
         self.assertTrue(b.renew_due("claude:personal2", hot, NOW))
@@ -475,8 +484,17 @@ class Surge(unittest.TestCase):
         self.assertFalse(b.renew_due("claude:personal2", {"at": old, "pools": b.to_json([week(90, -timedelta(
             hours=1))])}, NOW), "lapsed week")
         self.assertFalse(b.renew_due("claude:personal2", None, NOW), "never read")
+        self.assertFalse(b.renew_due("claude:personal2", {"at": old, "pools": b.to_json([five(15, timedelta(
+            hours=2)), week(72, timedelta(hours=45))])}, NOW), "no run could start: no request")
+        b.caller = lambda: ("claude", "claude:personal2")
+        self.assertFalse(b.renew_due("claude:personal2", hot, NOW), "the caller's own account")
+        b.caller = lambda: ("claude", "claude:personal")
         b.available = lambda t: False
         self.assertFalse(b.renew_due("claude:personal2", hot, NOW), "work machine")
+
+    def test_agy_personal2_never_surges(self):
+        self.assertNotEqual(b.judge("agy:personal2", [week(72, timedelta(hours=45))], NOW, None,
+                                    {"d5": 100, "dw": 15})[0], "surge")
 
 
 if __name__ == "__main__":

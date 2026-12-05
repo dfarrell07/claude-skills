@@ -139,14 +139,11 @@ SURGE_SLOTS = 2  # concurrent runs on another person's account while it surges (
 
 
 def take_slot(target):
-    """An open, flocked slot file for another person's account, or None when it is busy. One run at a time, or
-    SURGE_SLOTS while its last reading says surge and its 5h window has SURGE_SECOND_5H left for a second; a run
-    outside a surge also needs the second slot free (a surge run may still hold it). The fresh read just after
-    still decides."""
-    now = datetime.now(timezone.utc)
-    c = b.load_cache().get(target) or {}
-    pools = b.from_json(c["pools"]) if c else "unread"
-    hot = not isinstance(pools, str) and b.judge(target, pools, now, None, c.get("ratio"))[0] == "surge"
+    """-> (open flocked slot file, whether another run holds the other slot) for another person's account, or
+    (None, False) when it is busy. One run at a time; a second only while its last reading says surge (the fresh read
+    just after must then say surge with SURGE_SECOND_5H of the 5h window left: shared_ok `second`)."""
+    c = b.load_cache().get(target)
+    hot = b.TARGETS[target].shared and b.surge_possible(target, c, datetime.now(timezone.utc))
     base = f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}"
 
     def grab(path):
@@ -158,28 +155,34 @@ def take_slot(target):
             lock.close()
             return None
 
-    first = grab(f"{base}.lock")
-    if first:
-        if hot:
-            return first
-        other = grab(f"{base}-2.lock")
+    for mine, theirs in ((f"{base}.lock", f"{base}-2.lock"), (f"{base}-2.lock", f"{base}.lock")):
+        lock = grab(mine) if hot or mine == f"{base}.lock" else None
+        if not lock:
+            continue
+        other = grab(theirs)
         if other:
             other.close()
-            return first
-        first.close()
-        return None
-    if hot and all(q.left >= b.SURGE_SECOND_5H for q in (b.fresh(q, now) for q in pools)
-                   if q.window <= b.H5 and q.model is None):
-        return grab(f"{base}-2.lock")
-    return None
+            return lock, False
+        if hot:
+            return lock, True
+        lock.close()
+        return None, False
+    return None, False
 
 
-def shared_ok(target, now, need_surge=False):
-    """A fresh read of a shared account, judged by its owner-first rule; `need_surge` (work content): only in a
-    surge."""
+def shared_ok(target, now, need_surge=False, second=False):
+    """A fresh read of a shared account, judged by its owner-first rule. `need_surge` (work content) or `second` (a
+    second concurrent run): only in a surge, and not even read unless its cached reading could surge; `second` also
+    needs SURGE_SECOND_5H of the 5h window left."""
+    if (need_surge or second) and not b.surge_possible(target, b.load_cache().get(target), now):
+        return False, "only while it surges, and its last reading can't"
     (row,) = b.rows([target], now, probe_shared=[target])
-    if need_surge and row["verdict"] == "ok":
-        return False, f"work content only while it surges ({row['why'] or 'no surge'})"
+    if (need_surge or second) and row["verdict"] == "ok":
+        return False, f"only while it surges ({row['why'] or 'no surge'})"
+    if second and row["verdict"] == "surge" and any(
+            q.left < b.SURGE_SECOND_5H for q in (b.fresh(q, now) for q in row["pools"])
+            if q.window <= b.H5 and q.model is None):
+        return False, f"a second run at once needs {b.SURGE_SECOND_5H}% of its 5h window left"
     return row["verdict"] in ("ok", "surge"), row["why"] or row["verdict"]
 
 
@@ -495,10 +498,10 @@ def resolve_group(asked, cwd):
     return g, f"group {g} (auto: {PROFILE_GUESS})"
 
 
-def owner_ok(target, now, need_surge=False):
+def owner_ok(target, now, need_surge=False, second=False):
     """Another person's account, read fresh and judged by its owner-first rule (budget.judge)."""
     if b.TARGETS[target].shared:
-        return shared_ok(target, now, need_surge)
+        return shared_ok(target, now, need_surge, second)
     (row,) = b.rows([target], now, refresh=True)
     if need_surge and row["verdict"] != "surge":
         return False, f"work content only while it surges ({row['why'] or row['verdict']})"
@@ -1212,7 +1215,8 @@ def tight_models(target, now):
 
 def run_one(rundir, i, target, prompt_file, plan):
     env = {k: v for k, v in os.environ.items()
-           if k not in ("DELEGATE_SHARED_OK", "DELEGATE_WRITE", "DELEGATE_RUNG", "DELEGATE_AVOID_MODELS")
+           if k not in ("DELEGATE_SHARED_OK", "DELEGATE_SURGE", "DELEGATE_WRITE", "DELEGATE_RUNG",
+                        "DELEGATE_AVOID_MODELS")
            and not (k == "DELEGATE_MODEL" and not plan.get("keep_model"))}
     if not plan["chain"]:
         rung = rung_of(plan["targets"], i)
@@ -1233,12 +1237,12 @@ def run_one(rundir, i, target, prompt_file, plan):
         return {"target": target, "ok": False, "line": f"FAIL {target}: not on a work machine", "secs": 0}
     if b.TARGETS[target].other:  # another person's account: one run at a time, re-read just before it starts
         # The lock fd is passed down, so it stays held while the child runs even if this process dies.
-        lock = take_slot(target)
+        lock, second = take_slot(target)
         if not lock:
             return {"target": target, "ok": False, "line": f"FAIL {target}: busy with another delegated run",
                     "secs": 0}
         good, why = owner_ok(target, datetime.now(timezone.utc),  # re-read now: a chain step may start late
-                             target not in b.group_targets(plan["group"]))  # work content: only in a surge
+                             target not in b.group_targets(plan["group"]), second)  # work content: only in a surge
         if not good:
             lock.close()
             return {"target": target, "ok": False, "line": f"FAIL {target}: not started: {why}", "secs": 0}

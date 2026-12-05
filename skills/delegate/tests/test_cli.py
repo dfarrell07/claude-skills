@@ -119,6 +119,31 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "codex:personal"])
         self.assertIn("claude:personal2", cli.pick("personal", 3, NOW)[0])
 
+    def test_shared_slots_one_run_outside_a_surge_two_in_it(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        os.makedirs(f"{home}/.cache/delegate")
+        saved = b.HOME, b.surge_possible
+        self.addCleanup(lambda: (setattr(b, "HOME", saved[0]), setattr(b, "surge_possible", saved[1])))
+        b.HOME = home
+        hot = [False]
+        b.surge_possible = lambda t, c, now: hot[0]
+        a, second = cli.take_slot("claude:personal2")
+        self.assertTrue(a and not second)
+        self.assertEqual(cli.take_slot("claude:personal2"), (None, False), "outside a surge: one at a time")
+        hot[0] = True
+        c, second = cli.take_slot("claude:personal2")
+        self.assertTrue(c and second, "in a surge a second run, checked as one")
+        self.assertEqual(cli.take_slot("claude:personal2"), (None, False))
+        a.close()
+        hot[0] = False
+        self.assertEqual(cli.take_slot("claude:personal2"), (None, False), "a surge run still holds the other slot")
+        hot[0] = True
+        d, second = cli.take_slot("claude:personal2")
+        self.assertTrue(d and second)
+        c.close()
+        d.close()
+
     def test_work_machine_never_offers_another_persons_accounts(self):
         b.machine_profile = lambda: "work"
         calls = []
