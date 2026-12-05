@@ -37,7 +37,8 @@ class Target:
 
     @property
     def tool(self):
-        """The CLI that runs it: `agy-claude` is agy running Claude models."""
+        """The CLI that runs it: `agy-claude` is agy running Claude models. Target ids hold no other "-" before the
+        colon."""
         return self.id.split(":")[0].split("-")[0]
 
     @property
