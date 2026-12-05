@@ -75,6 +75,46 @@ class Report(unittest.TestCase):
         self.assertIn("1 steered, 1 refused", text)
         self.assertIn("compactions: 1", text)
 
+    def test_sessions_idle_resumes_forks_and_unused_compactions(self):
+        proj = os.path.join(self.home, "projects", "-src-app")
+        with open(os.path.join(proj, "s2.jsonl"), "w") as f:  # forked large, idle 5h, compacted at the end
+            f.write("\n".join(json.dumps(e) for e in [
+                turn(400, "claude-opus-5-5", 150_000), turn(390, "claude-opus-5-5", 160_000),
+                turn(90, "claude-opus-5-5", 170_000), turn(80, "claude-opus-5-5", 50_000, out=10),
+                {"type": "system", "subtype": "compact_boundary", "timestamp": ts(70)}]) + "\n")
+        s = report.collect(self.home, NOW - timedelta(days=1))
+        peaks = {x["session"]: x["peak"] for x in s["sessions"]}
+        self.assertEqual(peaks, {"s1": 250_000, "s2": 170_000})
+        self.assertEqual(s["fork_large"], 2)  # s1 opens at 250k too
+        self.assertEqual(s["idle"], {"1h": {"turns": 1, "tokens": 170_000}, "4h": {"turns": 1, "tokens": 170_000}})
+        self.assertEqual(s["compact_unused"], 1)
+        s["window"] = report.window_split(s["sessions"], NOW - timedelta(minutes=100))
+        self.assertEqual((s["window"]["before"]["sessions"], s["window"]["after"]["sessions"]), (1, 1))
+        self.assertEqual(s["window"]["before"]["peak_max"], 170_000)
+        text = report.render(s, report.Counter(), self.home, NOW)
+        self.assertIn("1 never used after", text)
+        self.assertIn("started after the cutoff: 1 sessions", text)
+
+    def test_a_session_older_than_the_window_keeps_its_start_and_last_turn(self):
+        proj = os.path.join(self.home, "projects", "-src-app")
+        day = 60 * 24
+        synthetic = turn(2 * day - 1, "<synthetic>", 0)
+        with open(os.path.join(proj, "s3.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(e) for e in [
+                turn(10 * day, "claude-opus-5-5", 20_000), turn(10 * day - 1, "claude-opus-5-5", 150_000),
+                synthetic, turn(2 * day - 2, "claude-opus-5-5", 155_000),
+                {"type": "system", "subtype": "compact_boundary", "timestamp": ts(2 * day - 3)},
+                {"type": "system", "subtype": "compact_boundary", "timestamp": ts(2 * day - 4)},
+                turn(2 * day - 5, "claude-opus-5-5", 30_000)]) + "\n")
+        s = report.collect(self.home, NOW - timedelta(days=7))
+        s3 = next(x for x in s["sessions"] if x["session"] == "s3")
+        self.assertEqual(s3["start"], ts(10 * day))
+        self.assertEqual(s["fork_large"], 1, "only s1: s3 was already running")
+        self.assertEqual(s["idle"]["4h"]["turns"], 1, "the resume after 8 days, despite the synthetic turn")
+        self.assertEqual(s["compact_unused"], 1, "the first of two compactions in a row")
+        split = report.window_split(s["sessions"], (NOW - timedelta(days=3)).replace(tzinfo=None))
+        self.assertEqual(split["before"]["sessions"], 1)
+
     def test_prices_follow_the_model_family(self):
         u = {"output_tokens": 1_000_000}
         self.assertEqual(report.cost("claude-opus-5-5", u), 20)

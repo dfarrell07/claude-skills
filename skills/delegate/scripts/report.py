@@ -38,20 +38,41 @@ def context(u):
     return sum(u.get(k, 0) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
 
 
+LARGE = 100_000  # context above which an idle resume or a fork re-reads a lot
+IDLE = (("1h", 3600), ("4h", 4 * 3600))
+
+
+def aware(t):
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def when(e):
+    ts = e.get("timestamp")
+    try:
+        return aware(datetime.fromisoformat(ts.replace("Z", "+00:00"))) if isinstance(ts, str) else None
+    except ValueError:
+        return None
+
+
 def pct(values, q):
     return values[min(len(values) - 1, int(len(values) * q))] if values else 0
 
 
-def records(path, since):
+def records(path, since, before=False):
+    """Timestamped records at or after `since`; with `before`, the earlier ones too, as (record, earlier)."""
     with open(path, encoding="utf-8", errors="replace") as f:
         for raw in f:
             try:
                 e = json.loads(raw)
             except ValueError:
                 continue
-            ts = e.get("timestamp")
-            if ts and datetime.fromisoformat(ts.replace("Z", "+00:00")) >= since:
-                yield e
+            t = when(e) if isinstance(e, dict) else None
+            if t is None:
+                continue
+            if t >= since:
+                yield (e, False) if before else e
+            elif before:
+                yield e, True
 
 
 def text_of(x):
@@ -63,7 +84,8 @@ def collect(home, since):
     s = {"spend": defaultdict(float), "turns": Counter(), "model": defaultdict(float), "project": defaultdict(float),
          "parts": defaultdict(float), "ctx": [], "at_message": [], "after_compact": [], "compactions": 0,
          "growth": Counter(), "growth_tool": Counter(), "sub_models": Counter(), "sub_types": Counter(),
-         "steered": 0, "refused": 0, "over200": 0.0}
+         "steered": 0, "refused": 0, "over200": 0.0, "sessions": [], "compact_unused": 0, "fork_large": 0,
+         "idle": {n: {"turns": 0, "tokens": 0} for n, _ in IDLE}}
     for path in glob.glob(os.path.join(home, "projects", "*", "**", "*.jsonl"), recursive=True):
         if os.path.getmtime(path) < since.timestamp():
             continue
@@ -79,8 +101,16 @@ def collect(home, since):
                 s["sub_types"][m.get("agentType") or "?"] += 1
             except (OSError, ValueError):
                 pass
-        names, pending, compacted = {}, False, False
-        for e in records(path, since):
+        names, pending, compacted = {}, False, 0  # compacted: compactions no turn has used yet
+        sess, last = {"session": os.path.basename(path)[:-len(".jsonl")], "start": None, "peak": 0, "turns": 0}, None
+        had = False  # a turn with context so far, before the window too: a large first turn is a fork or resume
+        for e, earlier in records(path, since, before=True):
+            sess["start"] = sess["start"] or e.get("timestamp")
+            if earlier:  # before the window: only the session's start, whether it had turns, and its last turn
+                if kind == "main" and e.get("type") == "assistant" and context((e.get("message") or {}).get("usage")
+                                                                               or {}):
+                    had, last = True, when(e)
+                continue
             hook = e.get("attachment") if e.get("type") == "attachment" else None
             if kind == "main" and isinstance(hook, dict) and hook.get("hookEvent") == "PreToolUse" \
                     and hook.get("type") == "hook_success" and str(hook.get("hookName", "")).split(":")[-1] in ("Agent", "Task"):
@@ -94,7 +124,7 @@ def collect(home, since):
                     s["steered"] += 1
             if e.get("type") == "system" and e.get("subtype") == "compact_boundary" and kind == "main":
                 s["compactions"] += 1
-                compacted = True
+                compacted += 1
             msg = e.get("message") or {}
             content = msg.get("content")
             if e.get("type") == "assistant":
@@ -112,14 +142,27 @@ def collect(home, since):
                 s["parts"]["cache_creation_input_tokens"] += hour_writes(u) * p[0] * 0.75 / 1e6
                 x = context(u)
                 s["ctx"].append(x)
+                t = when(e)
+                if x and not had and x > LARGE and not compacted:
+                    s["fork_large"] += 1  # its first turn already carries a large context: forked or resumed
+                if last and t and x > LARGE:
+                    for n, gap in IDLE:
+                        if (t - last).total_seconds() > gap:
+                            s["idle"][n]["turns"] += 1
+                            s["idle"][n]["tokens"] += x
+                if x:  # an API error or interrupted turn reports no usage: not a turn the cache saw
+                    had, last = True, t or last
+                sess["turns"] += 1
+                sess["peak"] = max(sess["peak"], x)
                 if x > 200_000:
                     s["over200"] += c
                 if pending:
                     s["at_message"].append(x)
                     pending = False
-                if compacted:
+                if compacted and x:
                     s["after_compact"].append(x)
-                    compacted = False
+                    s["compact_unused"] += compacted - 1  # compacted again before any turn
+                    compacted = 0
                 for b in content or []:
                     if isinstance(b, dict) and b.get("type") == "tool_use":
                         names[b.get("id")] = b.get("name")
@@ -144,7 +187,22 @@ def collect(home, since):
                         s["growth"]["person, peer and hook text"] += len(b.get("text") or "") / 4
                         if not e.get("isMeta"):
                             pending = True
+        if kind == "main":
+            s["compact_unused"] += compacted  # compacted, then never used again
+            if sess["turns"]:
+                s["sessions"].append(sess)
     return s
+
+
+def window_split(sessions, cutoff):
+    """Sessions started before and after `cutoff`: count, turns, and peak context (median, p90, max)."""
+    out, cutoff = {}, aware(cutoff)
+    for side, keep in (("before", lambda t: t < cutoff), ("after", lambda t: t >= cutoff)):
+        got = [x for x in sessions if when({"timestamp": x["start"]}) and keep(when({"timestamp": x["start"]}))]
+        peaks = sorted(x["peak"] for x in got)
+        out[side] = {"sessions": len(got), "turns": sum(x["turns"] for x in got), "peak_median": pct(peaks, .5),
+                     "peak_p90": pct(peaks, .9), "peak_max": peaks[-1] if peaks else 0}
+    return out
 
 
 RUNS = os.path.expanduser("~/.cache/delegate/runs")
@@ -198,7 +256,16 @@ def render(s, r, home, since):
                f" spend on turns above 200k: {share(s['over200'], main)}")
     out.append(f"  context when a new message arrives: median {k(pct(at, .5))}, p90 {k(pct(at, .9))};"
                f" above 200k: {share(sum(x > 200_000 for x in at), len(at))}")
-    out.append(f"  compactions: {s['compactions']}; context right after: median {k(pct(after, .5))}")
+    out.append(f"  compactions: {s['compactions']} ({s['compact_unused']} never used after); context right after:"
+               f" median {k(pct(after, .5))}")
+    peaks = sorted(x["peak"] for x in s["sessions"])
+    out.append(f"  sessions: {len(peaks)}; peak context median {k(pct(peaks, .5))}, p90 {k(pct(peaks, .9))};"
+               f" first turn above {k(LARGE)} (fork or resume): {s['fork_large']}")
+    out.append(f"  resumes above {k(LARGE)} after idle: " + ", ".join(
+        f">{n} {v['turns']} turns, {k(v['tokens'])} tokens" for n, v in s["idle"].items()))
+    for side, v in (s.get("window") or {}).items():
+        out.append(f"  started {side} the cutoff: {v['sessions']} sessions, {v['turns']} turns, peak median"
+                   f" {k(v['peak_median'])}, p90 {k(v['peak_p90'])}, max {k(v['peak_max'])}")
     g = sum(s["growth"].values())
     out.append("  context grows from: " + ", ".join(f"{n} {share(v, g)}" for n, v in s["growth"].most_common())
                + "; tool results by tool: " + ", ".join(f"{n} {share(v, g)}" for n, v in s["growth_tool"].most_common(4)))
@@ -219,10 +286,13 @@ def main(argv):
     p = argparse.ArgumentParser(prog="delegate report", add_help=False)
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--window-since", metavar="TS", help="split sessions by start, before and after this ISO time")
     a = p.parse_args(argv)
     home = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
     since = datetime.now(timezone.utc) - timedelta(days=a.days)
     s, r = collect(home, since), runs(since)
+    if a.window_since:
+        s["window"] = window_split(s["sessions"], datetime.fromisoformat(a.window_since.replace("Z", "+00:00")))
     if a.json:
         json.dump({"home": home, "since": since.isoformat(), "stats": s, "runs": r}, sys.stdout, default=list)
         print()
