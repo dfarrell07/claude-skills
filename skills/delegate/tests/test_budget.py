@@ -29,6 +29,10 @@ def five(left, t):
     return b.Pool("5h", left, b.H5, NOW + t)
 
 
+def day(left, t):
+    return b.Pool("1d", left, timedelta(days=1), NOW + t)
+
+
 class Pace(unittest.TestCase):
     def test_fresh_pool_is_on_pace(self):
         self.assertAlmostEqual(b.pace(week(100, b.WEEK), NOW), 1.0)
@@ -188,6 +192,36 @@ class Run(unittest.TestCase):
         self.addCleanup(setattr, b.os, "killpg", saved)
         b.os.killpg = eperm
         self.assertEqual(b.run([sys.executable, "-c", "print('usage 42%')"], timeout=20), "usage 42%\n")
+
+
+class DayWindow(unittest.TestCase):
+    """Codex reports a 1d limit beside its 7d one: a ceiling like the 5h window, not a budget to pace."""
+
+    def test_a_day_beside_a_week_is_a_ceiling(self):
+        # live 2026-12-08: 24% of the day spent in its first 20 minutes, 98% of the week left
+        pools = [day(76, timedelta(hours=23, minutes=40)), week(98, timedelta(days=6, hours=23))]
+        self.assertEqual(b.assess(pools, NOW)[0], "ok")
+        self.assertEqual(b.assess([day(8, 20 * H), pools[1]], NOW)[0], "blocked")
+        self.assertEqual(b.assess([day(15, 20 * H), pools[1]], NOW)[0], "hold")
+        self.assertEqual(b.assess([day(76, 23 * H)], NOW)[0], "hold", "alone it is the budget: paced")
+
+    def test_a_week_the_day_limit_cannot_spend_surges(self):
+        pools = [day(76, 20 * H), week(98, timedelta(days=6))]
+        why = b.surge(pools, NOW, 8)  # ~6 days x 8% can't spend 98%
+        self.assertIn("1d", why)
+        self.assertIsNone(b.surge([day(76, 20 * H), week(20, timedelta(days=6))], NOW, 8))
+        self.assertEqual(b.judge("codex:personal", pools, NOW, None, {"w": 86400, "d5": 100, "dw": 8})[0], "surge")
+
+    def test_ratio_is_learned_from_a_day_window_and_dropped_when_the_window_changes(self):
+        prev = [day(76, 20 * H), week(98, timedelta(days=6))]
+        cur = [day(36, 20 * H), week(95, timedelta(days=6))]
+        got = b.learn_ratio(prev, cur, {"d5": 50, "dw": 7})  # sums of an earlier 5h limit
+        self.assertEqual(got, {"w": 86400, "d5": 40, "dw": 3})
+        self.assertEqual(b.learn_ratio(prev, cur, got), {"w": 86400, "d5": 80, "dw": 6})
+
+    def test_ratio_of_a_day_window_ignores_5h_sums(self):
+        pools = [day(76, 20 * H), week(98, timedelta(days=6))]
+        self.assertNotEqual(b.judge("codex:personal", pools, NOW, None, {"d5": 100, "dw": 8})[0], "surge")
 
 
 class Order(unittest.TestCase):
@@ -506,6 +540,9 @@ class Surge(unittest.TestCase):
         saved_caller = b.caller
         self.addCleanup(setattr, b, "caller", saved_caller)
         b.caller = lambda: ("claude", "claude:personal")
+        saved_unmade = b.unmade
+        self.addCleanup(setattr, b, "unmade", saved_unmade)
+        b.unmade = lambda t: False
         old = NOW.timestamp() - 2 * b.SURGE_READ_EVERY
         hot = {"at": old, "pools": b.to_json([week(72, timedelta(hours=45))])}
         self.assertTrue(b.renew_due("claude:personal2", hot, NOW))
@@ -514,7 +551,20 @@ class Surge(unittest.TestCase):
             hours=45))])}, NOW), "can't surge yet: no request")
         self.assertFalse(b.renew_due("claude:personal2", {"at": old, "pools": b.to_json([week(90, -timedelta(
             hours=1))])}, NOW), "lapsed week")
-        self.assertFalse(b.renew_due("claude:personal2", None, NOW), "never read")
+        self.assertTrue(b.renew_due("claude:personal2", None, NOW), "never read: one read to learn its week")
+        b.unmade = lambda t: True
+        self.assertFalse(b.renew_due("claude:personal2", None, NOW), "no home here")
+        b.unmade = lambda t: False
+        # the weekly reset keeps its day and hour: a lapsed reading says when the running week ends
+        ago = {"at": old - b.WEEK.total_seconds(), "pools": b.to_json([week(20, timedelta(hours=45) - b.WEEK)])}
+        self.assertTrue(b.renew_due("claude:personal2", ago, NOW), "a new week, 45h from its reset")
+        stuck = {"at": NOW.timestamp() - 2 * b.UNUSABLE_HOLD, "pools": "error: You've hit your 5-hour limit"}
+        self.assertTrue(b.renew_due("claude:personal2", stuck, NOW), "an error with nothing to judge from")
+        self.assertFalse(b.renew_due("claude:personal2", {**stuck, "at": old}, NOW), "not sooner than 6h")
+        self.assertFalse(b.renew_due("claude:personal2", {**stuck, "pools": "logged out: run /login"}, NOW))
+        failing = {**stuck, "last": ago["pools"]}  # a failed read keeps the last pools, here of a lapsed week
+        self.assertFalse(b.renew_due("claude:personal2", {**failing, "at": old}, NOW), "not every 30 minutes")
+        self.assertTrue(b.renew_due("claude:personal2", failing, NOW))
         self.assertFalse(b.renew_due("claude:personal2", {"at": old, "pools": b.to_json([five(15, timedelta(
             hours=2)), week(72, timedelta(hours=45))])}, NOW), "no run could start: no request")
         b.caller = lambda: ("claude", "claude:personal2")

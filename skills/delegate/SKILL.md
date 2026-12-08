@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.25.0
+version: 0.26.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -88,7 +88,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   one run at a time and within caps that leave their owner room; their owner has given standing consent, so don't
   ask, and never set `AGENT_DATA_GROUP` yourself. Details: [references/accounts.md](references/accounts.md).
 - **Surge** (verdict `surge`, a `SURGE` line in `budget`): an account whose week would lapse unused at normal pace.
-  It is picked first and used hard (each 5h window down to 5%), and on a personal machine it then also takes work
+  It is picked first and used hard (each 5h or 1-day window down to 5%), and on a personal machine it then also takes work
   content even when it is another person's. When you see it, send the real reviews, panels, audits and side tasks
   you would do anyway through `delegate run --group auto` now, instead of built-in subagents; never invent work to
   spend it. Details: [references/accounts.md](references/accounts.md#surge-use-it-or-lose-it).

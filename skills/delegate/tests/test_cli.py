@@ -233,6 +233,15 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal", "codex:personal", "claude:personal2"],
                          "the surging account takes its family's slot over agy-claude")
 
+    def test_a_write_or_high_effort_run_keeps_the_work_accounts_ahead_of_a_surging_personal_one(self):
+        self.readings([row("codex:work", "metered", None), row("codex:personal", "surge")])
+        self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:personal"])
+        self.assertEqual(cli.pick("work", 0, NOW, careful=True)[0], ["codex:work"])
+        self.assertEqual(cli.pick_for_run("work", 0, NOW, False, True, False)[0], ["codex:work"], "--write")
+        self.assertEqual(cli.pick_for_run("work", 0, NOW, False, False, False, "high")[0], ["codex:work"])
+        self.assertEqual(cli.pick_for_run("work", 0, NOW, False, False, False, "low")[0], ["codex:personal"])
+        self.assertEqual(cli.pick("personal", 0, NOW, careful=True)[0], ["codex:personal"], "one tier: no change")
+
     def test_a_panel_with_a_surging_account_still_spans_families(self):
         self.readings([row("agy:personal", "surge"), row("codex:personal"), row("agy-claude:personal")])
         got = cli.pick("work", 3, NOW)[0]

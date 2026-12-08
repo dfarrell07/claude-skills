@@ -75,8 +75,8 @@ Targets: agy:personal agy:personal2 agy-claude:personal codex:personal claude:pe
   machines; each runs only while its owner is idle and within a share of the week (agy:personal2
   only when named with --target). Org-billed (metered) targets: at most 2 per run, and work
   Claude runs stop at $3 each (DELEGATE_MAX_USD lowers it).
-Surge: an account whose week would lapse unused at normal pace is picked first and used hard; on a
-  personal machine claude:personal2 then also takes work content (2 runs at once, requested effort,
+Surge: an account whose week would lapse unused at normal pace is picked first (--write and high
+  effort still try work accounts first) and used hard; on a personal machine claude:personal2 then also takes work content (2 runs at once, requested effort,
   30 min, $3). Only while a fresh read says surge; never on a work machine.
 
 Children start in a snapshot of the current git repository (tracked and untracked files, not
@@ -200,7 +200,7 @@ def shared_ok(target, now, need_surge=False, second=False):
         return False, f"only while it surges ({row['why'] or 'no surge'})"
     if second and row["verdict"] == "surge" and any(
             q.left < b.SURGE_SECOND_5H for q in (b.fresh(q, now) for q in row["pools"])
-            if q.window <= b.H5 and q.model is None):
+            if b.is_short(q, row["pools"]) and q.model is None):
         return False, f"a second run at once needs {b.SURGE_SECOND_5H}% of its 5h window left"
     return row["verdict"] in ("ok", "surge"), row["why"] or row["verdict"]
 
@@ -475,9 +475,10 @@ LEFT_OUT = "another person's account is left out"
 PROFILE_GUESS = f"this machine's profile; {LEFT_OUT} of a guessed group"
 
 
-def pick_for_run(group, n, now, exclude_agy, write, guessed):
+def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None):
     """pick() for `run`: another person's account never for write runs, nor when the content is not confirmed yours."""
-    return pick(group, n, now, exclude_agy, exclude_shared=write or guessed)
+    return pick(group, n, now, exclude_agy, exclude_shared=write or guessed,
+                careful=write or effort in ("high", "xhigh"))
 
 
 def resolve_group(asked, cwd):
@@ -544,15 +545,17 @@ def surge_tier(group, now, exclude_agy=False, exclude_shared=False):
     return [r["target"] for r in b.rows(ts, now, renew_shared=True) if r["verdict"] == "surge"]
 
 
-def pick(group, diverse, now, exclude_agy=False, exclude_shared=False):
+def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False):
     """-> ([targets], [notes]). Tier by tier (b.group_tiers: work accounts before personal ones for work content), a
-    later tier only for the slots an earlier one left empty."""
+    later tier only for the slots an earlier one left empty. A surging account goes first in its own tier, and for a
+    single ordinary run ahead of every tier; `careful` (--write, high effort) keeps the tier order, since a personal
+    account's best model may be far below the work account's."""
     want = diverse or 1
     picked, notes = [], []
     hot = surge_tier(group, now, exclude_agy, exclude_shared)
     surge_only = set(hot) - set(b.group_targets(group))  # personal2 takes work content only in a surge
     tiers = [[t for t in tier if t not in hot] for tier in b.group_tiers(group)]
-    if diverse:  # a panel keeps its family order; a surging account takes its family's slot first, in its own tier
+    if diverse or careful:  # a panel keeps its family order; a surging account takes its family's slot first
         tiers = tiers or [[]]
         home = [next((i for i, tier in enumerate(b.group_tiers(group)) if t in tier), len(tiers) - 1) for t in hot]
         tiers = [[t for t, i in zip(hot, home) if i == n] + tier for n, tier in enumerate(tiers)]
@@ -837,7 +840,7 @@ def cmd_run(a):
         if sum(1 for t in targets if t in METERED_TARGETS) > METERED_MAX:
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
-        targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed)
+        targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort)
         if not targets:
             rs = b.rows(b.here(b.group_targets(a.group)), now)
             why = "; ".join(f"{r['target']}: {r['why'] or r['verdict']}" for r in rs) or "none set up on this machine"

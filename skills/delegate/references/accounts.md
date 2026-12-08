@@ -23,14 +23,17 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
 ## Surge (use it or lose it)
 
 An account whose week can't be spent before its reset at normal pace surges: its week left is more than half
-(`SURGE_AT`) of what its remaining 5h windows could spend at most (each used down to 5%), and it stays in surge until
-that falls below a quarter (`SURGE_EXIT`). One full 5h window spends `k` percent of the week: learned per account from
-consecutive readings (60% of 5h use and 5% of week use seen first), with a prior of 15 for `claude:personal2` (Claude
-Pro); an account with no ratio never surges. A surging account shows verdict `surge` and a `SURGE` line in `budget`,
+(`SURGE_AT`) of what its remaining short windows could spend at most (each used down to 5%), and it stays in surge
+until that falls below a quarter (`SURGE_EXIT`). The short window is the 5h one, or a 1-day one beside a longer limit
+(Codex): a ceiling that refills, so it is not paced. A day limit on its own is the budget and is. One full short window
+spends `k` percent of the week: learned per account from consecutive readings (60% of window use and 5% of week use
+seen first), with a prior of 15 for `claude:personal2` (Claude Pro); an account with no ratio never surges. A surging
+account shows verdict `surge` and a `SURGE` line in `budget`,
 a line in `nudge` and a note on built-in subagent calls, and is picked first (a panel keeps its family order; the
-surging account takes its family's slot). In a surge:
+surging account takes its family's slot). A surging personal account also goes ahead of the work accounts for a
+single run of work content, except with `--write` or high effort. In a surge:
 
-- the user's own accounts may be used down to 5% of each 5h window;
+- the user's own accounts may be used down to 5% of each short window;
 - the shared account starts a run while 20% of its 5h window is left (a run lands near the 5% kept for its owner),
   two at once while 40% is left, with no weekly share; its runs keep the requested effort (default medium), up to
   30 minutes and $3; still read-only;
@@ -39,8 +42,10 @@ surging account takes its family's slot). In a surge:
   `agy:personal2`, and never outside a surge.
 
 Surge reorders and widens routing of work agents already delegate; nothing is ever generated to spend quota. `budget`
-and the `nudge` hook read the shared account again only when its reading is over 30 minutes old, its week is still
-running (a read after its reset would start the owner's next week) and its cached reading could already surge.
+and the `nudge` hook read the shared account again only when its reading is over 30 minutes old and its week could
+surge by now. A Claude week resets on the same day and hour, so a lapsed reading still says when the running one ends;
+it is read again only in that week's last days. With nothing to judge from (never read on this machine, or only a
+failed read) it is read once, and after a failure not for 6 hours.
 
 ## Groups
 
