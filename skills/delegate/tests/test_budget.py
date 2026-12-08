@@ -212,6 +212,14 @@ class DayWindow(unittest.TestCase):
         self.assertIsNone(b.surge([day(76, 20 * H), week(20, timedelta(days=6))], NOW, 8))
         self.assertEqual(b.judge("codex:personal", pools, NOW, None, {"w": 86400, "d5": 100, "dw": 8})[0], "surge")
 
+    def test_a_surge_keeps_the_normal_floor_on_a_day_window(self):
+        # one codex run took 65% of a day (2026-12-08): started at 11% left it would hit the limit midway
+        learned = {"w": 86400, "d5": 100, "dw": 8}
+        week_ = week(93, timedelta(days=6))
+        self.assertEqual(b.judge("codex:personal", [day(11, 20 * H), week_], NOW, None, learned)[0], "hold")
+        self.assertEqual(b.judge("codex:personal", [day(9, 20 * H), week_], NOW, None, learned)[0], "blocked")
+        self.assertEqual(b.judge("codex:personal", [day(30, 20 * H), week_], NOW, None, learned)[0], "surge")
+
     def test_ratio_is_learned_from_a_day_window_and_dropped_when_the_window_changes(self):
         prev = [day(76, 20 * H), week(98, timedelta(days=6))]
         cur = [day(36, 20 * H), week(95, timedelta(days=6))]

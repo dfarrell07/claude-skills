@@ -33,7 +33,8 @@ a line in `nudge` and a note on built-in subagent calls, and is picked first (a 
 surging account takes its family's slot). A surging personal account also goes ahead of the work accounts for a
 single run of work content, except with `--write` or high effort. In a surge:
 
-- the user's own accounts may be used down to 5% of each short window;
+- the user's own accounts may be used down to 5% of each 5h window (a 1-day one keeps its normal 10% floor: one run
+  is a large part of it);
 - the shared account starts a run while 20% of its 5h window is left (a run lands near the 5% kept for its owner),
   two at once while 40% is left, with no weekly share; its runs keep the requested effort (default medium), up to
   30 minutes and $3; still read-only;
