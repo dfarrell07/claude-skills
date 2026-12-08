@@ -1199,6 +1199,9 @@ class SteerOffline(AutoGroup):
         cli.subprocess.run, cli.FORKS = run, os.path.join(self.tmp, "forks.json")
         self.addCleanup(setattr, cli.subprocess, "run", saved_run)
         self.addCleanup(setattr, cli, "FORKS", saved_forks)
+        saved_model = os.environ.pop("CLAUDE_CODE_SUBAGENT_MODEL", None)  # the machine may set it
+        if saved_model is not None:
+            self.addCleanup(os.environ.__setitem__, "CLAUDE_CODE_SUBAGENT_MODEL", saved_model)
         repo = self.repo("git@github.com:me/x.git")  # a fork check would need gh: unknown, so work
         fixture = NudgeFixture()
         fixture.setUp()
