@@ -255,11 +255,12 @@ def assess(pools, now, orchestrator=False, floor=None, surging=False):
         if p.reset is None:
             continue
         if is_short(p, pools):
-            if p.left <= floor:
-                why = f"{p.name} {p.left:.0f}% <= {floor}% floor, rolls over in {until(p.reset, now)}"
+            low = max(floor, FLOOR_5H) if p.window > H5 else floor  # a surge lowers only 5h: one run is much of a day
+            if p.left <= low:
+                why = f"{p.name} {p.left:.0f}% <= {low}% floor, rolls over in {until(p.reset, now)}"
                 blocked.append((p.reset, why))
-            elif p.left <= 2 * floor:  # room for a run or two; don't hand it a full share
-                near.append(f"{p.name} {p.left:.0f}% near its {floor}% floor, rolls over in {until(p.reset, now)}")
+            elif p.left <= 2 * low:  # room for a run or two; don't hand it a full share
+                near.append(f"{p.name} {p.left:.0f}% near its {low}% floor, rolls over in {until(p.reset, now)}")
         elif p.left <= 0:
             blocked.append((p.reset, f"{p.name} empty, resets in {until(p.reset, now)}"))
         else:
