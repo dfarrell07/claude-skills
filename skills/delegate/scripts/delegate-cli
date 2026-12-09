@@ -1295,6 +1295,7 @@ def run_one(rundir, i, target, prompt_file, plan):
     stdout, stderr = p.communicate()
     with CHILD_LOCK:
         CHILDREN.discard(p)
+    shutil.rmtree(f"{out}.tmp", ignore_errors=True)  # a codex --write run's own temp dir (delegate.sh), clones included
     try:
         os.unlink(f"{rundir}/{i}.pid")
     except OSError:
