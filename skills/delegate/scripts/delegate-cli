@@ -900,6 +900,16 @@ def verdict_of(path):
     return "no VERDICT line"
 
 
+def only_asked(path):
+    """A short answer that ends in a question and has no verdict: the agent asked for leave instead of doing the task."""
+    try:
+        with open(path, errors="replace") as f:
+            text = f.read(500).strip()
+    except OSError:
+        return False
+    return len(text) < 400 and text.endswith("?") and verdict_of(path) == "no VERDICT line"
+
+
 def no_target(group, why):
     """The answer when a group has nothing usable: not an error to retry, and never a reason to switch groups."""
     other = (" Never use --group personal instead: work content goes only to the accounts delegate picks for it."
@@ -1165,7 +1175,8 @@ def fail_class(line):
         return "unsupported"
     for key, cls in (("logged out", "logged out"), ("authentication", "logged out"), ("not logged in", "logged out"),
                      ("quota", "quota"), ("limit", "quota"), ("timed out", "timeout"),
-                     ("busy", "busy"), ("not started", "shared"), ("refusing", "refused")):
+                     ("busy", "busy"), ("not started", "shared"), ("refusing", "refused"),
+                     ("no answer", "no answer")):
         if key in low:
             return cls
     return "other"
@@ -1305,6 +1316,8 @@ def run_one(rundir, i, target, prompt_file, plan):
         lock.close()
     line = (stderr.strip().splitlines() or stdout.strip().splitlines() or [""])[-1]
     ok = p.returncode == 0 and os.path.exists(out)
+    if ok and not plan.get("write") and only_asked(out):  # nobody can answer it
+        ok, line = False, f"FAIL {target}: no answer, only a question ({out})"
     model = ([x[len(MODEL_MARK):].strip() for x in stdout.splitlines() if x.startswith(MODEL_MARK)] or [None])[-1]
     return {"target": target, "ok": ok, "secs": round(time.time() - start), **({"model": model} if model else {}),
             "line": f"{out} {os.path.getsize(out)}B {verdict_of(out)}" if ok else line or f"FAIL {target}: exit {p.returncode}"}

@@ -183,7 +183,7 @@ case $tool in
     else  # read-only: Glob and Grep can come back empty, so rgs (ripgrep without its program-running flags) and ls too
       opts+=(--tools "Read,Grep,Glob,Bash,WebFetch,WebSearch" --permission-mode dontAsk
              --allowedTools "Read Grep Glob WebFetch WebSearch Bash($here/rgs:*) Bash(ls:*)")
-      cprompt="To list and search files, use \`$here/rgs\` (ripgrep: \`rgs --files\`, \`rgs -n PATTERN\`) and \`ls\` through Bash; the Glob and Grep tools can return nothing here.
+      cprompt="To list and search files, use \`$here/rgs\` (ripgrep: \`rgs --files\`, \`rgs -n PATTERN\`) and \`ls\` through Bash; the Glob and Grep tools can return nothing here. The shell also runs some read-only commands such as git show; anything else is denied. Nobody can answer a question or grant permission: do not ask, do what you can and say what you could not check.
 
 $prompt"
     fi
