@@ -726,8 +726,8 @@ def alive(rundir):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except PermissionError:
-        return True
+    except PermissionError:  # a process of another user: still judged by what it is
+        pass
     return is_supervisor(pid, rundir)
 
 
@@ -1178,7 +1178,8 @@ def where_lines(now):
 # The CLI's own words for a login that is gone for good: the account needs a person. A bare 401/403 or "unauthorized"
 # can be a transient token, or a policy answer such as a Vertex permission error, so it holds for much less.
 LOGIN_TEXT = re.compile(r"login prompt|not logged in|authentication required|reauthenticat|invalid_grant|invalid_api_key"
-                        r"|incorrect api key", re.I)
+                        r"|incorrect api key|please run /login|authentication_error|oauth token has (expired|been revoked|"
+                        r"revoked)", re.I)
 
 
 def record_unusable(results, now):
@@ -1208,10 +1209,11 @@ def fail_class(line):
     if "exited 124" in low:  # delegate.sh's line for a run its timeout killed
         return "timeout"
     for key, cls in (("logged out", "logged out"), ("authentication", "logged out"), ("not logged in", "logged out"),
-                     ("quota", "quota"), ("limit", "quota"), ("timed out", "timeout"),
+                     ("hit your limit|usage limit|rate limit|quota", "quota"),  # not the bare word "limit"
+                     ("timed out", "timeout"),
                      ("busy", "busy"), ("not started", "shared"), ("refusing", "refused"),
                      ("no answer", "no answer")):
-        if key in low:
+        if re.search(key, low):
             return cls
     return "other"
 

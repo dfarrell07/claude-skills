@@ -471,6 +471,9 @@ class FailClass(unittest.TestCase):
         self.assertEqual(cli.fail_class("unsupported: codex:work (x)"), "unsupported")
         self.assertEqual(cli.fail_class("FAIL codex:work: ...delegate: codex gpt-6 exited 124"), "timeout")
         self.assertEqual(cli.fail_class("FAIL codex:work: ...hit your limit delegate: codex gpt-6 exited 1"), "quota")
+        for text in ("You have hit your usage limit", "429 rate limit exceeded", "out of quota"):
+            self.assertEqual(cli.fail_class(f"FAIL claude:personal: {text}"), "quota", text)
+        self.assertEqual(cli.fail_class("FAIL codex:work: file size limited to 4 MB delegate: codex x exited 1"), "other")
 
 
 class Alive(unittest.TestCase):
@@ -499,6 +502,16 @@ class Alive(unittest.TestCase):
         self.plan(os.getpid())  # the test itself: alive, but not a supervisor
         self.assertFalse(cli.alive(self.tmp))
 
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_a_pid_of_another_user_is_still_judged_by_its_command_line(self):
+        self.plan(self.start().pid)  # not a supervisor
+        def denied(pid, sig):
+            raise PermissionError
+        with unittest.mock.patch.object(cli.os, "kill", denied):
+            self.assertFalse(cli.alive(self.tmp))
+            self.plan(self.start("_supervise", self.tmp).pid)
+            self.assertTrue(cli.alive(self.tmp))
+
     def test_a_run_starting_and_a_finished_one(self):
         self.assertTrue(cli.alive(self.tmp))  # no plan yet: starting
         open(f"{self.tmp}/done", "w").close()
@@ -523,6 +536,12 @@ class Holds(unittest.TestCase):
         self.held.clear()
         self.record("codex:work", "signin failed: codex:work (ERROR: 401 Unauthorized: Incorrect API key)")
         self.assertEqual(self.held, {"codex:work": b.UNUSABLE_HOLD})
+        self.held.clear()
+        for text in ("Please run /login", "API Error: 401 authentication_error", "OAuth token has expired",
+                     "OAuth token has been revoked"):
+            self.held.clear()
+            self.record("claude:personal", f"signin failed: claude:personal ({text})")
+            self.assertEqual(self.held, {"claude:personal": b.UNUSABLE_HOLD}, text)
         self.held.clear()
         self.record("agy:personal", "signin failed: agy:personal (login prompt)")
         self.assertEqual(set(self.held.values()), {b.UNUSABLE_HOLD})

@@ -59,9 +59,11 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   over the steady rate), then `metered` (billed per token, no quota readout: work accounts, at most 2 of them per run,
   and a work Claude run stops at $3; a personal Codex on an API key also shows `metered`), then one `hold`. A target
   that is logged out or not set up here is never picked, and a run that finds one logged out marks it so (for 6 hours,
-  or 30 minutes when the CLI said only 401 or 403; `budget --fresh` clears it). A run whose account hits its limit
-  voids that reading, and a lone picked read-only run then moves once to the next candidate (`delegate wait` shows
-  `(after <target> quota)`); `--target`, `--write`, `--chain` and panels never move. A Claude
+  or 30 minutes when the CLI said only 401, 403, unauthorized or unauthenticated, and not that the login is gone;
+  the hold covers every target sharing that login, such as agy and agy-claude; `budget --fresh` clears it). A run
+  whose account hits its limit voids that reading, and a lone picked read-only run that hit its limit or found
+  the shared account busy then moves once to the next candidate (`delegate wait` shows `(after <target> quota)` or
+  `(after <target> busy)`); `--target`, `--write`, `--chain` and panels never move. A Claude
   Code session's own personal account (`~/.claude`, `~/.claude-per2`) is never picked: use the Agent tool for that. A
   work (Vertex) Claude session, or a Codex or agy caller, can't tell its own account and may get it; Codex and agy
   callers get another family first. `budget` rows name the model each would run.
@@ -165,7 +167,8 @@ skips a refused one for a week, and `budget` names models released this week; se
 passed through to the run: `DELEGATE_MODEL` (only this model), `DELEGATE_EFFORT` (`low|medium|high|xhigh|max`;
 `--effort` takes all but `max`),
 `DELEGATE_TIMEOUT` (seconds; default 1800, agy 3000). A run that times out fails at once, with no fallback model
-(each would take a full timeout again); a tool that ignores the stop signal is killed 30 seconds later.
+(each would take a full timeout again); a tool that ignores the stop signal is killed 30 seconds later
+(`DELEGATE_KILL_GRACE`, whole seconds).
 `budget` rows: `logged out` (the user must log in once, as printed), `metered` (org budget, no quota readout),
 `(model only)` pools limit just that model. `budget` may send a tiny agy prompt to start an unstarted weekly clock.
 
