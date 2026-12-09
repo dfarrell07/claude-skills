@@ -518,22 +518,12 @@ def know_shared(targets, now):
     return b.load_cache()
 
 
-def work_tier_ok(group, ts, now):
-    """Whether a work account (the first tier of work content) already has room: nothing then needs another person's
-    account read just to learn whether it should go first."""
-    if group != "work":
-        return False
-    first = [t for t in b.group_tiers(group)[0] if t in ts and not b.TARGETS[t].other]
-    return any(r["verdict"] in ("ok", "surge", "metered") for r in b.rows(first, now))
-
-
 def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False):
     """Targets of a group to try before its tier order: your own accounts whose last reading says surge, and a shared
-    account early in its week (not for a `careful` run: its runs are at most medium effort). The shared account is
-    not read for that while a work account already has room."""
+    account early in its week (not for a `careful` run: its runs are at most medium effort)."""
     ts = [t for t in b.here(b.group_targets(group))
           if not (exclude_agy and b.TARGETS[t].tool == "agy") and not (exclude_shared and b.TARGETS[t].other)]
-    cache = b.load_cache() if careful or work_tier_ok(group, ts, now) else know_shared(ts, now)
+    cache = b.load_cache() if careful else know_shared(ts, now)
     return [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
         t for t in ts if not careful and b.spare_possible(t, cache.get(t), now)]
 
