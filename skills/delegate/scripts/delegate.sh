@@ -13,7 +13,9 @@
 #   DELEGATE_MAX_USD   spend cap for a shared-account run (default and maximum 1; shared runs ignore model, and effort above medium)
 #                      and a claude:work run (default and maximum 3)
 #   DELEGATE_WRITE=1   allow edits (default read-only; agy always runs with edits allowed)
-#   DELEGATE_TIMEOUT   seconds before the run is killed (default 1800; agy 3000, since high effort takes ~17 min)
+#   DELEGATE_TIMEOUT   seconds before the run is killed (default 1800; agy 3000, since high effort takes ~17 min); a
+#                      timeout ends the run (no fallback model gets a fresh full timeout), and a tool that ignores the
+#                      TERM is KILLed DELEGATE_KILL_GRACE seconds later (default 30)
 set -Eeuo pipefail
 umask 077
 
@@ -134,7 +136,14 @@ trap 'trap - ERR; echo "FAIL $target: ...$({ tail -c 300 "$err"; head -c 300 "$o
 # process group of its own, which a TERM to this script's group would miss.
 tpid=''
 trap '{ [[ -z $tpid ]] || { kill -TERM "$tpid" 2>/dev/null; wait "$tpid"; }; } || true; exit 143' TERM HUP
-run() { timeout "$timeout_s" "$@" & tpid=$!; local rc=0; wait "$tpid" || rc=$?; tpid=''; return "$rc"; }
+run() {
+  local t0=$SECONDS rc=0
+  timeout -k "${DELEGATE_KILL_GRACE:-30}" "$timeout_s" "$@" & tpid=$!
+  wait "$tpid" || rc=$?; tpid=''
+  # `timeout` exits 124, or 137 when it had to KILL a tool that ignored its TERM: both are a timeout.
+  ((rc != 137 || SECONDS - t0 < timeout_s)) || rc=124
+  return "$rc"
+}
 
 launch() {
 local model=$1 cprompt=''  # each try starts from the task's own prompt
@@ -213,7 +222,7 @@ $prompt"
       *) unsupported "unknown account" ;;
     esac
     run claude -p "${opts[@]}" -- "${cprompt:-$prompt}" </dev/null >"$out" 2>"$err" ;;
-esac || { rc=$?; echo "delegate: $tool ${model:-default} exited $rc" >>"$err"; return 1; }
+esac || { rc=$?; echo "delegate: $tool ${model:-default} exited $rc" >>"$err"; [[ $rc != 124 ]] || timedout=1; return 1; }
 # Some CLIs exit 0 and write API/quota errors to stdout as the "answer"; a signed-out agy prints its login prompt.
 # Signed out, agy exits 0 with its login prompt as the whole reply: a short reply that starts with it, never an answer
 # that mentions it.
@@ -224,8 +233,8 @@ if [[ $tool == agy ]] && { { (($(wc -c <"$out" 2>/dev/null || echo 0) < 2000)) &
 }
 
 # Try each candidate model until one produces an answer; the last failure is reported. A signed-out account fails
-# the same way for every model, so stop there.
-ok='' loggedout=''
+# the same way for every model, so stop there; so does a timeout, which another model would only repeat in full.
+ok='' loggedout='' timedout=''
 # A model codex refuses is remembered for a week (models.py), so a new model costs one refusal, not one per run. Only
 # codex's own last `ERROR:` line counts, never the transcript or the prompt, and only phrases about the model (measured:
 # "ERROR: The 'x' model is not supported when using Codex with a ChatGPT account."). agy gives the same error for an
@@ -233,7 +242,7 @@ ok='' loggedout=''
 denied_re="model is not supported|model_not_found|does not have access to (the )?model|model .{0,60}does not exist"
 for m in "${models[@]}"; do
   if launch "$m"; then ok=1; break; fi
-  [[ -z $loggedout ]] || break
+  [[ -z $loggedout && -z $timedout ]] || break
   if [[ $tool == codex && -n $m && -z $model ]] && grep '^ERROR:' "$err" 2>/dev/null | tail -n 1 | grep -qE "$denied_re"; then
     python3 -I "$here/models.py" --record "$target" "$m" denied 2>/dev/null || true
   fi

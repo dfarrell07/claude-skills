@@ -45,6 +45,18 @@ rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:wo
 if [[ $rc == 1 && $(grep -c . <<<"$err") == 1 && $err == "FAIL codex:work: "*"hit your limit"* && ! -e $tmp/out-codex &&
       $(grep -c call "$STUB_LOG.codex") == 2 ]]; then
   echo "ok   failed run prints one FAIL line"; else echo "FAIL failed run: rc=$rc $err"; fail=1; fi
+# A timeout ends the run: the fallback model is not started with a fresh full timeout, and the failure is exit 124. A
+# tool that ignores the TERM is KILLed after the grace period (here 1 s) instead of hanging the run for good.
+printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho call >>"$STUB_LOG.codex"; sleep 30\n' >"$tmp/bin/codex"
+: >"$STUB_LOG.codex"
+rc=0; err=$(DELEGATE_TIMEOUT=1 timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-to" 2>&1) || rc=$?
+if [[ $rc == 1 && $(grep -c call "$STUB_LOG.codex") == 1 && $err == "FAIL codex:work: "*"exited 124"* && ! -e $tmp/out-to ]]; then
+  echo "ok   a timeout does not try the next model"; else echo "FAIL timeout cascade: rc=$rc calls=$(grep -c call "$STUB_LOG.codex") $err"; fail=1; fi
+printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho call >>"$STUB_LOG.codex"; trap "" TERM; while :; do sleep 0.2; done\n' >"$tmp/bin/codex"
+: >"$STUB_LOG.codex"
+rc=0; err=$(DELEGATE_TIMEOUT=1 DELEGATE_KILL_GRACE=1 timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-to" 2>&1) || rc=$?
+if [[ $rc == 1 && $(grep -c call "$STUB_LOG.codex") == 1 && $err == "FAIL codex:work: "*"exited 124"* ]]; then
+  echo "ok   a tool that ignores TERM is killed"; else echo "FAIL TERM ignored: rc=$rc calls=$(grep -c call "$STUB_LOG.codex") $err"; fail=1; fi
 # A sign-in failure is judged from codex's own ERROR: line only and ends with delegate's marker (exit 3); the same
 # words echoed from a prompt or a reviewed file are not a sign-in failure.
 printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "ERROR: unexpected status 401 Unauthorized: Incorrect API key" >&2; exit 1\n' >"$tmp/bin/codex"

@@ -161,7 +161,8 @@ skips a refused one for a week, and `budget` names models released this week; se
 [references/models.md](references/models.md). `--effort low` for lookups, `high` for audits and hard reviews. Env
 passed through to the run: `DELEGATE_MODEL` (only this model), `DELEGATE_EFFORT` (`low|medium|high|xhigh|max`;
 `--effort` takes all but `max`),
-`DELEGATE_TIMEOUT` (seconds; default 1800, agy 3000).
+`DELEGATE_TIMEOUT` (seconds; default 1800, agy 3000). A run that times out fails at once, with no fallback model
+(each would take a full timeout again); a tool that ignores the stop signal is killed 30 seconds later.
 `budget` rows: `logged out` (the user must log in once, as printed), `metered` (org budget, no quota readout),
 `(model only)` pools limit just that model. `budget` may send a tiny agy prompt to start an unstarted weekly clock.
 

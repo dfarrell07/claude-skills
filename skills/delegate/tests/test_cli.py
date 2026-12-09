@@ -464,6 +464,8 @@ class FailClass(unittest.TestCase):
         self.assertEqual(marked, ["codex:work", "claude:work"])
         self.assertEqual(cli.fail_class("signin failed: codex:work (x)"), "logged out")
         self.assertEqual(cli.fail_class("unsupported: codex:work (x)"), "unsupported")
+        self.assertEqual(cli.fail_class("FAIL codex:work: ...delegate: codex gpt-6 exited 124"), "timeout")
+        self.assertEqual(cli.fail_class("FAIL codex:work: ...hit your limit delegate: codex gpt-6 exited 1"), "quota")
 
 
 class WorkDelegation(unittest.TestCase):

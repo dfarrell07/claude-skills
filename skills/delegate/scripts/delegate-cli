@@ -690,7 +690,7 @@ def drop_snapshot(rundir):
 
 def sweep():
     """Run directories older than a week (results included), and snapshots a killed run left behind."""
-    cutoff = time.time() - 7 * 86400  # longer than any run (a run is killed after at most 50 minutes)
+    cutoff = time.time() - 7 * 86400  # longer than any run (a timeout ends a run)
     for name in os.listdir(RUNS):
         d = f"{RUNS}/{name}"
         try:
@@ -1161,6 +1161,8 @@ def fail_class(line):
         return "logged out"
     if line.startswith("unsupported: "):
         return "unsupported"
+    if "exited 124" in low:  # delegate.sh's line for a run its timeout killed
+        return "timeout"
     for key, cls in (("logged out", "logged out"), ("authentication", "logged out"), ("not logged in", "logged out"),
                      ("quota", "quota"), ("limit", "quota"), ("timed out", "timeout"),
                      ("busy", "busy"), ("not started", "shared"), ("refusing", "refused"),
