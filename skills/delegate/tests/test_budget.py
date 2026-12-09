@@ -91,25 +91,30 @@ class Assess(unittest.TestCase):
 
 
 class Shared(unittest.TestCase):
-    """Another person's account: totals only, owner idle, inside a share of the week that grows as it passes."""
+    """Another person's account: totals only, owner idle, inside a share of the week that opens early."""
 
     def test_idle_owner_early_in_the_week(self):
         verdict, _, why = b.shared_assess([week(90, b.WEEK - H)], NOW)  # no 5h window: none open, owner idle
-        self.assertEqual(verdict, "ok")
-        self.assertIn("10% used of a 25% share", why)
+        self.assertEqual(verdict, "spare")
+        self.assertIn("10% used of a 26% share", why)
 
     def test_owner_working_blocks(self):
         verdict, _, why = b.shared_assess([five(79, 3 * H), week(95, b.WEEK - H)], NOW)
         self.assertEqual(verdict, "blocked")
         self.assertIn("owner active", why)
-        self.assertEqual(b.shared_assess([five(80, 3 * H), week(95, b.WEEK - H)], NOW)[0], "ok")
+        self.assertEqual(b.shared_assess([five(80, 3 * H), week(95, b.WEEK - H)], NOW)[0], "spare")
 
-    def test_share_grows_through_the_week(self):
-        self.assertEqual(b.shared_assess([week(70, b.WEEK - H)], NOW)[0], "blocked")  # 30% used on day 1
-        self.assertEqual(b.shared_assess([week(55, b.WEEK / 2)], NOW)[0], "ok")       # 45% of a 50% share
-        self.assertEqual(b.shared_assess([week(45, b.WEEK / 2)], NOW)[0], "blocked")
-        self.assertEqual(b.shared_assess([week(30, H)], NOW)[0], "ok")                # last hour: up to 75%
-        self.assertEqual(b.shared_assess([week(20, H)], NOW)[0], "blocked")           # owner keeps a quarter
+    def test_share_opens_early_then_holds_and_keeps_some_for_the_owner(self):
+        self.assertEqual(b.shared_assess([week(70, b.WEEK - H)], NOW)[0], "blocked")  # 30% used in the first hour
+        self.assertEqual(b.shared_assess([week(35, b.WEEK / 2)], NOW)[0], "spare")    # 65% of a 67% share
+        self.assertEqual(b.shared_assess([week(30, b.WEEK / 2)], NOW)[0], "blocked")
+        for left in (timedelta(days=1), H):  # the last two days: no priority, and no more than before
+            self.assertEqual(b.shared_assess([week(16, left)], NOW)[0], "ok")
+            self.assertEqual(b.shared_assess([week(14, left)], NOW)[0], "blocked")    # the owner keeps 15%
+
+    def test_no_priority_from_day_five(self):
+        self.assertEqual(b.shared_assess([week(90, timedelta(days=2, hours=1))], NOW)[0], "spare")
+        self.assertEqual(b.shared_assess([week(90, timedelta(days=2))], NOW)[0], "ok")
 
     def test_fails_closed_without_a_weekly_reading(self):
         self.assertEqual(b.shared_assess([], NOW)[0], "blocked")
@@ -118,7 +123,7 @@ class Shared(unittest.TestCase):
 
     def test_a_model_only_window_is_not_the_account(self):
         opus = b.Pool("week opus", 5, b.WEEK, NOW + b.WEEK - H, "opus")
-        self.assertEqual(b.shared_assess([week(95, b.WEEK - H), opus], NOW)[0], "ok")
+        self.assertEqual(b.shared_assess([week(95, b.WEEK - H), opus], NOW)[0], "spare")
 
     def test_the_sonnet_window_counts_since_shared_runs_use_sonnet(self):
         sonnet = b.Pool("week sonnet", 50, b.WEEK, NOW + b.WEEK - H, "sonnet")
@@ -128,7 +133,7 @@ class Shared(unittest.TestCase):
         self.assertEqual(b.shared_assess([sonnet], NOW)[0], "blocked")  # an account-wide week is still required
 
     def test_each_weekly_window_against_its_own_week(self):
-        late = week(60, timedelta(days=1))  # 40% used, 6 days in: cap 68%
+        late = week(60, timedelta(days=1))  # 40% used, 6 days in: cap 85%
         sonnet = b.Pool("week sonnet", 65, b.WEEK, NOW + b.WEEK - H, "sonnet")  # just reset: 35% > its 25% cap
         self.assertEqual(b.shared_assess([late, sonnet], NOW)[0], "blocked")
         unreset = b.Pool("week sonnet", 99, b.WEEK, None, "sonnet")
@@ -355,32 +360,38 @@ class Local(unittest.TestCase):
             self.assertEqual(b.orchestrator_account(), want, env)
 
 
-    def test_a_failed_shared_read_keeps_its_last_pools_so_a_surge_read_can_follow(self):
+    def test_a_failed_shared_read_keeps_its_last_pools_so_its_week_is_still_known(self):
         saved = b.available, b.caller, b.collect
         self.addCleanup(lambda: (setattr(b, "available", saved[0]), setattr(b, "caller", saved[1]),
                                  setattr(b, "collect", saved[2])))
         b.available, b.caller = (lambda t: True), (lambda: ("claude", "claude:personal"))
         t = "claude:personal2"
         os.makedirs(f"{self.tmp}/.claude-per2")
-        b.collect = lambda t, now: [five(70, timedelta(hours=1)), week(72, timedelta(hours=45))]
+        b.collect = lambda t, now: [five(70, timedelta(hours=1)), week(90, timedelta(hours=45))]
         b.readings([t], NOW, probe_shared=[t])
         b.collect = lambda t, now: "error: You've hit your 5-hour limit"
         b.readings([t], NOW + timedelta(minutes=30), probe_shared=[t])
         b.readings([t], NOW + timedelta(minutes=50), probe_shared=[t])  # failing twice keeps the same last pools
         c = b.load_cache()[t]
         self.assertEqual(c["pools"], "error: You've hit your 5-hour limit")
-        later = NOW + timedelta(hours=1, minutes=25)  # the 5h window that hit its limit has reset
-        self.assertTrue(b.surge_possible(t, c, later))
-        self.assertTrue(b.renew_due(t, c, later))
+        self.assertFalse(b.spare_possible(t, c, NOW + timedelta(hours=1)), "its week is in its last two days")
         b.collect = lambda t, now: "logged out: run /login"
-        b.readings([t], later, probe_shared=[t])
-        self.assertFalse(b.surge_possible(t, b.load_cache()[t], later), "only a login fixes that")
+        b.readings([t], NOW + timedelta(hours=1), probe_shared=[t])
+        self.assertFalse(b.spare_possible(t, b.load_cache()[t], NOW + timedelta(days=3)), "only a login fixes that")
+
+    def test_a_held_shared_account_is_not_probed(self):
+        saved, asked, t = (b.collect, b.unmade), [], "claude:personal2"
+        self.addCleanup(lambda: (setattr(b, "collect", saved[0]), setattr(b, "unmade", saved[1])))
+        b.collect, b.unmade = lambda t, now: asked.append(t) or "error: x", lambda t: False
+        b.save_cache({t: {"at": 0, "pools": "logged out: x", "hold_until": NOW.timestamp() + 60}})
+        b.readings([t], NOW, probe_shared=[t])
+        self.assertEqual(asked, [])
 
     def test_an_unmade_personal2_home_reads_not_set_up_without_a_request(self):
         saved = b.collect
         self.addCleanup(setattr, b, "collect", saved)
         b.collect = lambda t, now: self.fail("no request")
-        got = b.readings(["claude:personal2"], NOW, renew_shared=True)["claude:personal2"]
+        got = b.readings(["claude:personal2"], NOW, probe_shared=["claude:personal2"])["claude:personal2"]
         self.assertEqual(got, ("not set up (~/.claude-per2 missing)", None))
 
 class Parsers(unittest.TestCase):
@@ -524,77 +535,65 @@ class Surge(unittest.TestCase):
         self.assertEqual(b.learn_ratio(prev, [cur[0], week(65, timedelta(days=3))], {}), {}, "another week")
 
     def test_ratio_needs_enough_use_and_stays_in_bounds(self):
-        self.assertEqual(b.ratio_of("claude:personal2", {"d5": 30, "dw": 9}), 15.0, "too little: the prior")
-        self.assertEqual(b.ratio_of("claude:personal2", {"d5": 100, "dw": 12}), 12.0)
-        self.assertIsNone(b.ratio_of("claude:personal2", {"d5": 100, "dw": 70}))
-        self.assertIsNone(b.ratio_of("codex:personal", None))
-
-    def test_shared_account_in_surge_starts_runs_down_to_its_floor(self):
-        wk = week(70, timedelta(hours=45))
-        self.assertEqual(b.shared_assess([five(25, timedelta(hours=2)), wk], NOW, surging=True)[0], "ok")
-        self.assertEqual(b.shared_assess([five(15, timedelta(hours=2)), wk], NOW, surging=True)[0], "blocked")
-        self.assertEqual(b.shared_assess([five(75, timedelta(hours=2)), wk], NOW)[0], "blocked")
-        self.assertEqual(b.shared_assess([week(1, timedelta(hours=4))], NOW, surging=True)[0], "blocked")
+        self.assertIsNone(b.ratio_of({"d5": 30, "dw": 9}), "too little use seen")
+        self.assertEqual(b.ratio_of({"d5": 100, "dw": 12}), 12.0)
+        self.assertIsNone(b.ratio_of({"d5": 100, "dw": 70}))
+        self.assertIsNone(b.ratio_of(None))
 
     def test_judge_says_surge_except_for_the_callers_own_account(self):
-        pools = [week(72, timedelta(hours=45))]
-        self.assertEqual(b.judge("claude:personal2", pools, NOW)[0], "surge")
-        self.assertNotEqual(b.judge("claude:personal2", pools, NOW, own="claude:personal2")[0], "surge")
+        pools, learned = [week(72, timedelta(hours=45))], {"d5": 100, "dw": 15}
+        self.assertEqual(b.judge("claude:personal", pools, NOW, None, learned)[0], "surge")
+        self.assertNotEqual(b.judge("claude:personal", pools, NOW, "claude:personal", learned)[0], "surge")
 
-    def test_shared_reading_renewed_only_while_a_surge_is_possible(self):
-        saved = b.available
-        self.addCleanup(setattr, b, "available", saved)
-        b.available = lambda t: True
-        saved_caller = b.caller
-        self.addCleanup(setattr, b, "caller", saved_caller)
-        b.caller = lambda: ("claude", "claude:personal")
-        saved_unmade = b.unmade
-        self.addCleanup(setattr, b, "unmade", saved_unmade)
-        b.unmade = lambda t: False
-        old = NOW.timestamp() - 2 * b.SURGE_READ_EVERY
-        hot = {"at": old, "pools": b.to_json([week(72, timedelta(hours=45))])}
-        self.assertTrue(b.renew_due("claude:personal2", hot, NOW))
-        self.assertFalse(b.renew_due("claude:personal2", {**hot, "at": NOW.timestamp()}, NOW), "recent")
-        self.assertFalse(b.renew_due("claude:personal2", {"at": old, "pools": b.to_json([week(20, timedelta(
-            hours=45))])}, NOW), "can't surge yet: no request")
-        self.assertFalse(b.renew_due("claude:personal2", {"at": old, "pools": b.to_json([week(90, -timedelta(
-            hours=1))])}, NOW), "lapsed week")
-        self.assertTrue(b.renew_due("claude:personal2", None, NOW), "never read: one read to learn its week")
-        b.unmade = lambda t: True
-        self.assertFalse(b.renew_due("claude:personal2", None, NOW), "no home here")
-        b.unmade = lambda t: False
-        # the weekly reset keeps its day and hour: a lapsed reading says when the running week ends
-        ago = {"at": old - b.WEEK.total_seconds(), "pools": b.to_json([week(20, timedelta(hours=45) - b.WEEK)])}
-        self.assertTrue(b.renew_due("claude:personal2", ago, NOW), "a new week, 45h from its reset")
-        stuck = {"at": NOW.timestamp() - 2 * b.UNUSABLE_HOLD, "pools": "error: You've hit your 5-hour limit"}
-        self.assertTrue(b.renew_due("claude:personal2", stuck, NOW), "an error with nothing to judge from")
-        self.assertFalse(b.renew_due("claude:personal2", {**stuck, "at": old}, NOW), "not sooner than 6h")
-        self.assertFalse(b.renew_due("claude:personal2", {**stuck, "pools": "logged out: run /login"}, NOW))
-        failing = {**stuck, "last": ago["pools"]}  # a failed read keeps the last pools, here of a lapsed week
-        self.assertFalse(b.renew_due("claude:personal2", {**failing, "at": old}, NOW), "not every 30 minutes")
-        self.assertTrue(b.renew_due("claude:personal2", failing, NOW))
-        self.assertFalse(b.renew_due("claude:personal2", {"at": old, "pools": b.to_json([five(15, timedelta(
-            hours=2)), week(72, timedelta(hours=45))])}, NOW), "no run could start: no request")
-        b.caller = lambda: ("claude", "claude:personal2")
-        self.assertFalse(b.renew_due("claude:personal2", hot, NOW), "the caller's own account")
-        b.caller = lambda: ("claude", "claude:personal")
-        b.available = lambda t: False
-        self.assertFalse(b.renew_due("claude:personal2", hot, NOW), "work machine")
-
-    def test_a_second_run_needs_40_percent_cached_and_a_surge_beats_the_pace_hold(self):
-        saved = b.available, b.caller
-        self.addCleanup(lambda: (setattr(b, "available", saved[0]), setattr(b, "caller", saved[1])))
-        b.available, b.caller = (lambda t: True), (lambda: ("claude", "claude:personal"))
-        c = {"at": NOW.timestamp(), "pools": b.to_json([five(30, timedelta(hours=2)), week(72, timedelta(hours=45))])}
-        self.assertTrue(b.surge_possible("claude:personal2", c, NOW))
-        self.assertFalse(b.surge_possible("claude:personal2", c, NOW, second=True))
+    def test_a_surge_beats_the_pace_hold(self):
         held = [five(80, timedelta(hours=2)), week(45, timedelta(hours=100))]
         self.assertEqual(b.assess(held, NOW)[0], "hold")
         self.assertEqual(b.assess(held, NOW, floor=5, surging=True)[0], "ok")
 
-    def test_agy_personal2_never_surges(self):
-        self.assertNotEqual(b.judge("agy:personal2", [week(72, timedelta(hours=45))], NOW, None,
-                                    {"d5": 100, "dw": 15})[0], "surge")
+    def test_another_persons_account_never_surges(self):
+        gemini = b.Pool("Gemini week", 72, b.WEEK, NOW + timedelta(hours=45))
+        for t, pool in (("claude:personal2", week(72, timedelta(hours=45))), ("agy:personal2", gemini)):
+            self.assertEqual(b.judge(t, [pool], NOW, None, {"d5": 100, "dw": 15})[0], "ok", t)
+
+
+class Spare(unittest.TestCase):
+    """Whether a run should try the shared account first, from its cached reading alone."""
+
+    def setUp(self):
+        saved = b.available, b.caller, b.unmade
+        self.addCleanup(lambda: (setattr(b, "available", saved[0]), setattr(b, "caller", saved[1]),
+                                 setattr(b, "unmade", saved[2])))
+        b.available, b.unmade = (lambda t: True), (lambda t: False)
+        b.caller = lambda: ("claude", "claude:personal")
+
+    def can(self, pools, now=NOW, **extra):
+        c = {"at": NOW.timestamp(), "pools": b.to_json(pools), **extra}
+        return b.spare_possible("claude:personal2", c, now)
+
+    def test_early_in_the_week_and_inside_the_share(self):
+        self.assertFalse(b.spare_possible("claude:personal2", None, NOW), "never read: its reset day is unknown")
+        c = {"at": NOW.timestamp(), "pools": "error: timed out"}
+        self.assertFalse(b.spare_possible("claude:personal2", c, NOW), "nor after only failed reads")
+        self.assertTrue(self.can([week(80, timedelta(days=6))]))
+        self.assertTrue(self.can([five(10, 2 * H), week(80, timedelta(days=6))]), "a cached 5h window: read again")
+        self.assertFalse(self.can([week(40, timedelta(days=6))]), "past its share so far")
+        self.assertTrue(self.can([week(40, timedelta(days=6))], NOW + timedelta(days=3)), "the share has grown")
+        self.assertFalse(self.can([week(90, timedelta(hours=45))]), "the last two days: no rush")
+        self.assertTrue(self.can([week(20, -H)]), "a new week")
+        self.assertFalse(self.can([week(80, timedelta(days=6))], hold_until=NOW.timestamp() + 60))
+
+    def test_only_a_shared_account_usable_here_that_is_not_the_callers(self):
+        pools = {"at": NOW.timestamp(), "pools": b.to_json([week(80, timedelta(days=6))])}
+        for t in ("claude:personal", "agy:personal2"):
+            self.assertFalse(b.spare_possible(t, pools, NOW), t)
+        b.caller = lambda: ("claude", "claude:personal2")
+        self.assertFalse(b.spare_possible("claude:personal2", pools, NOW), "the caller's own account")
+        b.caller = lambda: ("claude", "claude:personal")
+        b.unmade = lambda t: True
+        self.assertFalse(b.spare_possible("claude:personal2", None, NOW), "no home here")
+        b.unmade = lambda t: False
+        b.available = lambda t: False
+        self.assertFalse(b.spare_possible("claude:personal2", pools, NOW), "work machine")
 
 
 if __name__ == "__main__":

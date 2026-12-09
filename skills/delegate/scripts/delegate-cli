@@ -55,17 +55,17 @@ Exit 3 from run: no usable target: use your built-in subagents, never another gr
   work_dirs folder, in a repository with a remote, submodule, superproject, enclosing repository or
   GitHub fork parent in work_orgs (or a fork gh cannot check), in a repository git cannot read,
   and with AGENT_DATA_GROUP=work. Work content goes to the work accounts first, then to your own
-  personal accounts (a personal machine has no work ones), never another person's. `auto`
+  personal accounts (a personal machine has no work ones) and claude:personal2, another person's. `auto`
   decides from AGENT_DATA_GROUP and that repository signal, refusing when they disagree; with
-  neither, this machine's profile (none: work), and then never another person's account. Another
-  person's account also needs a personal_owners repository, AGENT_DATA_GROUP=personal (as the
-  session was started, never set per command), or an explicit personal outside a repository with
-  remotes for a prompt naming no repository's files.
+  neither, this machine's profile (none: work), and then never another person's account, nor for
+  work nothing confirmed. For personal content that account needs a personal_owners repository,
+  AGENT_DATA_GROUP=personal (as the session was started, never set per command), or an explicit
+  personal outside a repository with remotes for a prompt naming no repository's files.
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
 --effort low|medium|high|xhigh: reasoning effort for every agent (default medium; work Claude,
-  which only has haiku, high; claude:personal2 low unless it surges). low for lookups and summaries, high
+  which only has haiku, high; claude:personal2 at most medium). low for lookups and summaries, high
   for audits and hard reviews.
   Models are each account's newest (Claude aliases, Codex's ranking, measured Gemini variants); a panel's repeat of
   a family starts at the account's next model. Accounts are picked best pace first, so they drain evenly.
@@ -75,9 +75,10 @@ Targets: agy:personal agy:personal2 agy-claude:personal codex:personal claude:pe
   machines; each runs only while its owner is idle and within a share of the week (agy:personal2
   only when named with --target). Org-billed (metered) targets: at most 2 per run, and work
   Claude runs stop at $3 each (DELEGATE_MAX_USD lowers it).
-Surge: an account whose week would lapse unused at normal pace is picked first (--write and high
-  effort still try work accounts first) and used hard; on a personal machine claude:personal2 then also takes work content (2 runs at once, requested effort,
-  30 min, $3). Only while a fresh read says surge; never on a work machine.
+Surge: one of your own accounts whose week would lapse unused at normal pace is picked first
+  (--write and high effort still try work accounts first) and used hard.
+Spare: claude:personal2 (never on a work machine) is tried first for the first five days of its
+  week, work content included, while its owner is idle; a share of the week stays theirs.
 
 Children start in a snapshot of the current git repository (tracked and untracked files, not
 ignored ones), so their edits land in the snapshot, not your tree; outside a repository they
@@ -125,7 +126,7 @@ def write_json(path, data):
 
 # ---- choosing targets ----
 
-USABLE = ("surge", "ok", "metered", "stale", "hold")
+USABLE = ("surge", "spare", "ok", "metered", "stale", "hold")
 FAMILY_ORDER = {"claude": ["gemini", "gpt", "claude"], "codex": ["claude", "gemini", "gpt"],
                 "agy": ["claude", "gpt", "gemini"], "other": ["gemini", "gpt", "claude"]}
 SHARED_RECHECK = 600  # seconds: a shared account read as unavailable is not read again sooner by automatic picks
@@ -138,71 +139,35 @@ CLI_FAMILY = {"agy": "gemini", "codex": "gpt"}
 METERED_TARGETS = {t for t, x in b.TARGETS.items() if x.group == "work"}  # personal targets have quotas, not bills
 
 
-SURGE_SLOTS = 2  # concurrent runs on another person's account while it surges (1 otherwise)
-
-
 def take_slot(target):
-    """-> (open flocked slot file, whether another run holds the other slot) for another person's account, or
-    (None, False) when it is busy. One run at a time; a second only while its last reading says surge (the fresh read
-    just after must then say surge with SURGE_SECOND_5H of the 5h window left: shared_ok `second`)."""
-    c = b.load_cache().get(target)
-    hot = b.TARGETS[target].shared and b.surge_possible(target, c, datetime.now(timezone.utc))
-    base = f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}"
-
-    def grab(path):
-        lock = open(path, "w")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return lock
-        except OSError:
-            lock.close()
-            return None
-
-    for mine, theirs in ((f"{base}.lock", f"{base}-2.lock"), (f"{base}-2.lock", f"{base}.lock")):
-        lock = grab(mine) if hot or mine == f"{base}.lock" else None
-        if not lock:
-            continue
-        other = grab(theirs)
-        if other:
-            other.close()
-            return lock, False
-        if hot and b.surge_possible(target, c, datetime.now(timezone.utc), second=True):
-            return lock, True
+    """-> an open flocked slot file for another person's account, or None when a run already holds it: one at a time."""
+    lock = open(f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+    except OSError:
         lock.close()
-        return None, False
-    return None, False
+        return None
 
 
-def slots_held(target):
-    """How many of a shared account's two run slots other runs hold now (probed, never kept)."""
-    base, held = f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}", 0
-    for path in (f"{base}.lock", f"{base}-2.lock"):
+def slot_held(target):
+    """Whether a run holds another person's account now (probed, never kept)."""
+    try:
+        f = open(f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}.lock", "rb")
+    except FileNotFoundError:  # never taken: free
+        return False
+    with f:
         try:
-            f = open(path, "rb")
-        except FileNotFoundError:  # never taken: free
-            continue
-        with f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                held += 1
-    return held
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+    return False
 
 
-def shared_ok(target, now, need_surge=False, second=False):
-    """A fresh read of a shared account, judged by its owner-first rule. `need_surge` (work content) or `second` (a
-    second concurrent run): only in a surge, and not even read unless its cached reading could surge; `second` also
-    needs SURGE_SECOND_5H of the 5h window left."""
-    if (need_surge or second) and not b.surge_possible(target, b.load_cache().get(target), now, second):
-        return False, "only while it surges, and its last reading can't"
+def shared_ok(target, now):
+    """A fresh read of a shared account, judged by its owner-first rule."""
     (row,) = b.rows([target], now, probe_shared=[target])
-    if (need_surge or second) and row["verdict"] == "ok":
-        return False, f"only while it surges ({row['why'] or 'no surge'})"
-    if second and row["verdict"] == "surge" and any(
-            q.left < b.SURGE_SECOND_5H for q in (b.fresh(q, now) for q in row["pools"])
-            if b.is_short(q, row["pools"]) and q.model is None):
-        return False, f"a second run at once needs {b.SURGE_SECOND_5H}% of its 5h window left"
-    return row["verdict"] in ("ok", "surge"), row["why"] or row["verdict"]
+    return row["verdict"] in ("ok", "spare"), row["why"] or row["verdict"]
 
 
 FORKS = f"{b.HOME}/.cache/delegate/forks.json"
@@ -428,6 +393,9 @@ def under_work_dir(places, dirs):
     return None
 
 
+UNSURE = "treated as work"  # a work floor nothing confirmed: enough to refuse personal, not to share further
+
+
 def repo_signal(cwd):
     """-> ("work"|"personal"|None, remotes text). Work when any remote (of the repository, its superproject or its
     submodules), or a GitHub fork's parent or source, is in a work org or on a work host. Personal only when every
@@ -445,7 +413,7 @@ def repo_signal(cwd):
     if hit:
         return "work", f"under {hit}"
     if urls == UNREADABLE:
-        return "work", "a repository git cannot read here (ownership, a broken config): treated as work"
+        return "work", f"a repository git cannot read here (ownership, a broken config): {UNSURE}"
     if not urls:
         return None, ""
     parsed = [(u, parse_remote(u)) for u in urls]
@@ -463,7 +431,7 @@ def repo_signal(cwd):
             elif any(o not in mine for o in owners):
                 foreign = True
     if unknown and work:  # with work orgs configured, a possible fork of one is treated as work until gh can say
-        return "work", text + " (gh could not say whether it is a fork of a work repository: treated as work)"
+        return "work", text + f" (gh could not say whether it is a fork of a work repository: {UNSURE})"
     if unknown or foreign:  # a fork of someone else's repository (an employer's, when work_orgs is empty) isn't yours
         return None, text + (" (a fork of another owner's repository)" if foreign else " (gh could not check forks)")
     if any(p is None or p[0] != "github.com" or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed):
@@ -483,7 +451,8 @@ def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None):
 
 def resolve_group(asked, cwd):
     """-> (group, note or None; a note with LEFT_OUT keeps other people's accounts out). Work is a floor: a repository with any work remote is never sent to personal
-    accounts, whatever --group says (an explicit group may only narrow toward work). `auto` takes AGENT_DATA_GROUP
+    accounts, whatever --group says. An explicit `work` is the caller saying the content is work's, which the shared
+    account takes too. `auto` takes AGENT_DATA_GROUP
     (set when this session was started for a task) and the repository's signal, refusing when they disagree, and
     with neither the machine's profile (no readable profile: work). The data travels in the prompt, but the prompt
     names paths in this repository, so its owner decides."""
@@ -513,59 +482,62 @@ def resolve_group(asked, cwd):
     if env:
         return env, "group {} (auto: AGENT_DATA_GROUP)".format(env)
     if repo:
-        return repo, f"group {repo} (auto: repository {owners})"
+        unsure = f"; {LEFT_OUT}" if UNSURE in owners else ""
+        return repo, f"group {repo} (auto: repository {owners}{unsure})"
     g = b.machine_profile()
     return g, f"group {g} (auto: {PROFILE_GUESS})"
 
 
-def owner_ok(target, now, need_surge=False, second=False):
+def owner_ok(target, now):
     """Another person's account, read fresh and judged by its owner-first rule (budget.judge)."""
     if b.TARGETS[target].shared:
-        return shared_ok(target, now, need_surge, second)
+        return shared_ok(target, now)
     (row,) = b.rows([target], now, refresh=True)
-    if need_surge and row["verdict"] != "surge":
-        return False, f"work content only while it surges ({row['why'] or row['verdict']})"
-    return row["verdict"] in ("ok", "surge"), row["why"] or row["verdict"]
+    return row["verdict"] == "ok", row["why"] or row["verdict"]
 
 
-def surge_extra(group):
-    """Targets a group's content may reach only while they surge: for work content on a personal machine, another
-    person's shared account (the user's standing decision: its week would otherwise lapse). Never on a work machine."""
-    if group != "work":
-        return []
-    return b.here([t for t, x in b.TARGETS.items() if x.shared and x.other])
+def know_shared(targets, now):
+    """-> the cache, after reading any shared account with no usable reading: without its reset day nothing says whether
+    its week is early, so it gets no priority."""
+    cache = b.load_cache()
+    for t in targets:
+        c = cache.get(t) or {}
+        if (b.TARGETS[t].shared and t != b.caller()[1] and not isinstance(c.get("pools"), list) and not c.get("last")
+                and now.timestamp() - c.get("at", 0) > SHARED_RECHECK and not slot_held(t)):
+            shared_ok(t, now)
+    return b.load_cache()
 
 
-def surge_tier(group, now, exclude_agy=False, exclude_shared=False):
-    """Targets of a group (with surge_extra) whose last reading says surge, best first. Shared ones are read again
-    when that reading is old, so a surge is noticed; the run's fresh read decides."""
-    ts = b.here(b.group_targets(group)) + surge_extra(group)
-    ts = [t for t in ts if not (exclude_agy and b.TARGETS[t].tool == "agy") and not (exclude_shared and
-                                                                                   b.TARGETS[t].other)]
-    return [r["target"] for r in b.rows(ts, now, renew_shared=True) if r["verdict"] == "surge"]
+def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False):
+    """Targets of a group to try before its tier order: your own accounts whose last reading says surge, and a shared
+    account early in its week (not for a `careful` run: its runs are at most medium effort)."""
+    ts = [t for t in b.here(b.group_targets(group))
+          if not (exclude_agy and b.TARGETS[t].tool == "agy") and not (exclude_shared and b.TARGETS[t].other)]
+    cache = b.load_cache() if careful else know_shared(ts, now)
+    return [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
+        t for t in ts if not careful and b.spare_possible(t, cache.get(t), now)]
 
 
 def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False):
     """-> ([targets], [notes]). Tier by tier (b.group_tiers: work accounts before personal ones for work content), a
-    later tier only for the slots an earlier one left empty. A surging account goes first in its own tier, and for a
+    later tier only for the slots an earlier one left empty. A first_tier account goes first in its own tier, and for a
     single ordinary run ahead of every tier; `careful` (--write, high effort) keeps the tier order, since a personal
     account's best model may be far below the work account's."""
     want = diverse or 1
     picked, notes = [], []
-    hot = surge_tier(group, now, exclude_agy, exclude_shared)
-    surge_only = set(hot) - set(b.group_targets(group))  # personal2 takes work content only in a surge
+    hot = first_tier(group, now, exclude_agy, exclude_shared, careful)
     tiers = [[t for t in tier if t not in hot] for tier in b.group_tiers(group)]
-    if diverse or careful:  # a panel keeps its family order; a surging account takes its family's slot first
+    if diverse or careful:  # a panel keeps its family order; a first_tier account takes its family's slot first
         tiers = tiers or [[]]
         home = [next((i for i, tier in enumerate(b.group_tiers(group)) if t in tier), len(tiers) - 1) for t in hot]
         tiers = [[t for t, i in zip(hot, home) if i == n] + tier for n, tier in enumerate(tiers)]
-    elif hot:  # a single run goes to a surging account first: its week lapses unless used
+    elif hot:  # a single run goes to them first: their quota lapses unless used
         tiers = [hot] + tiers
     for tier in tiers:
         got, more = pick_tier(tier, diverse and want - len(picked), now, exclude_agy, exclude_shared,
                               avoid={b.TARGETS[t].family for t in picked},
                               allow_hold=not any(n.endswith(": one run only") for n in notes),  # one hold per call
-                              surge_only=surge_only)
+                              first=hot)
         picked += got
         notes += [n for n in more if n not in notes and not n.startswith("fewer model families")]
         if len(picked) >= want:
@@ -575,11 +547,10 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
     return picked, notes
 
 
-def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, avoid=(), allow_hold=True,
-              surge_only=()):
+def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, avoid=(), allow_hold=True, first=()):
     """-> ([targets], [notes]) from one tier. Best first; a shared account only after a fresh read says its owner has
     room, and at most once; a `hold` target at most once and only when nothing better fills the slot. `avoid`: model
-    families an earlier tier already has, tried last. `surge_only`: targets a fresh read must find surging."""
+    families an earlier tier already has, tried last. `first`: first_tier's targets, ahead of the rest."""
     cli, own = b.caller()
     notes = []
 
@@ -591,7 +562,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
             return False
         if t.shared:  # read only when needed; one recently read as unavailable is skipped without a new request
             recent = r["age"] is not None and r["age"] < SHARED_RECHECK
-            if recent and r["verdict"] not in ("ok", "stale", "surge"):
+            if recent and r["verdict"] not in ("ok", "spare", "stale"):
                 notes.append(f"skipped {r['target']}: {r['why'] or r['verdict']}")
                 return False
             return True
@@ -607,16 +578,14 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         if not b.TARGETS[t].shared:
             return True
         if t not in checked:
-            held = slots_held(t)
-            checked[t] = (False, "busy with other delegated runs") if held > 1 else \
-                shared_ok(t, now, t in surge_only, second=held == 1)
+            checked[t] = (False, "busy with another delegated run") if slot_held(t) else shared_ok(t, now)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
         return checked[t][0]
 
     good = [r for r in cands if r["verdict"] != "hold"]
     # A Codex or agy caller can't tell which of its accounts it runs on: another family first spreads the load.
-    good.sort(key=lambda r: (b.TARGETS[r["target"]].family in avoid, r["verdict"] != "surge",
+    good.sort(key=lambda r: (b.TARGETS[r["target"]].family in avoid, r["verdict"] != "surge", r["target"] not in first,
                              b.TARGETS[r["target"]].family == CLI_FAMILY.get(cli)
                              or b.TARGETS[r["target"]].tool == cli))  # an agy caller may itself run a Claude model
     holds = [r for r in cands if r["verdict"] == "hold"]
@@ -806,7 +775,7 @@ def cmd_run(a):
         for t in a.target:
             if t not in b.TARGETS:
                 die(f"unknown target {t}; use one of {', '.join(b.TARGETS)}")
-            if t not in b.group_targets(a.group) + surge_extra(a.group):
+            if t not in b.group_targets(a.group):
                 die(f"{t} does not take {a.group} content on this machine: content stays in the group you chose")
             if not b.available(t):
                 die(f"{t} is another person's account, used only on personal machines; this is a work machine")
@@ -826,10 +795,9 @@ def cmd_run(a):
         for t in dict.fromkeys(a.target):  # read another person's account only once every other check has passed
             if not b.TARGETS[t].other:
                 continue
-            held = slots_held(t)
-            if held > 1 or held and not b.TARGETS[t].shared:
-                die(f"{t} not started: busy with other delegated runs", 1)
-            good, why = owner_ok(t, now, t not in b.group_targets(a.group), second=held == 1)  # work: only in a surge
+            if slot_held(t):
+                die(f"{t} not started: busy with another delegated run", 1)
+            good, why = owner_ok(t, now)
             if not good:
                 die(f"{t} not started: {why}", 1)
         for r in b.rows([t for t in dict.fromkeys(a.target) if not b.TARGETS[t].other], now):
@@ -1029,7 +997,7 @@ def subagent_steer(hook, now):
                 f"spent. {pointer} If it needs this conversation's context, do it yourself; a subagent with model "
                 f"haiku (not a fork) is still allowed for small lookups. The owner can lift this with "
                 f"DELEGATE_ALLOW_SUBAGENTS=1.")
-    hot = None if fork or "haiku" in runs_on else surge_line(now, renew=False)
+    hot = None if fork or "haiku" in runs_on else surge_line(now)
     hot = hot and f"{hot} If this subagent's task is self-contained, send it there instead."
     if pick:
         tool_input["model"] = pick
@@ -1069,43 +1037,43 @@ def cmd_subagent_gate():
     sys.exit(0)
 
 
-def surge_line(now, renew=True):
-    """-> one line naming accounts whose week lapses unless used hard (verdict surge in a recent cached reading),
-    None otherwise. No request here: with `renew`, a shared account's reading that is due (budget.renew_due) is
-    renewed by a detached `budget`."""
+def surge_line(now):
+    """-> one line naming your accounts whose week lapses unless used hard (verdict surge in a recent cached reading),
+    None otherwise. No request here."""
     cache, stamp = b.load_cache(), now.timestamp()
     _, own = b.caller()
-    hot, old = [], []
-    for t in dict.fromkeys(b.here(b.group_targets("personal")) + surge_extra("work")):
+    hot = []
+    for t in b.here(b.group_targets("personal")):
         c = cache.get(t)
-        if b.TARGETS[t].other and not b.TARGETS[t].shared:  # never picked automatically
-            continue
-        if b.TARGETS[t].shared and b.renew_due(t, c, now):
-            old.append(t)
-        if t == own or not c or stamp - c.get("at", 0) > NUDGE_MAX_AGE:
+        if b.TARGETS[t].other or t == own or not c or stamp - c.get("at", 0) > NUDGE_MAX_AGE:
             continue
         got = b.from_json(c["pools"])
         if not isinstance(got, str) and b.judge(t, got, now, own, c.get("ratio"))[0] == "surge":
             hot.append(t)
-    if old and renew:  # in the background: a hook never waits on a request
-        subprocess.Popen([sys.executable, "-I", f"{HERE}/budget.py", *old], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     if not hot:
         return None
-    other = any(b.TARGETS[t].other for t in hot)
     return (f"delegate SURGE: {', '.join(hot)} will lose most of this week's quota unless used hard before its reset. "
             "Send real work there now: reviews, panels, audits, research and side tasks you would do anyway, through "
             "`delegate run --group auto --prompt-file F` (it picks a surging account first). "
-            + ("Work content may go to another person's account only while it surges. " if other else "")
-            + "Never invent work to spend it.")
+            "Never invent work to spend it.")
+
+
+def spare_line(now):
+    """-> one line when a shared account is open to side work (budget.spare_possible), else None. No request here."""
+    cache = b.load_cache()
+    open_ = [t for t in b.here(b.group_targets("personal")) if b.spare_possible(t, cache.get(t), now)]
+    if not open_:
+        return None
+    return (f"delegate: {', '.join(open_)} has spare quota early in its week: send side work you would do anyway "
+            "(reviews, audits, research) through `delegate run --group auto --prompt-file F`. Never invent work.")
 
 
 def cmd_nudge():
-    """For a SessionStart hook: lines or nothing on stdout, never an error; a request only from a detached child."""
+    """For a SessionStart hook: lines or nothing on stdout, never an error; no request of its own."""
     try:
         if not nested():
             now = datetime.now(timezone.utc)
-            for line in (surge_line(now), nudge_line(now)):
+            for line in (surge_line(now), spare_line(now), nudge_line(now)):
                 if line:
                     print(line)
     except Exception:  # a hook must never fail or print a traceback into a session
@@ -1149,7 +1117,7 @@ def where_lines(now):
             line = "none: use built-in subagents (the Agent tool)"
         if group == "work" and not usable:
             line += ", never --group personal"
-        label = "work (work accounts first, then your own personal ones)" if group == "work" else group
+        label = "work (work accounts first, then personal ones)" if group == "work" else group
         out.append(f"{label}: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else "")
                    + (f"; not picked: {', '.join(extra)}" if extra else ""))
     out.append("Built-in subagents share your account and model: use them for small work, work that needs your "
@@ -1256,7 +1224,7 @@ def tight_models(target, now):
 
 def run_one(rundir, i, target, prompt_file, plan):
     env = {k: v for k, v in os.environ.items()
-           if k not in ("DELEGATE_SHARED_OK", "DELEGATE_SURGE", "DELEGATE_WRITE", "DELEGATE_RUNG",
+           if k not in ("DELEGATE_SHARED_OK", "DELEGATE_WRITE", "DELEGATE_RUNG",
                         "DELEGATE_AVOID_MODELS")
            and not (k == "DELEGATE_MODEL" and not plan.get("keep_model"))}
     if not plan["chain"]:
@@ -1272,25 +1240,22 @@ def run_one(rundir, i, target, prompt_file, plan):
     if plan["write"]:
         env["DELEGATE_WRITE"] = "1"
     if plan.get("effort"):
-        env["DELEGATE_EFFORT"] = plan["effort"]  # delegate.sh ignores it on a shared account
+        env["DELEGATE_EFFORT"] = plan["effort"]  # delegate.sh caps it on a shared account
     lock = None
     if not b.available(target):
         return {"target": target, "ok": False, "line": f"FAIL {target}: not on a work machine", "secs": 0}
     if b.TARGETS[target].other:  # another person's account: one run at a time, re-read just before it starts
         # The lock fd is passed down, so it stays held while the child runs even if this process dies.
-        lock, second = take_slot(target)
+        lock = take_slot(target)
         if not lock:
-            return {"target": target, "ok": False, "line": f"FAIL {target}: busy with another delegated run",
-                    "secs": 0}
-        good, why = owner_ok(target, datetime.now(timezone.utc),  # re-read now: a chain step may start late
-                             target not in b.group_targets(plan["group"]), second)  # work content: only in a surge
+            return {"target": target, "ok": False, "secs": 0,
+                    "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
+        good, why = owner_ok(target, datetime.now(timezone.utc))  # re-read now: a chain step may start late
         if not good:
             lock.close()
             return {"target": target, "ok": False, "line": f"FAIL {target}: not started: {why}", "secs": 0}
         if b.TARGETS[target].shared:
             env["DELEGATE_SHARED_OK"] = "1"
-        if why.startswith("surge:"):
-            env["DELEGATE_SURGE"] = "1"  # delegate.sh: the requested effort and a longer run
     start = time.time()
     out = f"{rundir}/{i}.md"
     with CHILD_LOCK:  # never start once the supervisor is stopping
@@ -1474,7 +1439,7 @@ def cmd_tokens(argv):
     targets = [t for t, x in b.TARGETS.items()
                if b.available(t) and not (profile == "personal" and x.group == "work")]
     caller = b.caller()[1]
-    rs = b.with_models(b.rows(targets, now, refresh=a.fresh, renew_shared=True))
+    rs = b.with_models(b.rows(targets, now, refresh=a.fresh))
     # Another person's account whose home doesn't exist here ("not set up") is not used here: personal2 is optional
     # and agy:personal2 Linux-only. Once its home exists, a lost login reads "logged out" and warns like any other.
     rs = [x for x in rs if not (b.TARGETS[x["target"]].other and x["verdict"].startswith("not set up"))]
@@ -1496,7 +1461,7 @@ def cmd_tokens(argv):
     for x in accounts:
         target = x["target"]
         verdict = x["verdict"]
-        usable += verdict in ("ok", "surge", "hold", "metered", "stale")  # stale: a run re-reads it first
+        usable += verdict in ("ok", "spare", "surge", "hold", "metered", "stale")  # stale: a run re-reads it first
         model = x.get("model") or "unknown"
         age = "unknown" if x["age"] is None else f"{int(x['age'])}s ago"
         tags = [f"model {model}"]

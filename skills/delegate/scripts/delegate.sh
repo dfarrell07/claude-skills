@@ -10,7 +10,7 @@
 #   DELEGATE_MODEL, DELEGATE_EFFORT (low|medium|high|xhigh|max). Unset: per-target defaults
 #     below, trying fallback models in order. Setting DELEGATE_MODEL uses only that model.
 #   DELEGATE_SHARED_OK=1   set only by `delegate run` after it checks a shared account's headroom (claude:personal2)
-#   DELEGATE_MAX_USD   spend cap for a shared-account run (default and maximum 1; shared runs ignore model and effort)
+#   DELEGATE_MAX_USD   spend cap for a shared-account run (default and maximum 1; shared runs ignore model, and effort above medium)
 #                      and a claude:work run (default and maximum 3)
 #   DELEGATE_WRITE=1   allow edits (default read-only; agy always runs with edits allowed)
 #   DELEGATE_TIMEOUT   seconds before the run is killed (default 1800; agy 3000, since high effort takes ~17 min)
@@ -56,9 +56,8 @@ prompt=$(<"$prompt_file")
 ((${#prompt} < 100000)) || { echo "prompt too large; reference file paths instead" >&2; exit 2; }
 
 model=${DELEGATE_MODEL:-} effort=${DELEGATE_EFFORT:-} write=${DELEGATE_WRITE:-}
-surge=''; [[ -n $shared && ${DELEGATE_SURGE:-} == 1 ]] && surge=1  # set by `delegate run` from a fresh surge reading
 [[ -z $shared ]] || model=''  # a shared account always runs its default model
-[[ -z $shared || -n $surge ]] || effort=''  # and outside a surge its cheap effort
+[[ -z $shared || ! $effort =~ ^(high|xhigh|max)$ ]] || effort=medium  # and no more than medium effort
 [[ -z $effort || $effort =~ ^(low|medium|high|xhigh|max)$ ]] || { echo "bad DELEGATE_EFFORT: $effort" >&2; exit 2; }
 unsupported() { echo "unsupported: $target ($1)" >&2; exit 2; }
 need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
@@ -71,8 +70,7 @@ case $kind:$account in
   codex:work)  dmodels="gpt-6.2-astra gpt-5.6-luna" deffort=medium ;;  # org-billed: --effort high for audits
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="haiku"                    deffort=high ;;
-  claude:personal2) dmodels="sonnet"              deffort=low; dtimeout=900  # shared: short and cheap,
-    [[ -z $surge ]] || deffort=medium dtimeout=1800 ;;  # unless its week lapses unused (surge): real work
+  claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=900 ;;  # shared: short and capped
   claude:*)    dmodels="sonnet opus"              deffort=medium ;;  # opus: a panel's second Claude slot (DELEGATE_RUNG)
   *)           unsupported "unknown tool" ;;
 esac
@@ -80,8 +78,8 @@ timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-1800}}
 [[ $timeout_s =~ ^[1-9][0-9]*$ ]] || { echo "bad DELEGATE_TIMEOUT: $timeout_s (whole seconds, at least 1)" >&2; exit 2; }
 max_usd=''
 if [[ -n $shared || $target == claude:work ]]; then
-  # The cap can only go down: at most $1 on another person's account ($3 in a surge), $3 on the org's.
-  [[ -n $shared && -z $surge ]] && cap=1 || cap=3
+  # The cap can only go down: at most $1 on another person's account, $3 on the org's.
+  [[ -n $shared ]] && cap=1 || cap=3
   [[ -z $shared ]] || ((timeout_s <= ${dtimeout})) || timeout_s=$dtimeout
   max_usd=$cap usd=${DELEGATE_MAX_USD:-$cap}
   [[ $usd =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$usd" -v c="$cap" 'BEGIN { exit !(v > 0 && v <= c) }' && max_usd=$usd
@@ -100,7 +98,7 @@ export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || unsupported "$here/nodelegate/delegate missing or not executable"
 export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
-unset DELEGATE_SHARED_OK DELEGATE_SURGE
+unset DELEGATE_SHARED_OK
 if [[ -z $model && -z $shared && $tool != claude ]]; then
   # The newest models the account lists, then the static list; models refused this week left out (models.py).
   # shellcheck disable=SC2086  # the static list is space-separated words

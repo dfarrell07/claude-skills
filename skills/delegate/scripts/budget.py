@@ -83,10 +83,11 @@ def machine_profile():
 
 def group_tiers(group):
     """The targets that may take a group's content, in tiers tried in order. Work content goes to the work accounts
-    first and then to the user's own personal accounts (a personal machine has no work accounts), never another
-    person's. machine.json's old work_delegation key is ignored."""
+    first and then to personal ones (a personal machine has no work accounts): the user's own, and the shared account
+    (the user's standing decision; available() keeps it off work machines), never another person's account that has no
+    owner-first rule. machine.json's old work_delegation key is ignored."""
     if group == "work":
-        return [GROUPS["work"], [t for t in GROUPS["personal"] if not TARGETS[t].other]]
+        return [GROUPS["work"], [t for t in GROUPS["personal"] if not TARGETS[t].other or TARGETS[t].shared]]
     return [GROUPS[group]]
 
 
@@ -102,10 +103,12 @@ def available(target):
 
 def here(targets):
     return [t for t in targets if available(t)]
-# A shared account may take a run only while its owner is idle and well inside a share of the week that grows as the
-# week passes, so capacity they will not use is spent before it lapses and they always keep most of what is left.
+# A shared account may take a run only while its owner is idle and inside a share of the week that opens early, so
+# capacity they will not use is spent steadily on working days, never in a rush before the reset, and they always keep
+# the rest. It is tried first while the share is still opening (verdict "spare") and gets no priority after that.
 SHARED_5H_MAX_USED = 20  # percent; above this the owner is probably working
-SHARED_WEEK_BASE, SHARED_WEEK_SLOPE = 25, 50  # weekly cap = base + slope * elapsed fraction (25% -> 75%)
+SHARED_WEEK_BASE, SHARED_WEEK_MAX = 25, 85  # weekly share of use, whoever spent it: from base up to max
+SHARED_FRONT = 5 / 7  # of the week: the share reaches its max here and stays (the last two days: no priority)
 SHARED_PROBE_MAX_AGE = 120  # seconds: a shared run starts only on a reading this fresh
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
 METERED = ("no usage source", "no quota")  # billed per token to an org: no quota to read, but routable
@@ -113,18 +116,14 @@ KICK_MODEL = "gemini-4-hydrogen"  # fastest to answer of the Gemini 4 models (11
 # no longer lists it, the kick uses the best model it does list (kick_model)
 KICK_COOLDOWN = 15 * 60  # seconds; a kicked pool still reads 100% and looks unstarted for a while
 # Surge: a week that only hard use of its remaining 5h windows can still spend ("use it or lose it"). Then every window
-# may be used down to SURGE_KEEP_5H percent (left for the owner), and the account is picked first.
+# may be used down to SURGE_KEEP_5H percent, and the account is picked first. The user's own accounts only.
 SURGE_KEEP_5H = 5  # percent of each 5h window kept back in surge
-SURGE_START_5H = 20  # percent of the 5h window left that a run on another person's account needs to start in surge:
-SURGE_SECOND_5H = 40  # a run spends ~10-15%, so it lands near SURGE_KEEP_5H; a second concurrent run needs this
 SURGE_AT, SURGE_EXIT = 0.5, 0.25  # enter when the week left exceeds this share of what its remaining windows can spend
 # at most; leave below the second (hysteresis: spending in a surge moves the week left toward the threshold)
-SURGE_PRIOR = {"claude:personal2": 15.0}  # week percent one full 5h window spends, until learned (Claude Pro: ~15)
-RATIO_MIN_5H, RATIO_MIN_WEEK = 60, 5  # percent of 5h and week use seen before a learned ratio replaces the prior
+RATIO_MIN_5H, RATIO_MIN_WEEK = 60, 5  # percent of 5h and week use seen before a learned ratio counts
 RATIO_BOUNDS = (2, 60)  # a ratio outside these is noise; no surge on it
-SURGE_RESET_MARGIN = timedelta(minutes=15)  # no surge (and no read for one) this close to the week's reset
+SURGE_RESET_MARGIN = timedelta(minutes=15)  # no surge this close to the week's reset
 RATIO_HALVE_AT = 300  # the learned sums halve past this, so a plan change shows within a few windows
-SURGE_READ_EVERY = 1800  # seconds: a shared account's reading older than this is renewed while a surge is possible
 
 
 @dataclass
@@ -210,15 +209,15 @@ def same_length(learned, size):
     return learned.get("w", H5.total_seconds()) == size.total_seconds()
 
 
-def ratio_of(target, learned, pools=()):
-    """Week percent one full short window spends: learned once enough use was seen, else the prior, else None."""
+def ratio_of(learned, pools=()):
+    """Week percent one full short window spends: learned once enough use was seen, else None."""
     pair = window_week(list(pools))
     if learned and pair and pair[0] and not same_length(learned, pair[0].window):
         learned = None  # sums of an earlier plan's window
     if learned and learned.get("d5", 0) >= RATIO_MIN_5H and learned.get("dw", 0) >= RATIO_MIN_WEEK:
         k = 100 * learned["dw"] / learned["d5"]
         return k if RATIO_BOUNDS[0] <= k <= RATIO_BOUNDS[1] else None
-    return SURGE_PRIOR.get(target)
+    return None
 
 
 def surge(pools, now, k, was=None):
@@ -227,7 +226,7 @@ def surge(pools, now, k, was=None):
     surged), else None. k: week percent per full short window (5h; Codex's 1d)."""
     pair = k and window_week(pools)
     if not pair or pair[1].reset is None or pair[1].reset - now < SURGE_RESET_MARGIN:  # a read after the reset
-        return None  # too close to the reset: a run would spend the owner's next week
+        return None  # too close to the reset: a run would spend the next week
     p5, wk = pair[0] and fresh(pair[0], now), pair[1]
     was = bool(was) and abs(was - wk.reset.timestamp()) < 120
     if wk.left <= 0:
@@ -276,38 +275,35 @@ def assess(pools, now, orchestrator=False, floor=None, surging=False):
     return ("hold" if r is not None and r < hold and not surging else "ok"), r, name  # a surge: the week lapses
 
 
-def shared_assess(pools, now, surging=False):
+def shared_assess(pools, now):
     """(verdict, R, reason) for another person's account, from a reading that succeeded. Totals only: usage can't be
-    attributed, so the caps hold whoever spent it. A missing 5h window means none is open (the owner is idle). In a
-    surge each 5h window may be used down to SURGE_KEEP_5H percent and the weekly share is lifted."""
+    attributed, so the caps hold whoever spent it. A missing 5h window means none is open (the owner is idle).
+    "spare" is "ok" while the week's share is still opening: tried first then."""
     # The account-wide windows, plus the weekly window of the one model shared runs use (`seven_day_sonnet`).
     pools = [fresh(p, now) for p in pools if p.model in (None, SHARED_MODEL)]
     weeks = [p for p in pools if not is_short(p, pools) and p.window > H5]
     if not any(p.model is None for p in weeks) or any(p.reset is None for p in weeks):
         return "blocked", None, "shared: no complete weekly reading"
-    max5 = 100 - SURGE_START_5H if surging else SHARED_5H_MAX_USED
     for p in pools:
-        if is_short(p, pools) and (p.reset is None or 100 - p.left > max5):
+        if is_short(p, pools) and (p.reset is None or 100 - p.left > SHARED_5H_MAX_USED):
             when = f", rolls over in {until(p.reset, now)}" if p.reset else ""
-            if surging:
-                return "blocked", None, f"surge: {p.name} {p.left:.0f}% left, a run needs {SURGE_START_5H}%{when}"
             return "blocked", None, f"shared: owner active ({p.name} {100 - p.left:.0f}% used){when}"
-    if surging:
-        empty = [w for w in weeks if w.left <= 1]
-        if empty:
-            return "blocked", None, f"surge: {empty[0].name} spent, resets in {until(empty[0].reset, now)}"
-        return "ok", pace(min(weeks, key=lambda w: w.left), now), ""
+
+    def passed(w):  # how far into its own week
+        return min(max(1 - (w.reset - now) / w.window, 0), 1)
+
     def cap(w):  # each window against its own point in its own week
-        return SHARED_WEEK_BASE + SHARED_WEEK_SLOPE * min(max(1 - (w.reset - now) / w.window, 0), 1)
+        return SHARED_WEEK_BASE + (SHARED_WEEK_MAX - SHARED_WEEK_BASE) * min(passed(w) / SHARED_FRONT, 1)
 
     for w in weeks:
         if 100 - w.left > cap(w):
             return "blocked", None, f"shared: {w.name} {100 - w.left:.0f}% used > {cap(w):.0f}% share so far"
     w = max(weeks, key=lambda w: (100 - w.left) / cap(w))  # the closest to its cap
-    return "ok", pace(w, now), f"shared: {w.name} {100 - w.left:.0f}% used of a {cap(w):.0f}% share so far"
+    early = all(passed(x) < SHARED_FRONT for x in weeks if x.model is None)
+    return ("spare" if early else "ok"), pace(w, now), f"shared: {w.name} {100 - w.left:.0f}% used of a {cap(w):.0f}% share so far"
 
 
-RANK = {"surge": -1, "ok": 0, "metered": 1, "hold": 2, "stale": 2, "blocked": 3}
+RANK = {"surge": -1, "spare": 0, "ok": 0, "metered": 1, "hold": 2, "stale": 2, "blocked": 3}
 
 
 def order(results):
@@ -677,21 +673,21 @@ def collect(target, now):
 def judge(target, pools, now, own=None, learned=None):
     """-> (verdict, R, reason). `own`: the claude target the caller itself spends (its subagents too). `learned`: the
     target's window/week sums (learn_ratio) and whether its last reading surged ("on"), for the surge test. "surge" is "ok" with a week that lapses unless used
-    hard: picked first, each 5h window down to SURGE_KEEP_5H."""
+    hard: picked first, each 5h window down to SURGE_KEEP_5H. "spare": shared_assess."""
     t = TARGETS[target]
     if isinstance(pools, str):
         return ("metered", None, pools) if pools.startswith(METERED) else (pools, None, "")
     mine = [p for p in pools if routed(t.tool, p, t.family)]
     if not mine and t.tool == "agy" and t.family != "gemini":  # judged only by those pools: none read, no run
         return "no Claude/GPT pool reported", None, ""
-    hot = None if target == own or t.other and not t.shared else surge(mine, now, ratio_of(target, learned, mine),
-                                                                       (learned or {}).get("on"))  # own: the Agent tool's
-    if t.shared or t.other:  # another person's account: owner first, whatever the tool
-        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, surging=bool(hot))
-        if verdict == "ok" and target == own:  # the caller runs on the shared account: stricter rule wins
+    if t.shared or t.other:  # another person's account: owner first, whatever the tool; it never surges
+        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now)
+        if verdict != "blocked" and target == own:  # the caller runs on the shared account: stricter rule wins
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why
-        return ("surge", r, hot) if hot and verdict == "ok" else (verdict, r, why)
+        return ("ok" if verdict == "spare" and not t.shared else verdict), r, why
+    hot = None if target == own else surge(mine, now, ratio_of(learned, mine),
+                                           (learned or {}).get("on"))  # own: the Agent tool's
     verdict, r, why = assess(mine, now, orchestrator=target == own, floor=SURGE_KEEP_5H if hot else None,
                              surging=bool(hot))
     return ("surge", r, hot) if hot and verdict == "ok" else (verdict, r, why)
@@ -700,55 +696,31 @@ def judge(target, pools, now, own=None, learned=None):
 LOGIN_PROBLEMS = ("logged out", "not set up")  # a read can't fix these: only a login can
 
 
-def renew_due(target, c, now):
-    """Whether `budget` should read another person's account again to notice a surge: from an old reading whose week
-    could surge by now (the week left only falls, so a reading that can't surge at this moment rules it out), never
-    while held. Without anything to judge from (never read, or a read that failed before any succeeded) it is read
-    once, then no sooner than UNUSABLE_HOLD: otherwise a machine whose work never reads it would not see a surge."""
-    if not available(target) or target == caller()[1] or unmade(target):
-        return False
-    if not c:
-        return True
-    age = now.timestamp() - c.get("at", 0)
-    got = c.get("pools")
-    if isinstance(got, str):  # failed: with no reading of the running week to go by, back off further
-        last = c.get("last")
-        blind = not last or any(p.window == WEEK and p.reset and p.reset <= now for p in from_json(last))
-        if got.startswith(LOGIN_PROBLEMS) or blind and (age <= UNUSABLE_HOLD or c.get("hold_until", 0) > now.timestamp()):
-            return False
-        if not last:
-            return True
-    return age > SURGE_READ_EVERY and surge_possible(target, c, now)
-
-
 def running_week(pools, now):
     """A lapsed Claude reading as the week now running: the weekly reset keeps its day and hour, so that week ends
-    whole weeks later. Counted as full, its use unknown: only ever a reason to read, which then decides."""
+    whole weeks later. Counted as full, its use unknown: only ever a reason to try it, and a read then decides."""
     wk = next((p for p in pools if p.model is None and p.window == WEEK and p.reset), None)
     if not wk or wk.reset > now:
         return pools
     return [Pool(wk.name, 100.0, WEEK, wk.reset + ((now - wk.reset) // WEEK + 1) * WEEK)]
 
 
-def surge_possible(target, c, now, second=False):
-    """Whether a fresh read of another person's account could say surge, judged from its cached reading `c` without
-    a request: the week left and an open window's left only fall, so a reading that can't surge (or can't start a
-    run in a surge) at this moment rules it out; so does a hold, another machine, or the caller's own."""
+def spare_possible(target, c, now):
+    """Whether a run should try a shared account first, judged from its cached reading `c` without a request: the week's
+    share is still opening and was not used up. With no good reading it is not: its reset day is unknown."""
+    if not available(target) or not TARGETS[target].shared or target == caller()[1] or unmade(target):
+        return False
     if not c or c.get("hold_until", 0) > now.timestamp():
         return False
-    if not available(target) or target == caller()[1]:
-        return False
-    # after a failed read, its last good pools: a passed reset reads as full (fresh), and the next read decides
-    got = c.get("pools") if isinstance(c.get("pools"), list) else c.get("last")
-    if not isinstance(got, list):
-        return False
-    pools = from_json(got)
-    if TARGETS[target].tool == "claude":
-        pools = running_week(pools, now)
-    if second and any(p.left < SURGE_SECOND_5H for p in (fresh(p, now) for p in pools)
-                      if is_short(p, pools) and p.model is None and p.reset is not None):
-        return False  # a second run at once needs SURGE_SECOND_5H of the 5h window
-    return judge(target, pools, now, None, c.get("ratio"))[0] == "surge"
+    got = c.get("pools")
+    if isinstance(got, str):
+        if got.startswith(LOGIN_PROBLEMS):
+            return False
+        got = c.get("last")  # after a failed read, its last good pools
+        if not isinstance(got, list):
+            return False
+    pools = running_week(from_json(got), now)
+    return shared_assess([p for p in pools if not is_short(p, pools)], now)[0] == "spare"
 
 
 def unmade(t):
@@ -756,7 +728,7 @@ def unmade(t):
     return t == "claude:personal2" and not os.path.isdir(f"{HOME}/.claude-per2")
 
 
-def readings(targets, now, refresh=False, probe_shared=(), renew_shared=False):
+def readings(targets, now, refresh=False, probe_shared=()):
     """{target: (pools or status, age in seconds)}. Cached readings younger than CACHE_TTL are reused unless
     `refresh`. A shared account is never read here unless named in `probe_shared` (each read is a real request on
     the owner's account); otherwise its last reading is returned with its age, or a status saying it is unread."""
@@ -766,8 +738,8 @@ def readings(targets, now, refresh=False, probe_shared=(), renew_shared=False):
         c = cache.get(t)
         if unmade(t):  # a local check, no request
             continue
-        if TARGETS[t].shared:  # renew_shared: an old reading is renewed while a surge is possible (one haiku probe)
-            if t in probe_shared or renew_shared and renew_due(t, c, now):
+        if TARGETS[t].shared:
+            if t in probe_shared and (c or {}).get("hold_until", 0) <= stamp:  # a sign-in hold
                 want.append(t)
         elif refresh or not c or (c.get("hold_until", 0) <= stamp and (t in LOCAL or stamp - c["at"] > CACHE_TTL)):
             want.append(t)
@@ -781,10 +753,9 @@ def readings(targets, now, refresh=False, probe_shared=(), renew_shared=False):
                     if isinstance(old.get("pools"), list):
                         learned = learn_ratio(mine(from_json(old["pools"])), mine(got), learned, old.get("at"))
                     pair = window_week(mine(got))
-                    hot = surge(mine(got), now, ratio_of(t, learned, mine(got)), learned.get("on"))
+                    hot = not TARGETS[t].shared and surge(mine(got), now, ratio_of(learned, mine(got)), learned.get("on"))
                     learned["on"] = pair[1].reset.timestamp() if hot else None
-                # A failed read (a 5h limit, say) keeps the last good pools: without them a shared account's next
-                # surge read would never be judged possible, and its error would stand for good
+                # A failed read (a 5h limit, say) keeps the last good pools, so spare_possible still knows the week
                 last = old.get("pools") if isinstance(old.get("pools"), list) else old.get("last")
                 keep = isinstance(got, str) and not got.startswith(LOGIN_PROBLEMS) and last
                 cache[t] = {"at": stamp, "pools": to_json(got), **({"ratio": learned} if learned else {}),
@@ -807,16 +778,16 @@ def readings(targets, now, refresh=False, probe_shared=(), renew_shared=False):
     return out
 
 
-def rows(targets, now, refresh=False, probe_shared=(), renew_shared=False):
+def rows(targets, now, refresh=False, probe_shared=()):
     """[{target, verdict, r, why, pools, age}] best first."""
     _, own = caller()
-    got = readings(targets, now, refresh, probe_shared, renew_shared)
+    got = readings(targets, now, refresh, probe_shared)
     learned = load_cache()
     res = []
     for t in targets:
         pools, age = got[t]
         verdict, r, why = judge(t, pools, now, own, (learned.get(t) or {}).get("ratio"))
-        if TARGETS[t].shared and age is not None and age > SHARED_PROBE_MAX_AGE and verdict == "ok":
+        if TARGETS[t].shared and age is not None and age > SHARED_PROBE_MAX_AGE and verdict in ("ok", "spare"):
             verdict = "stale"  # display only; a run re-reads it first
         res.append({"target": t, "verdict": verdict, "r": r, "why": why, "age": age,
                     "pools": [] if isinstance(pools, str) else pools, "own": t == own})
@@ -830,7 +801,8 @@ LEGEND = f"""\
 Each row: verdict, account, pace, then the pool that decides it (or why it can't be read), [model family,
 first-choice model, notes].
   surge    its week lapses unless used hard (more than half of each remaining short window, 5h or Codex's 1d):
-           picked first, each window used down to {SURGE_KEEP_5H}% left; another person's account then also takes work.
+           picked first, each window used down to {SURGE_KEEP_5H}% left. Your own accounts only.
+  spare    another person's shared account early in its week, owner idle and inside its share: picked first.
   ok       has room: delegate picks it.
   hold     behind pace (pace below {HOLD_BELOW}; {HOLD_BELOW_ORCH} for this session's own account), or a short window
            near its floor: at most one run per call.
@@ -916,7 +888,7 @@ def main(argv=None):
     groups = [(title, here(ts)) for title, ts in groups]
     now = datetime.now(timezone.utc)
     targets = list(dict.fromkeys(t for _, ts in groups for t in ts))
-    got = {x["target"]: x for x in with_models(rows(targets, now, refresh, renew_shared=True))}
+    got = {x["target"]: x for x in with_models(rows(targets, now, refresh))}
     news = new_models()  # after with_models, which refreshes lists past their TTL
     if as_json:
         print(json.dumps({"now": now.isoformat(), "groups": {title: rows_json([got[t] for t in order_of(ts, got)])
@@ -931,9 +903,7 @@ def main(argv=None):
         hot = [t for t in targets if got[t]["verdict"] == "surge"]
         if hot:
             print(f"SURGE on {', '.join(hot)}: its week lapses unless used hard. Send real work there now (reviews, "
-                  "audits, research, side tasks you would do anyway): delegate picks it first. "
-                  + ("Work content may go to another person's account only while it surges. " if any(
-                      TARGETS[t].other for t in hot) else ""))
+                  "audits, research, side tasks you would do anyway): delegate picks it first.")
         for t, ms in news.items():
             print(f"new on {t} this week: {' '.join(ms)} (delegate tries the newest first; compare before relying on it)")
         if away:
