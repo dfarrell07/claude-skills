@@ -79,12 +79,25 @@ def updating():
 
 
 def run(cmd, env=None):
+    """stdout of a command that exits 0, within LIST_TIMEOUT: past that its whole process group is killed (an npm
+    wrapper's child would keep the pipe open, and `communicate` with it)."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=LIST_TIMEOUT, stdin=subprocess.DEVNULL,
-                           env=budget.child_env(env))
-    except (OSError, subprocess.TimeoutExpired):
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=budget.child_env(env), start_new_session=True)
+    except OSError:
         return None
-    return p.stdout if p.returncode == 0 else None
+    try:
+        out, _ = proc.communicate(timeout=LIST_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        budget.kill_group(proc)
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:  # something outside the group still holds the pipes: give up on them
+            pass
+        return None
+    finally:
+        budget.kill_group(proc)  # what the command left behind
+    return out if proc.returncode == 0 else None
 
 
 def codex_list(account):
