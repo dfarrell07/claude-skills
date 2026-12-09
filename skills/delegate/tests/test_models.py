@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 sys.dont_write_bytecode = True
@@ -175,6 +176,20 @@ class Memory(Base):
         with open(m.STATE, "w") as f:
             f.write("[")
         self.assertEqual(m.candidates("codex:work", (), T), ["gpt-7-sol", "gpt-6.2-sol"])
+
+
+class RunHelper(unittest.TestCase):
+    def test_a_grandchild_holding_the_pipe_cannot_outlive_the_timeout(self):
+        # an npm wrapper's child keeps stdout open after the wrapper is killed: the whole group must go
+        saved = m.LIST_TIMEOUT
+        self.addCleanup(setattr, m, "LIST_TIMEOUT", saved)
+        m.LIST_TIMEOUT = 1
+        start = time.time()
+        self.assertIsNone(m.run(["sh", "-c", "sleep 30 & sleep 30"]))
+        self.assertLess(time.time() - start, 10)
+        self.assertEqual(m.run(["sh", "-c", "echo hi"]), "hi\n")
+        self.assertIsNone(m.run(["sh", "-c", "echo hi; exit 1"]))
+        self.assertIsNone(m.run(["/nonexistent-command"]))
 
 
 if __name__ == "__main__":
