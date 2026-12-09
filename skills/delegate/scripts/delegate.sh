@@ -78,6 +78,8 @@ case $kind:$account in
 esac
 timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-1800}}
 [[ $timeout_s =~ ^[1-9][0-9]*$ ]] || { echo "bad DELEGATE_TIMEOUT: $timeout_s (whole seconds, at least 1)" >&2; exit 2; }
+kill_grace=${DELEGATE_KILL_GRACE:-30}
+[[ $kill_grace =~ ^[1-9][0-9]*$ ]] || kill_grace=30  # not whole seconds: the default
 max_usd=''
 if [[ -n $shared || $target == claude:work ]]; then
   # The cap can only go down: at most $1 on another person's account, $3 on the org's.
@@ -138,7 +140,7 @@ tpid=''
 trap '{ [[ -z $tpid ]] || { kill -TERM "$tpid" 2>/dev/null; wait "$tpid"; }; } || true; exit 143' TERM HUP
 run() {
   local t0=$SECONDS rc=0
-  timeout -k "${DELEGATE_KILL_GRACE:-30}" "$timeout_s" "$@" & tpid=$!
+  timeout -k "$kill_grace" "$timeout_s" "$@" & tpid=$!
   wait "$tpid" || rc=$?; tpid=''
   # `timeout` exits 124, or 137 when it had to KILL a tool that ignored its TERM: both are a timeout.
   ((rc != 137 || SECONDS - t0 < timeout_s)) || rc=124

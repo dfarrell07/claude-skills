@@ -57,6 +57,10 @@ printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho call >>"$STUB_LOG.codex"; tr
 rc=0; err=$(DELEGATE_TIMEOUT=1 DELEGATE_KILL_GRACE=1 timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-to" 2>&1) || rc=$?
 if [[ $rc == 1 && $(grep -c call "$STUB_LOG.codex") == 1 && $err == "FAIL codex:work: "*"exited 124"* ]]; then
   echo "ok   a tool that ignores TERM is killed"; else echo "FAIL TERM ignored: rc=$rc calls=$(grep -c call "$STUB_LOG.codex") $err"; fail=1; fi
+# A DELEGATE_KILL_GRACE that is not whole seconds falls back to the default instead of breaking the run.
+printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "VERDICT: ok" >"$(echo "$@" | sed "s/.*-o \\([^ ]*\\) .*/\\1/")"\n' >"$tmp/bin/codex"
+rc=0; err=$(DELEGATE_KILL_GRACE=soon timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-kg" 2>&1) || rc=$?
+if [[ $rc == 0 && -s $tmp/out-kg ]]; then echo "ok   a bad kill grace falls back to the default"; else echo "FAIL bad kill grace: rc=$rc $err"; fail=1; fi
 # A sign-in failure is judged from codex's own ERROR: line only and ends with delegate's marker (exit 3); the same
 # words echoed from a prompt or a reviewed file are not a sign-in failure.
 printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "ERROR: unexpected status 401 Unauthorized: Incorrect API key" >&2; exit 1\n' >"$tmp/bin/codex"
