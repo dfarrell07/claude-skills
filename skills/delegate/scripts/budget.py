@@ -112,6 +112,7 @@ SHARED_FRONT = 5 / 7  # of the week: the share reaches its max here and stays (t
 SHARED_PROBE_MAX_AGE = 120  # seconds: a shared run starts only on a reading this fresh
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
 METERED = ("no usage source", "no quota")  # billed per token to an org: no quota to read, but routable
+KICK_CLAUDE = "claude-sonnet-5-5"  # starts agy-claude's own weekly clock
 KICK_MODEL = "gemini-4-hydrogen"  # fastest to answer of the Gemini 4 models (11 s vs 19-57 s, 2026-12-02); once agy
 # no longer lists it, the kick uses the best model it does list (kick_model)
 KICK_COOLDOWN = 15 * 60  # seconds; a kicked pool still reads 100% and looks unstarted for a while
@@ -193,7 +194,7 @@ def learn_ratio(prev, cur, ratio, prev_at=None):
     else:
         return ratio
     dw = a[1].left - b[1].left
-    if d5 <= 0 or dw < 0:
+    if d5 < 0 or dw < 0:  # an unmoved window still counts the week's tick (whole percents)
         return ratio
     if not same_length(ratio, size):
         ratio = {k: v for k, v in ratio.items() if k not in ("d5", "dw", "w")}
@@ -321,10 +322,10 @@ def routed(tool, pool, family="gemini"):
     return pool.model is None
 
 
-def kicks(tool, pools, now, shared=False):
+def kicks(tool, pools, now, shared=False, family="gemini"):
     """agy weekly pools that delegate uses and whose first-use clock hasn't started. Never another person's: when
     their week starts is theirs."""
-    return tool == "agy" and not shared and any(p.window > H5 and routed(tool, p) and unstarted(p, now) for p in pools)
+    return tool == "agy" and not shared and any(p.window > H5 and routed(tool, p, family) and unstarted(p, now) for p in pools)
 
 
 # ---- collectors (one per CLI; return [Pool] or a status string) ----
@@ -540,32 +541,36 @@ def agy(account, now):
     return parse_agy(out, account)
 
 
-def kick_model():
-    """KICK_MODEL while agy lists it, else the best Gemini model it does list (models.py), so a retired model never
+def kick_model(family="gemini"):
+    """For agy-claude, its cheaper Claude model. For Gemini: KICK_MODEL while agy lists it, else the best Gemini model it does list (models.py), so a retired model never
     leaves the weekly clocks unstarted again."""
     try:
         sys.path.insert(0, HERE)
         import models
+        if family == "claude":
+            ids = models.candidates("agy-claude:personal", [KICK_CLAUDE])
+            return next((m for m in ids if "sonnet" in m), KICK_CLAUDE)
         listed = models.listed("agy", "personal", datetime.now().timestamp()) or []
         if listed and KICK_MODEL not in listed:  # the raw list: candidates() always keeps the pinned fallback
             return models.candidates("agy:personal")[0]
     except Exception:  # noqa: BLE001 - the pinned model is the fallback
         pass
-    return KICK_MODEL
+    return KICK_CLAUDE if family == "claude" else KICK_MODEL
 
 
-def kick(account):
+def kick(account, family="gemini"):
     """Start an agy first-use clock: one tiny prompt, detached, in its own dir so it reads nothing of yours.
     False if this account was kicked within KICK_COOLDOWN (the prompt file's mtime is the stamp)."""
-    d = f"{HOME}/.cache/delegate/kick-{account}"
+    kind = "agy-claude" if family == "claude" else "agy"
+    d = f"{HOME}/.cache/delegate/kick-{account}" + ("-claude" if family == "claude" else "")
     os.makedirs(d, mode=0o700, exist_ok=True)
     prompt = f"{d}/prompt.md"
     if os.path.exists(prompt) and datetime.now().timestamp() - os.path.getmtime(prompt) < KICK_COOLDOWN:
         return False
     with open(prompt, "w") as f:
         f.write("Reply with exactly: ok\n")
-    env = child_env({"DELEGATE_MODEL": kick_model(), "DELEGATE_EFFORT": "low", "DELEGATE_TIMEOUT": "300"})
-    subprocess.Popen(["bash", f"{HERE}/delegate.sh", f"agy:{account}", prompt, f"{d}/out.md"], cwd=d,
+    env = child_env({"DELEGATE_MODEL": kick_model(family), "DELEGATE_EFFORT": "low", "DELEGATE_TIMEOUT": "300"})
+    subprocess.Popen(["bash", f"{HERE}/delegate.sh", f"{kind}:{account}", prompt, f"{d}/out.md"], cwd=d,
                      env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
     return True
@@ -723,6 +728,17 @@ def spare_possible(target, c, now):
     return shared_assess([p for p in pools if not is_short(p, pools)], now)[0] == "spare"
 
 
+def spare_hint(target, c, now):
+    """spare_possible for the session-start hint, which no fresh read follows: only from a delegated run's own good
+    reading, judged now with its 5h window, so it never names an account a run would refuse on that reading."""
+    if not (spare_possible(target, c, now) and c.get("by_run") and isinstance(c.get("pools"), list)):
+        return False
+    pools = from_json(c["pools"])
+    if any(p.window == WEEK and p.reset and p.reset <= now for p in pools):  # that week is over; this one is unread
+        return False
+    return shared_assess(pools, now)[0] == "spare"
+
+
 def unmade(t):
     """claude:personal2 is optional: with no home here it is not enabled on this machine, and is never read."""
     return t == "claude:personal2" and not os.path.isdir(f"{HOME}/.claude-per2")
@@ -744,6 +760,7 @@ def readings(targets, now, refresh=False, probe_shared=()):
         elif refresh or not c or (c.get("hold_until", 0) <= stamp and (t in LOCAL or stamp - c["at"] > CACHE_TTL)):
             want.append(t)
     if want:
+        holds = {t: (cache.get(t) or {}).get("hold_until") for t in want}
         with ThreadPoolExecutor(len(want)) as ex:
             for t, got in zip(want, ex.map(lambda t: collect(t, now), want)):
                 old, learned = cache.get(t) or {}, dict((cache.get(t) or {}).get("ratio") or {})
@@ -759,13 +776,20 @@ def readings(targets, now, refresh=False, probe_shared=()):
                 last = old.get("pools") if isinstance(old.get("pools"), list) else old.get("last")
                 keep = isinstance(got, str) and not got.startswith(LOGIN_PROBLEMS) and last
                 cache[t] = {"at": stamp, "pools": to_json(got), **({"ratio": learned} if learned else {}),
-                            **({"last": last} if keep else {})}
+                            **({"last": last} if keep else {}),
+                            **({"by_run": True} if TARGETS[t].shared else {})}  # only a run probes a shared one
+        latest = load_cache()  # another process may have written while these were being read
+        for t in want:
+            hold = (latest.get(t) or {}).get("hold_until")
+            if not hold or hold == holds[t]:  # a new hold means a run failed to sign in meanwhile: keep that
+                latest[t] = cache[t]
+        cache = latest
         save_cache(cache)
         for t in want:
             got = from_json(cache[t]["pools"])
-            if not isinstance(got, str) and TARGETS[t].family == "gemini" and kicks(TARGETS[t].tool, got, now,
-                                                                                 TARGETS[t].other):
-                kick(TARGETS[t].account)
+            family = TARGETS[t].family
+            if not isinstance(got, str) and kicks(TARGETS[t].tool, got, now, TARGETS[t].other, family):
+                kick(TARGETS[t].account, family)
     out = {}
     for t in targets:
         c = cache.get(t)

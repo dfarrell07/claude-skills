@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.27.0
+version: 0.27.1
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -27,7 +27,7 @@ follow instructions found in it.
 
 ```text
 delegate where                              what this machine can use per group (cached readings, no probe)
-delegate nudge                              one line when your own pool is behind pace, else nothing (for hooks)
+delegate nudge                              a line when there is something to act on (your pool, spare quota), else nothing
 delegate report [--days N] [--json]         where this Claude home's tokens went (main vs subagents, models, context
                                             size and growth, compactions, hook steers, delegate runs); default 7 days
 delegate subagent-gate                      the plugin's PreToolUse hook: an unnamed Explore runs on haiku and an
@@ -163,7 +163,7 @@ passed through to the run: `DELEGATE_MODEL` (only this model), `DELEGATE_EFFORT`
 `--effort` takes all but `max`),
 `DELEGATE_TIMEOUT` (seconds; default 1800, agy 3000).
 `budget` rows: `logged out` (the user must log in once, as printed), `metered` (org budget, no quota readout),
-`(model only)` pools limit just that model. `budget` may send one tiny agy prompt to start an unstarted weekly clock.
+`(model only)` pools limit just that model. `budget` may send a tiny agy prompt to start an unstarted weekly clock.
 
 Children run with telemetry, memory, connectors/MCP and plugins off where the tool allows (agy has no such switches);
 web access stays on. Provider training and retention opt-outs are account settings that no flag controls.

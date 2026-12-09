@@ -23,12 +23,12 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
 - **Work content** may go to the shared account on a personal machine (the user's standing decision: its owner won't
   use the week up). Never on a work machine, never `agy:personal2`.
 - **Spare** (steady use, no rush): for those first five days it is `spare` and is tried first, including for
-  a single run of work content, and takes the Claude slot of a panel (not for `--write` or high effort). `nudge` says so
-  in one line. In the last two days of its week (the weekend, when the user may be away) it gets no priority and no
-  larger share. It never surges. `budget` shows its
-  last reading (`stale` after two minutes); a run reads it again before using it.
-  Work that is only assumed to be work (git or `gh` could not say)
-  never goes there.
+  a single run of work content, and takes the Claude slot of a panel. `--write` never goes there; a high-effort run
+  gives it no priority, though it may fill a slot nothing else can, at its own limits. In the last two days of its week
+  (the weekend, when the user may be away) it gets no priority and no larger share. It never surges. `budget` shows its
+  last reading (`stale` after two minutes); a run reads it again before using it. Work that is only assumed to be work
+  (git or `gh` could not say) never goes there. The `nudge` line needs a delegated run's own reading of this week, with
+  room in the week's share and in the 5h window (or that window since rolled over).
 
 ## Surge (use it or lose it)
 

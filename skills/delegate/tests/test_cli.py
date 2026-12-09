@@ -1033,16 +1033,16 @@ class NudgeFixture:
 
 class Nudge(NudgeFixture, unittest.TestCase):
     def test_a_line_for_a_shared_account_with_spare_quota(self):
-        saved = b.spare_possible
-        self.addCleanup(setattr, b, "spare_possible", saved)
-        b.spare_possible = lambda t, c, now: False
+        self.addCleanup(setattr, b, "spare_hint", getattr(b, "spare_hint", None))
+        b.spare_hint = lambda t, c, now: False
         self.assertIsNone(cli.spare_line(NOW))
         b.machine_profile = lambda: "personal"
-        b.spare_possible = lambda t, c, now: t == "claude:personal2"
+        b.spare_hint = lambda t, c, now: t == "claude:personal2"
         line = cli.spare_line(NOW)
         self.assertNotIn("\n", line)
         self.assertIn("claude:personal2", line)
         self.assertIn("Never invent work", line)
+        self.assertIn("work repository or one of your own", line)
 
     def test_silent_when_the_callers_pool_is_on_pace(self):
         self.verdicts["claude:personal"] = ("ok", 1.1, "week")
@@ -1304,6 +1304,29 @@ class ModelMix(Pick):
 
 
 class OwnSpare(NudgeFixture, unittest.TestCase):
+    def test_session_start_says_when_the_own_week_will_lapse(self):
+        self.addCleanup(setattr, b, "surge", b.surge)
+        b.surge = lambda pools, now, k, was=None: None
+        self.assertIsNone(cli.own_lapse_line(NOW))
+        b.surge = lambda pools, now, k, was=None: "week 70% left, 20h to reset"
+        for verdict in ("hold", "blocked"):  # a nearly used 5h window: the other nudge line says to go elsewhere
+            self.verdicts["claude:personal"] = (verdict, None, "5h")
+            self.assertIsNone(cli.own_lapse_line(NOW), verdict)
+        self.verdicts["claude:personal"] = ("ok", 1.5, "week")
+        b.caller = lambda: ("claude", "claude:personal2")
+        self.cache["claude:personal2"] = dict(self.cache["claude:personal"])
+        self.verdicts["claude:personal2"] = ("ok", 1.5, "week")
+        self.assertIsNone(cli.own_lapse_line(NOW), "another person's account is never rushed")
+        b.caller = lambda: ("claude", "claude:personal")
+        line = cli.own_lapse_line(NOW)
+        self.assertNotIn("\n", line)
+        self.assertIn("built-in subagents", line)
+        self.assertIn("Never invent work", line)
+        self.cache["claude:personal"]["at"] = NOW.timestamp() - 7 * 3600
+        self.assertIsNone(cli.own_lapse_line(NOW), "stale reading")
+        b.caller = lambda: ("codex", None)
+        self.assertIsNone(cli.own_lapse_line(NOW), "not a known Claude account")
+
     def test_a_panel_gets_one_line_when_the_own_pool_has_spare(self):
         self.assertIsNone(cli.own_spare(NOW), "behind pace: nothing")
         self.verdicts["claude:personal"] = ("ok", 1.1, "week")

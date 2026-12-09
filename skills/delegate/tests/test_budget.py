@@ -311,12 +311,13 @@ class Local(unittest.TestCase):
     def test_kick_waits_out_its_cooldown(self):
         launched = []
         b.subprocess.Popen = lambda cmd, **k: launched.append(cmd)
-        saved, b.kick_model = b.kick_model, lambda: b.KICK_MODEL  # no model listing (it runs agy) in this test
+        saved, b.kick_model = b.kick_model, lambda family="gemini": f"{family}-model"  # no listing (it runs agy) here
         self.addCleanup(setattr, b, "kick_model", saved)
         self.assertTrue(b.kick("personal"))
         self.assertFalse(b.kick("personal"))  # rerun right after: the pool still reads unstarted
         self.assertTrue(b.kick("personal2"))
-        self.assertEqual(len(launched), 2)
+        self.assertTrue(b.kick("personal", "claude"), "the Claude/GPT week has its own clock and cooldown")
+        self.assertEqual([c[2] for c in launched], ["agy:personal", "agy:personal2", "agy-claude:personal"])
 
     def test_caller_is_the_innermost_cli(self):
         for k in ("CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT"):
@@ -379,6 +380,27 @@ class Local(unittest.TestCase):
         b.readings([t], NOW + timedelta(hours=1), probe_shared=[t])
         self.assertFalse(b.spare_possible(t, b.load_cache()[t], NOW + timedelta(days=3)), "only a login fixes that")
 
+    def test_a_probe_of_a_shared_account_is_marked_as_a_runs(self):
+        saved, t = (b.collect, b.unmade), "claude:personal2"
+        self.addCleanup(lambda: (setattr(b, "collect", saved[0]), setattr(b, "unmade", saved[1])))
+        b.collect, b.unmade = lambda t, now: [week(80, timedelta(days=6))], lambda t: False
+        b.readings([t], NOW, probe_shared=[t])
+        self.assertTrue(b.load_cache()[t]["by_run"])
+
+    def test_a_slow_read_keeps_a_sign_in_hold_written_meanwhile(self):
+        saved, t = (b.collect, b.LOCAL), "codex:personal"
+        self.addCleanup(lambda: (setattr(b, "collect", saved[0]), setattr(b, "LOCAL", saved[1])))
+
+        def slow(target, now):
+            b.save_cache({t: {"at": NOW.timestamp(), "pools": "logged out: x", "hold_until": NOW.timestamp() + 60},
+                          "other": {"at": 1, "pools": "x"}})
+            return [week(80, timedelta(days=6))]
+
+        b.collect = slow
+        b.readings([t], NOW)
+        self.assertEqual(b.load_cache()[t]["pools"], "logged out: x")
+        self.assertIn("other", b.load_cache(), "another process's entry survives")
+
     def test_a_held_shared_account_is_not_probed(self):
         saved, asked, t = (b.collect, b.unmade), [], "claude:personal2"
         self.addCleanup(lambda: (setattr(b, "collect", saved[0]), setattr(b, "unmade", saved[1])))
@@ -409,7 +431,8 @@ class Parsers(unittest.TestCase):
     def test_agy_unstarted_pools_and_kick(self):
         pools = b.parse_agy(fixture("agy-usage.tsv"))
         self.assertEqual([p.name for p in pools if b.unstarted(p, NOW)], ["Claude/GPT week", "Claude/GPT 5h"])
-        self.assertFalse(b.kicks("agy", pools, NOW))  # Claude/GPT is never routed, so never kicked
+        self.assertFalse(b.kicks("agy", pools, NOW))  # the Gemini target: its own week is running
+        self.assertTrue(b.kicks("agy", pools, NOW, family="claude"))  # agy-claude's has not started
         gem = b.Pool("Gemini week", 100, b.WEEK, NOW + b.WEEK)
         self.assertTrue(b.kicks("agy", [gem], NOW))
         self.assertFalse(b.kicks("codex", [gem], NOW))
@@ -519,6 +542,11 @@ class Surge(unittest.TestCase):
         # 0.05 of this window + 0.95 of the 5h after it: ~15% spendable, 40% left
         self.assertIsNotNone(b.surge(pools, NOW, 15))
 
+    def test_week_use_counts_when_the_5h_figure_did_not_move(self):
+        prev = [five(60, 2 * H), week(50, timedelta(days=4))]
+        cur = [five(60, 2 * H), week(49, timedelta(days=4))]  # whole percents: the week ticked, the window did not
+        self.assertEqual(b.learn_ratio(prev, cur, {"d5": 40, "dw": 4}), {"d5": 40, "dw": 5})
+
     def test_ratio_learned_within_a_window_and_from_a_new_one(self):
         prev = [five(80, timedelta(hours=3)), week(70, timedelta(days=2))]
         cur = [five(50, timedelta(hours=3)), week(65.5, timedelta(days=2))]
@@ -581,6 +609,20 @@ class Spare(unittest.TestCase):
         self.assertFalse(self.can([week(90, timedelta(hours=45))]), "the last two days: no rush")
         self.assertTrue(self.can([week(20, -H)]), "a new week")
         self.assertFalse(self.can([week(80, timedelta(days=6))], hold_until=NOW.timestamp() + 60))
+
+    def test_the_hint_needs_a_runs_reading_with_room_in_it(self):
+        def hint(pools, now=NOW, by_run=True):
+            c = {"at": NOW.timestamp(), "pools": b.to_json(pools), **({"by_run": True} if by_run else {})}
+            return b.spare_hint("claude:personal2", c, now)
+
+        early = week(80, timedelta(days=6))
+        self.assertTrue(hint([early]))
+        self.assertFalse(hint([early], by_run=False), "left by an older version's budget or nudge")
+        self.assertFalse(hint([five(50, 2 * H), early]), "its owner is working: a run would refuse it")
+        self.assertTrue(hint([five(50, 2 * H), early], NOW + 3 * H), "that window has rolled over")
+        self.assertFalse(hint("error: You've hit your 5-hour limit"))
+        self.assertFalse(hint([week(1, timedelta(days=6))], NOW + timedelta(days=7)), "a week no one has read")
+        self.assertFalse(b.spare_hint("claude:personal2", None, NOW))
 
     def test_only_a_shared_account_usable_here_that_is_not_the_callers(self):
         pools = {"at": NOW.timestamp(), "pools": b.to_json([week(80, timedelta(days=6))])}
