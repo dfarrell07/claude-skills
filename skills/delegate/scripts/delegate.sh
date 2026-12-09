@@ -95,6 +95,8 @@ while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANT
 nogh=$HOME/.cache/delegate/no-gh
 mkdir -p "$nogh" && chmod 700 "$nogh"
 export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
+# Agents commit and tag unsigned: no one is there to touch a signing key.
+export GIT_CONFIG_PARAMETERS="'commit.gpgsign=false' 'tag.gpgsign=false'"
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || unsupported "$here/nodelegate/delegate missing or not executable"
 export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH

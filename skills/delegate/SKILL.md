@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.27.1
+version: 0.27.2
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -101,7 +101,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 Children run in a snapshot of the git repository (tracked and untracked files, no ignored ones; `git diff` shows your
 uncommitted changes), so their edits land there, not in your tree; outside a repository they start in an empty
 directory. That is not a sandbox: agy (always) and `--write` children can reach other paths (Codex `--write` stays in
-its working directory and cannot commit). Children get no SSH agent, GitHub token or gh config in their environment, so pushing or
+its working directory and cannot commit). Children commit and tag unsigned and get no SSH agent, GitHub token or gh config, so pushing or
 commenting is not ordinary for them (a child with a shell could still reach your keyring); give them what they need in
 the prompt or the repository. agy has no read-only mode, so `--in-place` without `--write` skips
 it. Children cannot delegate again. Runs are logged without
