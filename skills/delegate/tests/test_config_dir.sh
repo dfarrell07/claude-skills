@@ -125,6 +125,14 @@ rc=0; err=$(DELEGATE_TIMEOUT=0 bash "$root/skills/delegate/scripts/delegate.sh" 
 if [[ $rc == 2 && $err == *"bad DELEGATE_TIMEOUT"* ]]; then echo "ok   timeout 0 refused"; else echo "FAIL timeout 0: rc=$rc $err"; fail=1; fi
 mkdir -p "$tmp/repo" && git -C "$tmp/repo" init -q && echo x >"$tmp/repo/f" && git -C "$tmp/repo" add f &&
   git -C "$tmp/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm i
+# A run that fails before it starts (a repository with no commit) leaves no run directory behind.
+mkdir -p "$tmp/empty" && git -C "$tmp/empty" init -q
+before=$(find "$tmp/home/.cache/delegate/runs" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l || true)
+rc=0; err=$(cd "$tmp/empty" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal \
+  --target codex:personal --prompt "VERDICT: x" 2>&1) || rc=$?
+after=$(find "$tmp/home/.cache/delegate/runs" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l || true)
+if [[ $rc != 0 && $err == *"no commit yet"* && $before == "$after" ]]; then echo "ok   a failed start leaves no run directory"
+else echo "FAIL failed start: rc=$rc before=$before after=$after $err"; fail=1; fi
 # A codex --write run's own temp dir (delegate.sh) is removed once the child exits, not left for the 7-day sweep.
 printf '#!/usr/bin/env bash\nout=; while (($#)); do [[ $1 == -o ]] && out=$2; shift; done\nmkdir -p "$TMPDIR/clone" && echo x >"$TMPDIR/clone/f"\necho "VERDICT: ok" >"$out"\n' >"$tmp/bin/codex"
 run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal \

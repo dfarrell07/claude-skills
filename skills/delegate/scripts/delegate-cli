@@ -724,11 +724,26 @@ def alive(rundir):
         return True
     try:
         os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    return is_supervisor(pid, rundir)
+
+
+def is_supervisor(pid, rundir):
+    """A live pid is this run's supervisor, not a stranger that got the number after a reboot: where /proc exists, its
+    command line must be `_supervise <rundir>`; elsewhere (macOS) the pid alone has to do."""
+    if not os.path.isdir("/proc/self"):
+        return True
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            args = f.read().decode(errors="replace").split("\0")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return "_supervise" in args and any(os.path.realpath(x) == os.path.realpath(rundir) for x in args if x)
 
 
 # ---- run ----
@@ -832,6 +847,7 @@ def cmd_run(a):
     sweep()
     rundir = f"{RUNS}/{now:%Y%m%dT%H%M%S}-{secrets.token_hex(3)}"
     os.makedirs(rundir, mode=0o700)
+    started = False
     try:
         if a.in_place:
             workdir, where, top = os.getcwd(), "your directory (in place)", None
@@ -854,10 +870,13 @@ def cmd_run(a):
             proc = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_supervise", rundir],
                                     cwd=rundir, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                     start_new_session=True)
+        started = True
         plan["pid"] = proc.pid
         write_json(f"{rundir}/plan.json", plan)
     except BaseException:
         drop_snapshot(rundir)
+        if not started:  # nobody will wait on it or sweep it for a week
+            shutil.rmtree(rundir, ignore_errors=True)
         raise
     fams = ", ".join(f"{i} {t}" for i, t in enumerate(targets, 1))
     print(f"{rundir}")
