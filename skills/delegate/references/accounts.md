@@ -28,8 +28,8 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   gives it no priority, though it may fill a slot nothing else can, at its own limits. In the last two days of its week
   (the weekend, when the user may be away) it gets no priority and no larger share. It never surges. `budget` shows its
   last reading (`stale` after two minutes); a pick uses a reading under two minutes old, and a run reads it again before
-  using it unless that reading is under 30 seconds old. A work account with room means it is not read just to rank it,
-  and a logged-out one is not read again for that. Work that is only assumed to be work
+  using it unless that reading is under 30 seconds old. A logged-out one is not read again just to
+  rank it. Work that is only assumed to be work
   (git or `gh` could not say) never goes there. The `nudge` line needs a delegated run's own reading of this week, with
   room in the week's share and in the 5h window (or that window since rolled over).
 

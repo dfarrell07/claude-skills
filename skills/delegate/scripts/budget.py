@@ -467,11 +467,19 @@ def claude(account, now):
     os.makedirs(d, mode=0o700, exist_ok=True)
     key, stats, start = ("claude", account), {}, time.monotonic()
     PROBE_STATS.pop(key, None)
-    out = run(LEAN_PROBE if SAFE_MODE[0] else CLAUDE_PROBE, env, cwd=d)
-    if SAFE_MODE[0] and "unknown option" in out.lower() and "--safe-mode" in out:  # an older claude: no request was made
-        SAFE_MODE[0] = False
+    lean = SAFE_MODE[0]
+    out = run(LEAN_PROBE if lean else CLAUDE_PROBE, env, cwd=d)
+    if lean and "unknown option" in out.lower() and "--safe-mode" in out:  # an older claude: no request was made
+        SAFE_MODE[0], lean = False, False
         out = run(CLAUDE_PROBE, env, cwd=d)
     got = parse_claude_probe(out, stats)
+    if lean and isinstance(got, str) and got.startswith(LOGIN_PROBLEMS):
+        # --safe-mode may hide the login this claude reads (never cached or held on its word): ask the plain probe
+        stats.clear()
+        out = run(CLAUDE_PROBE, env, cwd=d)
+        got = parse_claude_probe(out, stats)
+        if not isinstance(got, str):
+            SAFE_MODE[0] = False  # it was the flag: no more --safe-mode in this process
     if stats:
         PROBE_STATS[key] = {**stats, "secs": round(time.monotonic() - start, 1)}
     return got

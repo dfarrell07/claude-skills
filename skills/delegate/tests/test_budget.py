@@ -532,6 +532,51 @@ class Probes(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(b.PROBE_STATS.get(("claude", "personal2"), {}).get("total_cost_usd"), None)
 
+    def test_a_logged_out_reading_under_safe_mode_is_checked_by_the_plain_probe(self):
+        out_logged = fixture("claude-probe-loggedout.jsonl")
+        calls = []
+
+        def run(cmd, env=None, **kw):
+            calls.append("--safe-mode" in cmd)
+            return out_logged if "--safe-mode" in cmd else self.reply()
+
+        b.run = run
+        got = b.claude("personal2", NOW)
+        self.assertEqual(got[0].name, "week")  # the login safe mode could not see is there
+        self.assertEqual(calls, [True, False])
+        self.assertFalse(b.SAFE_MODE[0], "remembered")
+        self.assertEqual(b.PROBE_STATS[("claude", "personal2")]["duration_ms"], 1873)
+        b.claude("personal2", NOW)
+        self.assertEqual(calls, [True, False, False])
+        # logged out for real: both probes say so, and that is the reading (the plain probe's, once)
+        b.SAFE_MODE[0] = True
+        calls.clear()
+        b.run = lambda cmd, env=None, **kw: calls.append("--safe-mode" in cmd) or out_logged
+        self.assertTrue(b.claude("personal2", NOW).startswith("logged out"))
+        self.assertEqual(calls, [True, False])
+        self.assertTrue(b.SAFE_MODE[0], "not the flag's doing: it stays")
+        # the false reading never reaches the cache or a hold
+        b.SAFE_MODE[0] = True
+        t = "claude:personal2"
+        b.run = lambda cmd, env=None, **kw: out_logged if "--safe-mode" in cmd else self.reply()
+        b.readings([t], NOW, probe_shared=[t])
+        c = b.load_cache()[t]
+        self.assertIsInstance(c["pools"], list)
+        self.assertNotIn("hold_until", c)
+
+    def test_reuse_at_exactly_the_age_and_the_runs_30_seconds(self):
+        stamp = NOW.timestamp()
+        c = {"at": stamp - 30, "pools": [], "by_run": True}
+        self.assertTrue(b.reusable(c, stamp, b.SHARED_RUN_REUSE), "30 s old: still under the run's window")
+        self.assertFalse(b.reusable({**c, "at": stamp - 30.001}, stamp, b.SHARED_RUN_REUSE))
+        self.assertTrue(b.reusable({**c, "at": stamp - b.SHARED_PROBE_MAX_AGE}, stamp, b.SHARED_PROBE_MAX_AGE))
+        self.assertFalse(b.reusable({**c, "at": stamp - b.SHARED_PROBE_MAX_AGE - 1}, stamp, b.SHARED_PROBE_MAX_AGE))
+        self.assertTrue(b.reusable({**c, "at": stamp}, stamp, 30), "just read")
+        self.assertFalse(b.reusable({**c, "at": stamp + 1}, stamp, 30), "a clock that stepped back")
+        self.assertFalse(b.reusable(c, stamp, 0), "no reuse asked")
+        self.assertFalse(b.reusable({**c, "by_run": False}, stamp, 30), "only a run's own reading")
+        self.assertEqual(b.SHARED_RUN_REUSE, 30)
+
     def test_a_probe_with_no_figures_leaves_no_stats_behind(self):
         b.PROBE_STATS[("claude", "personal2")] = {"total_cost_usd": 9}
         b.run = lambda *a, **k: ""

@@ -1735,12 +1735,17 @@ class SharedReads(unittest.TestCase):
     def first(self, group, careful=False):
         return cli.first_tier(group, NOW, careful=careful)
 
-    def test_a_work_account_with_room_means_the_shared_account_is_not_read_to_rank_it(self):
-        self.first("work")
-        self.assertEqual(self.reads, [], "codex:work and claude:work are billed, usable: nothing to find out")
-        self.verdicts = {t: "-" for t in ("claude:work", "codex:work")}
-        self.first("work")
-        self.assertEqual(self.reads, ["claude:personal2"])
+    def test_a_spare_shared_account_leads_work_content_though_the_work_accounts_are_metered(self):
+        self.verdicts = {t: "metered" for t in ("claude:work", "codex:work")}
+        t = "claude:personal2"
+        b.spare_possible = self.saved[4]  # the real rule, judged from the reading the read below leaves in the cache
+        self.addCleanup(setattr, b, "unmade", b.unmade)
+        b.unmade = lambda t: False  # ~/.claude-per2 exists on this machine
+        week = b.Pool("week", 90.0, b.WEEK, NOW + timedelta(days=6))
+        cli.shared_ok = lambda t, now, *a: self.reads.append(t) or self.cache.update(
+            {t: {"at": NOW.timestamp(), "pools": b.to_json([week]), "by_run": True}}) or (True, "spare")
+        self.assertEqual(self.first("work"), [t])
+        self.assertEqual(self.reads, [t], "read once to learn its week")
 
     def test_the_shared_account_is_read_for_its_rank_in_a_personal_group_and_never_for_a_careful_run(self):
         self.first("personal")
