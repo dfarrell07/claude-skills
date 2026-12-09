@@ -351,6 +351,49 @@ class Local(unittest.TestCase):
         finally:
             b.collect = saved
 
+    def test_an_error_reading_is_read_again_sooner_than_a_good_one(self):
+        reads = []
+        saved = b.collect
+        self.addCleanup(setattr, b, "collect", saved)
+        b.collect = lambda t, now: reads.append(t) or "error: TimeoutError"
+        b.readings(["codex:personal"], NOW)
+        b.readings(["codex:personal"], NOW + timedelta(seconds=b.ERROR_TTL - 5))
+        self.assertEqual(len(reads), 1)  # still cached
+        b.readings(["codex:personal"], NOW + timedelta(seconds=b.ERROR_TTL + 5))
+        self.assertEqual(len(reads), 2)  # a one-off timeout does not hold the account out for five minutes
+        b.collect = lambda t, now: reads.append(t) or "logged out: start a session and run /login"
+        b.readings(["codex:personal"], NOW + timedelta(seconds=200))
+        b.readings(["codex:personal"], NOW + timedelta(seconds=300))
+        self.assertEqual(len(reads), 3)  # other statuses keep the normal TTL
+
+    def test_an_invalidated_reading_is_read_again_at_once_but_a_hold_stays(self):
+        reads = []
+        saved = b.collect
+        self.addCleanup(setattr, b, "collect", saved)
+        b.collect = lambda t, now: reads.append(t) or [week(50, b.WEEK)]
+        b.readings(["codex:personal"], NOW)
+        b.invalidate("codex:personal")
+        b.readings(["codex:personal"], NOW + timedelta(seconds=5))
+        self.assertEqual(len(reads), 2)
+        b.readings(["codex:personal"], NOW + timedelta(seconds=10))
+        self.assertEqual(len(reads), 2)  # the new reading is valid again
+        b.mark_unusable("codex:personal", "logged out: a run failed: x", NOW)
+        b.invalidate("codex:personal")
+        b.readings(["codex:personal"], NOW + timedelta(seconds=10))
+        self.assertEqual(len(reads), 2)  # a sign-in hold is not cleared by a quota failure
+        b.invalidate("agy:personal")  # no reading: nothing to do
+
+    def test_a_short_hold_ends_sooner(self):
+        saved = b.collect
+        self.addCleanup(setattr, b, "collect", saved)
+        b.collect = lambda t, now: "no usage source: API-key auth"
+        b.mark_unusable("codex:work", "logged out: a run failed: 403", NOW, hold=b.SHORT_HOLD)
+        self.assertTrue(b.SHORT_HOLD < b.UNUSABLE_HOLD)
+        got, _ = b.readings(["codex:work"], NOW + timedelta(seconds=b.SHORT_HOLD - 60))["codex:work"]
+        self.assertTrue(got.startswith("logged out"))
+        got, _ = b.readings(["codex:work"], NOW + timedelta(seconds=b.SHORT_HOLD + 60))["codex:work"]
+        self.assertTrue(got.startswith(b.METERED))
+
     def test_orchestrator_account(self):
         for env, want in [({"CLAUDE_CONFIG_DIR": f"{self.tmp}/.claude"}, "personal"),
                           ({"CLAUDE_CONFIG_DIR": f"{self.tmp}/.claude-per2"}, "personal2"),

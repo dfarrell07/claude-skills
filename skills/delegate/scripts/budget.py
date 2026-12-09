@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -615,6 +616,13 @@ def caller():
 
 # Readings are cached so `budget` is cheap to run often; a shared account is read only when a run is about to use it.
 CACHE_TTL = 300
+ERROR_TTL = 60  # a failed read ("error: ..."), often one timeout, is read again sooner than a good one
+
+
+def expired(c, stamp):
+    """Whether a cached reading is due for a new read (a hold on it aside)."""
+    ttl = ERROR_TTL if isinstance(c.get("pools"), str) and c["pools"].startswith("error") else CACHE_TTL
+    return bool(c.get("invalid")) or stamp - c["at"] > ttl
 
 
 def cache_path():
@@ -654,18 +662,29 @@ def save_cache(cache):
 
 
 UNUSABLE_HOLD = 6 * 3600  # seconds a run-found sign-in failure outlasts readings: local checks can't see a revoked key
+SHORT_HOLD = 30 * 60  # a bare 401 or 403: a transient token or a policy answer (Vertex), not a logged-out account
 LOCAL = {"claude:work"}  # read from this session's own settings each time, never from another session's reading
 
 
-def mark_unusable(target, why, now):
-    """A run found the target unable to sign in: record that as its reading and keep it for UNUSABLE_HOLD, past normal
-    refreshes (whose local checks, like `codex login status`, would call a revoked key fine again); `budget --fresh`
-    clears it."""
+def mark_unusable(target, why, now, hold=UNUSABLE_HOLD):
+    """A run found the target unable to sign in: record that as its reading and keep it for `hold` seconds
+    (UNUSABLE_HOLD), past normal refreshes (whose local checks, like `codex login status`, would call a revoked key
+    fine again); `budget --fresh` clears it."""
     cache = load_cache()
     ratio = (cache.get(target) or {}).get("ratio")
-    cache[target] = {"at": now.timestamp(), "pools": why, "hold_until": now.timestamp() + UNUSABLE_HOLD,
+    cache[target] = {"at": now.timestamp(), "pools": why, "hold_until": now.timestamp() + hold,
                      **({"ratio": ratio} if ratio else {})}
     save_cache(cache)
+
+
+def invalidate(target):
+    """A run hit the target's quota: its cached reading is stale, so the next read takes a new one at once (a sign-in
+    hold stays)."""
+    cache = load_cache()
+    c = cache.get(target)
+    if isinstance(c, dict) and c.get("hold_until", 0) <= time.time():
+        c["invalid"] = True
+        save_cache(cache)
 
 
 def collect(target, now):
@@ -759,7 +778,7 @@ def readings(targets, now, refresh=False, probe_shared=()):
         if TARGETS[t].shared:
             if t in probe_shared and (c or {}).get("hold_until", 0) <= stamp:  # a sign-in hold
                 want.append(t)
-        elif refresh or not c or (c.get("hold_until", 0) <= stamp and (t in LOCAL or stamp - c["at"] > CACHE_TTL)):
+        elif refresh or not c or (c.get("hold_until", 0) <= stamp and (t in LOCAL or expired(c, stamp))):
             want.append(t)
     if want:
         holds = {t: (cache.get(t) or {}).get("hold_until") for t in want}

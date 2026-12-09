@@ -38,7 +38,7 @@ delegate subagent-gate                      the plugin's PreToolUse hook: an unn
                                             your own pool is spent; DELEGATE_ALLOW_SUBAGENTS=1 lifts it
 delegate group [--dir D] [--strict]         work or personal: what `run --group auto` decides there (for launchers;
                                             --strict exits 4 when personal is not confirmed there)
-delegate budget [--json] [--fresh] [--legend] who has room, what resets when (cached 5 min)
+delegate budget [--json] [--fresh] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
 delegate tokens [--json] [--fresh]                  every account this machine should use, tokens left, and resets
 delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E] [--in-place [--write]]
              (--prompt "text" | --prompt-file F)
@@ -58,7 +58,10 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **Targets come from live budget**: `ok` (by `pace`, the burn rate that empties a pool exactly at its reset
   over the steady rate), then `metered` (billed per token, no quota readout: work accounts, at most 2 of them per run,
   and a work Claude run stops at $3; a personal Codex on an API key also shows `metered`), then one `hold`. A target
-  that is logged out or not set up here is never picked, and a run that finds one logged out marks it so. A Claude
+  that is logged out or not set up here is never picked, and a run that finds one logged out marks it so (for 6 hours,
+  or 30 minutes when the CLI said only 401 or 403; `budget --fresh` clears it). A run whose account hits its limit
+  voids that reading, and a lone picked read-only run then moves once to the next candidate (`delegate wait` shows
+  `(after <target> quota)`); `--target`, `--write`, `--chain` and panels never move. A Claude
   Code session's own personal account (`~/.claude`, `~/.claude-per2`) is never picked: use the Agent tool for that. A
   work (Vertex) Claude session, or a Codex or agy caller, can't tell its own account and may get it; Codex and agy
   callers get another family first. `budget` rows name the model each would run.
