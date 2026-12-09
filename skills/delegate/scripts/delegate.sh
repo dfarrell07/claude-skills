@@ -173,7 +173,10 @@ case $tool in
       *) unsupported "unknown account" ;;
     esac
     need_dir "$dir"
-    CODEX_HOME=$dir run codex exec "${opts[@]}" -o "$out" -- "$prompt" </dev/null >/dev/null 2>"$err" ;;
+    # Its write sandbox puts empty .git, .codex and the like in $TMPDIR and leaves them when killed: not a shared one.
+    local ctmp=${TMPDIR:-/tmp}
+    [[ -z $write ]] || { ctmp=$out.tmp; mkdir -p "$ctmp"; }
+    TMPDIR=$ctmp CODEX_HOME=$dir run codex exec "${opts[@]}" -o "$out" -- "$prompt" </dev/null >/dev/null 2>"$err" ;;
   claude)
     # No MCP servers/connectors, user skills, memory writes or telemetry (web tools stay on).
     opts=(--no-session-persistence --strict-mcp-config --disable-slash-commands)
