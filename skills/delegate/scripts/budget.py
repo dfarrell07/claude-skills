@@ -411,7 +411,9 @@ def parse_claude_probe(out):
             error = str(msg.get("result") or msg.get("terminal_reason") or "is_error with no message")
     if "not logged in" in error.lower():
         return "logged out: start a session in that profile and run /login"
-    if error:  # undocumented output: anything odd is an error, never a reading
+    # At its limit the reply may be an error too: a rejected window is the reading then (0% left), not an error.
+    rejected = any(isinstance(w, dict) and w.get("status") == "rejected" for w in windows.values())
+    if error and not rejected:  # undocumented output: anything odd is an error, never a reading
         return f"error: {error[:80]}"
     pools = []
     for key, w in windows.items():

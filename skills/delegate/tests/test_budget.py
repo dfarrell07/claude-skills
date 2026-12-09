@@ -485,6 +485,11 @@ class Parsers(unittest.TestCase):
         rejected = '{"seven_day":{"utilization":0.5,"resetsAt":1796720400,"status":"rejected"}}'
         (p,) = b.parse_claude_probe(rl % rejected)
         self.assertEqual(p.left, 0)
+        # At its limit claude may also report an error result: the rejected window is still the reading
+        limit_err = '{"type":"result","is_error":true,"result":"You\'ve hit your limit"}'
+        (p,) = b.parse_claude_probe(rl % rejected + "\n" + limit_err)
+        self.assertEqual((p.left, p.name), (0, "week"))
+        self.assertTrue(b.parse_claude_probe(limit_err).startswith("error"))  # an error with no windows stays one
 
     def test_claude_probe_failures(self):
         self.assertTrue(b.parse_claude_probe(fixture("claude-probe-loggedout.jsonl")).startswith("logged out"))
