@@ -172,6 +172,7 @@ def shared_ok(target, now):
 
 FORKS = f"{b.HOME}/.cache/delegate/forks.json"
 FORK_TTL = 30 * 86400  # seconds a fork-parent answer is kept
+FORK_FAIL_TTL = 600  # seconds gh's failure (offline, no login) is remembered, so each run does not wait out its timeout
 
 
 def git_out(cwd, *args):
@@ -335,23 +336,29 @@ def fork_owners(host, owner, name):
     age = time.time() - hit.get("at", 0) if isinstance(hit, dict) and isinstance(hit.get("at"), (int, float)) else -1
     if 0 <= age < FORK_TTL and isinstance(hit.get("owners"), list):
         return set(hit.get("owners", []))
+    if 0 <= age < FORK_FAIL_TTL and hit.get("failed"):
+        return None
     if OFFLINE:  # a hook makes no request: unknown, which the caller treats as work when work orgs are configured
         return None
+
+    def remember(entry):
+        cache[key] = {"at": time.time(), **entry}
+        try:  # the cache only saves a call: an unwritable one must not turn gh's answer into a crash
+            os.makedirs(os.path.dirname(FORKS), mode=0o700, exist_ok=True)
+            write_json(FORKS, cache)
+        except OSError:
+            pass
     try:
         p = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq",
                             "[.parent.owner.login, .source.owner.login] | map(select(. != null)) | join(\" \")"],
                            capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    if p.returncode != 0:
+        p = None
+    if p is None or p.returncode != 0:
+        remember({"failed": True})
         return None
     owners = set(p.stdout.lower().split())
-    cache[key] = {"at": time.time(), "owners": sorted(owners)}
-    try:  # the cache only saves a call: an unwritable one must not turn gh's answer into a crash
-        os.makedirs(os.path.dirname(FORKS), mode=0o700, exist_ok=True)
-        write_json(FORKS, cache)
-    except OSError:
-        pass
+    remember({"owners": sorted(owners)})
     return owners
 
 
@@ -443,10 +450,10 @@ LEFT_OUT = "another person's account is left out"
 PROFILE_GUESS = f"this machine's profile; {LEFT_OUT} of a guessed group"
 
 
-def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None):
+def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None, skip=()):
     """pick() for `run`: another person's account never for write runs, nor when the content is not confirmed yours."""
     return pick(group, n, now, exclude_agy, exclude_shared=write or guessed,
-                careful=write or effort in ("high", "xhigh"))
+                careful=write or effort in ("high", "xhigh"), skip=skip)
 
 
 def resolve_group(asked, cwd):
@@ -518,14 +525,14 @@ def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=Fals
         t for t in ts if not careful and b.spare_possible(t, cache.get(t), now)]
 
 
-def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False):
+def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False, skip=()):
     """-> ([targets], [notes]). Tier by tier (b.group_tiers: work accounts before personal ones for work content), a
     later tier only for the slots an earlier one left empty. A first_tier account goes first in its own tier, and for a
     single ordinary run ahead of every tier; `careful` (--write, high effort) keeps the tier order, since a personal
-    account's best model may be far below the work account's."""
+    account's best model may be far below the work account's. `skip`: targets already tried and failed."""
     want = diverse or 1
     picked, notes = [], []
-    hot = first_tier(group, now, exclude_agy, exclude_shared, careful)
+    hot = [t for t in first_tier(group, now, exclude_agy, exclude_shared, careful) if t not in skip]
     tiers = [[t for t in tier if t not in hot] for tier in b.group_tiers(group)]
     if diverse or careful:  # a panel keeps its family order; a first_tier account takes its family's slot first
         tiers = tiers or [[]]
@@ -535,7 +542,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
         tiers = [hot] + tiers
     for tier in tiers:
         got, more = pick_tier(tier, diverse and want - len(picked), now, exclude_agy, exclude_shared,
-                              avoid={b.TARGETS[t].family for t in picked},
+                              avoid={b.TARGETS[t].family for t in picked}, skip=skip,
                               allow_hold=not any(n.endswith(": one run only") for n in notes),  # one hold per call
                               first=hot)
         picked += got
@@ -547,16 +554,17 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
     return picked, notes
 
 
-def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, avoid=(), allow_hold=True, first=()):
+def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, avoid=(), allow_hold=True, first=(),
+              skip=()):
     """-> ([targets], [notes]) from one tier. Best first; a shared account only after a fresh read says its owner has
     room, and at most once; a `hold` target at most once and only when nothing better fills the slot. `avoid`: model
-    families an earlier tier already has, tried last. `first`: first_tier's targets, ahead of the rest."""
+    families an earlier tier already has, tried last. `first`: first_tier's targets, ahead of the rest. `skip`: not these."""
     cli, own = b.caller()
     notes = []
 
     def candidate(r):
         t = b.TARGETS[r["target"]]
-        if r["target"] == own or (exclude_agy and t.tool == "agy") or (exclude_shared and t.shared):
+        if r["target"] == own or r["target"] in skip or (exclude_agy and t.tool == "agy") or (exclude_shared and t.shared):
             return False
         if t.other and not t.shared:  # another person's account with no owner-first rule: only when named
             return False
@@ -837,7 +845,10 @@ def cmd_run(a):
             f.write(prompt)
         plan = {"targets": targets, "chain": a.chain, "write": a.write, "workdir": workdir, "group": a.group,
                 "caller": b.caller()[0], "started": now.timestamp(), "from": os.getcwd(), "session": caller_session(),
-                "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort}
+                "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort,
+                # a lone picked, read-only run may move once to the next candidate when its account has no room
+                **({"repick": {"exclude_agy": exclude_agy, "guessed": guessed}}
+                   if not a.target and not a.write and not a.chain and len(targets) == 1 else {})}
         write_json(f"{rundir}/plan.json", plan)
         with open(f"{rundir}/supervisor.log", "w") as log:
             proc = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_supervise", rundir],
@@ -1145,14 +1156,28 @@ def where_lines(now):
     return out
 
 
+# The CLI's own words for a login that is gone for good: the account needs a person. A bare 401/403 or "unauthorized"
+# can be a transient token, or a policy answer such as a Vertex permission error, so it holds for much less.
+LOGIN_TEXT = re.compile(r"login prompt|not logged in|authentication required|reauthenticat|invalid_grant|invalid_api_key"
+                        r"|incorrect api key", re.I)
+
+
 def record_unusable(results, now):
-    """A target delegate.sh reported unable to sign in or unsupported here: kept out of picks for a while. Only its
-    own markers count, never words in a child's output."""
+    """A target delegate.sh reported unable to sign in or unsupported here: kept out of picks for a while (6 hours; 30
+    minutes when the CLI said only 401/403 and never that the login is gone). A quota failure only voids the cached
+    reading, so the next pick reads the account again. Only delegate's own markers count, never words in a child's
+    output."""
     for r in results:
-        if not r["ok"] and r["target"] in b.TARGETS and r["line"].startswith(("signin failed: ", "unsupported: ")):
+        if r["ok"] or r["target"] not in b.TARGETS:
+            continue
+        if r["line"].startswith(("signin failed: ", "unsupported: ")):
             t = b.TARGETS[r["target"]]
+            hold = b.UNUSABLE_HOLD if r["line"].startswith("unsupported: ") or LOGIN_TEXT.search(r["line"]) \
+                else b.SHORT_HOLD
             for twin in [x for x in b.TARGETS.values() if (x.tool, x.account) == (t.tool, t.account)]:  # one login
-                b.mark_unusable(twin.id, "logged out: a run failed: " + r["line"][:120], now)
+                b.mark_unusable(twin.id, "logged out: a run failed: " + r["line"][:120], now, hold)
+        elif fail_class(r["line"]) == "quota":
+            b.invalidate(r["target"])
 
 
 def fail_class(line):
@@ -1311,6 +1336,27 @@ def run_one(rundir, i, target, prompt_file, plan):
             "line": f"{out} {os.path.getsize(out)}B {verdict_of(out)}" if ok else line or f"FAIL {target}: exit {p.returncode}"}
 
 
+def run_retrying(rundir, i, target, plan):
+    """run_one, and for a lone picked run whose account hit its limit (or was busy) one more try on the next candidate.
+    Another candidate sees the same prompt and group rules as the first pick (the plan keeps its exclusions)."""
+    res = run_one(rundir, i, target, f"{rundir}/prompt.md", plan)
+    again, cls = plan.get("repick"), fail_class(res["line"])
+    if res["ok"] or not again or STOPPING.is_set() or cls not in ("quota", "busy"):
+        return res
+    if cls == "quota":
+        b.invalidate(target)  # the next read of this account is a new one
+    try:
+        more, _ = pick_for_run(plan["group"], 0, datetime.now(timezone.utc), again["exclude_agy"], False,
+                               again["guessed"], plan.get("effort"), skip={target})
+    except Exception:  # choosing again must not hide the first failure
+        return res
+    if not more or STOPPING.is_set():
+        return res
+    nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind}
+    res2 = run_one(rundir, i, more[0], f"{rundir}/prompt.md", nxt)
+    return {**res2, "after": f"{target} {cls}"}
+
+
 def cmd_supervise(rundir):
     with open(f"{rundir}/plan.json") as f:
         plan = json.load(f)
@@ -1350,8 +1396,7 @@ def cmd_supervise(rundir):
                                  "line": f"FAIL {targets[j - 1]}: chain stopped at step {i}"})
                     break
         else:
-            threads = [threading.Thread(target=lambda i=i, t=t: done(i, run_one(rundir, i, t, f"{rundir}/prompt.md",
-                                                                                  plan)), daemon=True)
+            threads = [threading.Thread(target=lambda i=i, t=t: done(i, run_retrying(rundir, i, t, plan)), daemon=True)
                        for i, t in enumerate(targets, 1)]
             for th in threads:
                 th.start()
@@ -1373,6 +1418,7 @@ def cmd_supervise(rundir):
                   "snapshot": plan["workdir"].startswith(rundir), "secs": round(time.time() - plan["started"]),
                   "results": [{"target": r["target"], "ok": r["ok"], "secs": r["secs"],
                                **({"model": r["model"]} if r.get("model") else {}),
+                               **({"after": r["after"]} if r.get("after") else {}),
                                "verdict": r["ok"] and "no VERDICT" not in r["line"],
                                **({} if r["ok"] else {"fail": fail_class(r["line"])})}
                               for _, r in sorted(results.items())]}
@@ -1397,7 +1443,8 @@ def report(rundir):
             with open(f"{rundir}/{i}.status") as f:
                 res = json.load(f)
             failed |= not res["ok"]
-            print(f"{i} {t:<17} {'ok  ' if res['ok'] else ''}{res['line']}")
+            moved = f" (after {res['after']})" if res.get("after") else ""
+            print(f"{i} {res.get('target', t):<17} {'ok  ' if res['ok'] else ''}{res['line']}{moved}")
         except (OSError, ValueError):
             mins = int((time.time() - plan["started"]) // 60)
             print(f"{i} {t:<17} {'FAIL: the run was killed' if finished else f'running {mins}m'}")

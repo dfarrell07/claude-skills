@@ -169,6 +169,11 @@ class Pick(unittest.TestCase):
         self.assertEqual(got, ["agy:personal"])
         self.assertIn("this session's own account", notes[0])
 
+    def test_skipped_targets_are_never_picked(self):
+        self.readings([row("claude:personal", r=9), row("agy:personal", r=1.2), row("codex:personal", r=1.1)])
+        self.assertEqual(cli.pick("personal", 0, NOW, skip={"agy:personal"})[0], ["codex:personal"])
+        self.assertEqual(cli.pick("personal", 0, NOW, skip={"agy:personal", "codex:personal"})[0], [])
+
     def test_diverse_fills_other_families_first(self):
         rows = [row("agy:personal"), row("codex:personal"), row("claude:personal"),
                 row("claude:personal2", "unread: x")]
@@ -454,7 +459,7 @@ class FailClass(unittest.TestCase):
         saved = b.mark_unusable
         self.addCleanup(setattr, b, "mark_unusable", saved)
         marked = []
-        b.mark_unusable = lambda t, why, now: marked.append(t)
+        b.mark_unusable = lambda t, why, now, hold=None: marked.append(t)
         results = [{"target": "codex:work", "ok": False, "line": "signin failed: codex:work (ERROR: 401 Unauthorized)"},
                    {"target": "claude:work", "ok": False, "line": "unsupported: claude:work (no work-env)"},
                    # a child's echoed prompt or a reviewed file: words only, no marker
@@ -466,6 +471,89 @@ class FailClass(unittest.TestCase):
         self.assertEqual(cli.fail_class("unsupported: codex:work (x)"), "unsupported")
         self.assertEqual(cli.fail_class("FAIL codex:work: ...delegate: codex gpt-6 exited 124"), "timeout")
         self.assertEqual(cli.fail_class("FAIL codex:work: ...hit your limit delegate: codex gpt-6 exited 1"), "quota")
+
+
+class Holds(unittest.TestCase):
+    """A bare 401/403 holds an account for 30 minutes, a login that is gone for 6 hours; a quota failure voids the reading."""
+    def setUp(self):
+        self.held, self.voided = {}, []
+        saved = b.mark_unusable, b.invalidate
+        self.addCleanup(lambda: (setattr(b, "mark_unusable", saved[0]), setattr(b, "invalidate", saved[1])))
+        b.mark_unusable = lambda t, why, now, hold=b.UNUSABLE_HOLD: self.held.update({t: hold})
+        b.invalidate = self.voided.append
+
+    def record(self, target, line):
+        cli.record_unusable([{"target": target, "ok": False, "line": line}], NOW)
+
+    def test_a_bare_403_holds_half_an_hour_and_a_login_prompt_six_hours(self):
+        self.record("codex:work", "signin failed: codex:work (ERROR: unexpected status 403 Forbidden: org policy)")
+        self.assertEqual(self.held, {"codex:work": b.SHORT_HOLD})
+        self.held.clear()
+        self.record("codex:work", "signin failed: codex:work (ERROR: 401 Unauthorized: Incorrect API key)")
+        self.assertEqual(self.held, {"codex:work": b.UNUSABLE_HOLD})
+        self.held.clear()
+        self.record("agy:personal", "signin failed: agy:personal (login prompt)")
+        self.assertEqual(set(self.held.values()), {b.UNUSABLE_HOLD})
+        self.assertEqual(set(self.held), {"agy:personal", "agy-claude:personal"})  # one login
+        self.held.clear()
+        self.record("claude:work", "unsupported: claude:work (no work-env)")
+        self.assertEqual(self.held, {"claude:work": b.UNUSABLE_HOLD})
+
+    def test_a_quota_failure_voids_the_reading_and_holds_nothing(self):
+        self.record("codex:personal", "FAIL codex:personal: ...You have hit your limit delegate: codex x exited 1")
+        self.assertEqual((self.voided, self.held), (["codex:personal"], {}))
+        self.record("codex:personal", "FAIL codex:personal: ...delegate: codex x exited 124")  # a timeout is not quota
+        self.assertEqual(self.voided, ["codex:personal"])
+
+
+class Retry(unittest.TestCase):
+    """A lone picked read-only run whose account has no room moves once to the next candidate."""
+    QUOTA = "FAIL codex:personal: ...You have hit your limit"
+
+    def setUp(self):
+        self.ran, self.picks, self.voided = [], [], []
+        saved = cli.run_one, cli.pick_for_run, b.invalidate
+        self.addCleanup(lambda: (setattr(cli, "run_one", saved[0]), setattr(cli, "pick_for_run", saved[1]),
+                                 setattr(b, "invalidate", saved[2])))
+        self.results = {"codex:personal": {"target": "codex:personal", "ok": False, "line": self.QUOTA, "secs": 1},
+                        "agy:personal": {"target": "agy:personal", "ok": True, "line": "x.md 5B VERDICT: ok", "secs": 1}}
+        cli.run_one = lambda rundir, i, t, pf, plan: self.ran.append((t, plan["keep_model"])) or dict(self.results[t])
+        cli.pick_for_run = lambda *a, **k: self.picks.append((a, k)) or (self.next, [])
+        b.invalidate = self.voided.append
+        self.next = ["agy:personal"]
+        self.plan = {"group": "personal", "effort": None, "keep_model": True,
+                     "repick": {"exclude_agy": False, "guessed": True}}
+
+    def test_quota_moves_to_the_next_candidate_once(self):
+        res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
+        self.assertTrue(res["ok"])
+        self.assertEqual((res["target"], res["after"]), ("agy:personal", "codex:personal quota"))
+        self.assertEqual([t for t, _ in self.ran], ["codex:personal", "agy:personal"])
+        self.assertEqual(self.voided, ["codex:personal"])
+        (args, kw) = self.picks[0]
+        self.assertEqual(kw["skip"], {"codex:personal"})
+        self.assertTrue(args[5])  # guessed content still keeps another person's account out
+        self.assertFalse(self.ran[1][1])  # DELEGATE_MODEL names the first target's model, not the next one's
+
+    def test_a_second_failure_is_reported_and_nothing_else_is_tried(self):
+        self.results["agy:personal"] = {"target": "agy:personal", "ok": False, "line": self.QUOTA, "secs": 1}
+        res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
+        self.assertFalse(res["ok"])
+        self.assertEqual(len(self.ran), 2)
+
+    def test_other_failures_named_targets_and_chains_do_not_retry(self):
+        self.results["codex:personal"]["line"] = "FAIL codex:personal: ...delegate: codex x exited 124"
+        self.assertFalse(cli.run_retrying("/r", 1, "codex:personal", self.plan)["ok"])
+        self.results["codex:personal"]["line"] = self.QUOTA
+        del self.plan["repick"]  # --target, --write, --chain or a panel
+        self.assertFalse(cli.run_retrying("/r", 1, "codex:personal", self.plan)["ok"])
+        self.assertEqual([t for t, _ in self.ran], ["codex:personal", "codex:personal"])
+        self.assertEqual(self.picks, [])
+
+    def test_no_other_candidate_keeps_the_first_failure(self):
+        self.next = []
+        res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
+        self.assertEqual((res["ok"], res["target"]), (False, "codex:personal"))
 
 
 class WorkDelegation(unittest.TestCase):
@@ -927,7 +1015,7 @@ class AutoGroup(unittest.TestCase):
         self.addCleanup(os.environ.pop, "GIT_DIR", None)
         self.assertEqual(self.group(work), "work")
 
-    def test_fork_owners_asks_gh_once_and_keeps_only_answers(self):
+    def test_fork_owners_asks_gh_once_and_remembers_a_failure_briefly(self):
         cli.fork_owners = self.saved[2]
         saved = cli.FORKS
         self.addCleanup(setattr, cli, "FORKS", saved)
@@ -943,8 +1031,17 @@ class AutoGroup(unittest.TestCase):
         self.addCleanup(os.environ.__setitem__, "PATH", path)
         os.environ["PATH"] = f"{bindir}:{path}"
         open(f"{self.tmp}/offline", "w").close()
-        self.assertIsNone(cli.fork_owners("github.com", "me", "x"))  # gh failed: no answer, nothing cached
+        self.assertIsNone(cli.fork_owners("github.com", "me", "x"))  # gh failed: no answer
         os.unlink(f"{self.tmp}/offline")
+        self.assertIsNone(cli.fork_owners("github.com", "me", "x"))  # the failure is remembered: no second wait
+        with open(calls) as f:
+            self.assertEqual(len(f.read().splitlines()), 1)
+        with open(cli.FORKS) as f:
+            cache = json.load(f)
+        self.assertEqual(set(cache["github.com/me/x"]), {"at", "failed"})  # a failure is no answer
+        cache["github.com/me/x"]["at"] = time.time() - cli.FORK_FAIL_TTL - 1
+        with open(cli.FORKS, "w") as f:
+            json.dump(cache, f)
         self.assertEqual(cli.fork_owners("github.com", "me", "x"), {"workorg"})
         self.assertEqual(cli.fork_owners("github.com", "me", "x"), {"workorg"})  # from the cache
         with open(calls) as f:
