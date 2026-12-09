@@ -61,7 +61,8 @@ else echo "FAIL echoed words marked: rc=$rc $err"; fail=1; fi
 cat >"$tmp/bin/codex" <<'STUB'
 #!/usr/bin/env bash
 out=; while (($#)); do [[ $1 == -o ]] && out=$2; shift; done
-{ env | cut -d= -f1; echo "delegate=$(command -v delegate)"; } >"$out"
+{ env | cut -d= -f1; echo "delegate=$(command -v delegate)"
+  echo "sign=$(git config --get commit.gpgsign),$(git config --get tag.gpgsign)"; } >"$out"
 STUB
 chmod +x "$tmp/bin/codex"
 mkdir -p "$tmp/home/.codex-personal"
@@ -73,6 +74,9 @@ leaked=$(grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|OPENAI_)|^(CODEX_THREAD_ID|DE
 if [[ -z $leaked ]] && grep -qx DELEGATE_DEPTH "$tmp/out-env" && grep -qx GH_CONFIG_DIR "$tmp/out-env" &&
    grep -q '^delegate=.*/nodelegate/delegate$' "$tmp/out-env"
 then echo "ok   child env carries no session and cannot delegate"; else echo "FAIL child env: ${leaked//$'\n'/ }"; fail=1; fi
+# No one can touch a signing key for a child: its commits and tags are unsigned, whatever the user's git config says.
+if grep -qx 'sign=false,false' "$tmp/out-env"; then echo "ok   a child commits unsigned"
+else echo "FAIL child signing: $(grep '^sign=' "$tmp/out-env")"; fail=1; fi
 
 # A codex write sandbox leaves empty .git and .codex dirs in $TMPDIR when killed: a --write run gets its own.
 printf '#!/usr/bin/env bash\nout=; while (($#)); do [[ $1 == -o ]] && out=$2; shift; done\necho "$TMPDIR" >"$out"\n' >"$tmp/bin/codex"
