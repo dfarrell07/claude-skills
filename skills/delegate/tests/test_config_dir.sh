@@ -73,6 +73,14 @@ leaked=$(grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|OPENAI_)|^(CODEX_THREAD_ID|DE
 if [[ -z $leaked ]] && grep -qx DELEGATE_DEPTH "$tmp/out-env" && grep -qx GH_CONFIG_DIR "$tmp/out-env" &&
    grep -q '^delegate=.*/nodelegate/delegate$' "$tmp/out-env"
 then echo "ok   child env carries no session and cannot delegate"; else echo "FAIL child env: ${leaked//$'\n'/ }"; fail=1; fi
+
+# A codex write sandbox leaves empty .git and .codex dirs in $TMPDIR when killed: a --write run gets its own.
+printf '#!/usr/bin/env bash\nout=; while (($#)); do [[ $1 == -o ]] && out=$2; shift; done\necho "$TMPDIR" >"$out"\n' >"$tmp/bin/codex"
+TMPDIR=$tmp DELEGATE_WRITE=1 bash "$root/skills/delegate/scripts/delegate.sh" codex:personal "$tmp/prompt" "$tmp/out-w" >/dev/null
+TMPDIR=$tmp bash "$root/skills/delegate/scripts/delegate.sh" codex:personal "$tmp/prompt" "$tmp/out-ro" >/dev/null
+if [[ $(<"$tmp/out-w") == "$tmp/out-w.tmp" && -d $tmp/out-w.tmp && $(<"$tmp/out-ro") == "$tmp" ]]
+then echo "ok   a codex write run has its own temp dir"
+else echo "FAIL codex temp dir: write $(<"$tmp/out-w"), read-only $(<"$tmp/out-ro")"; fail=1; fi
 rc=0; err=$(DELEGATE_DEPTH=1 bash "$root/skills/delegate/scripts/delegate.sh" codex:personal "$tmp/prompt" 2>&1) || rc=$?
 if [[ $rc == 2 && $err == *"inside a delegated run"* ]]; then echo "ok   no delegation at depth 1"; else echo "FAIL depth: rc=$rc $err"; fail=1; fi
 rc=0; err=$(bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" 2>&1) || rc=$?
