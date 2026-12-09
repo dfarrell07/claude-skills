@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.28.0
+version: 0.29.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write

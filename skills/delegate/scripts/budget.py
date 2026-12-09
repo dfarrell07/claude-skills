@@ -110,7 +110,8 @@ def here(targets):
 SHARED_5H_MAX_USED = 20  # percent; above this the owner is probably working
 SHARED_WEEK_BASE, SHARED_WEEK_MAX = 25, 85  # weekly share of use, whoever spent it: from base up to max
 SHARED_FRONT = 5 / 7  # of the week: the share reaches its max here and stays (the last two days: no priority)
-SHARED_PROBE_MAX_AGE = 120  # seconds: a shared run starts only on a reading this fresh
+SHARED_PROBE_MAX_AGE = 120  # seconds: a shared account's reading is reused this long, and older ones read as stale
+SHARED_RUN_REUSE = 30  # seconds: right before a run starts, a reading this fresh is not taken again
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
 METERED = ("no usage source", "no quota")  # billed per token to an org: no quota to read, but routable
 KICK_CLAUDE = "claude-sonnet-5-5"  # starts agy-claude's own weekly clock
@@ -397,19 +398,28 @@ def no_figures(out):
 CLAUDE_WINDOWS = {"five_hour": ("session 5h", H5), "seven_day": ("week", WEEK)}
 
 
-def parse_claude_probe(out):
+def parse_claude_probe(out, stats=None):
     """stream-json from a one-word headless run: its rate_limit_event carries every unified window
-    (utilization 0-1, resetsAt epoch). Windows other than five_hour/seven_day limit one model."""
+    (utilization 0-1, resetsAt epoch). Windows other than five_hour/seven_day limit one model. `stats`, when given,
+    gets the result's total_cost_usd and duration_ms (numbers only)."""
     windows, error = {}, ""
     for line in out.splitlines():
         try:
             msg = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(msg, dict):
+            continue
         if msg.get("type") == "rate_limit_event":
             windows.update((msg.get("rate_limit_info") or {}).get("unifiedWindows") or {})
-        elif msg.get("type") == "result" and msg.get("is_error"):
-            error = str(msg.get("result") or msg.get("terminal_reason") or "is_error with no message")
+        elif msg.get("type") == "result":
+            if stats is not None:
+                for key in ("total_cost_usd", "duration_ms"):
+                    v = msg.get(key)
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                        stats[key] = v
+            if msg.get("is_error"):
+                error = str(msg.get("result") or msg.get("terminal_reason") or "is_error with no message")
     if "not logged in" in error.lower():
         return "logged out: start a session in that profile and run /login"
     # At its limit the reply may be an error too: a rejected window is the reading then (0% left), not an error.
@@ -432,6 +442,11 @@ def parse_claude_probe(out):
 CLAUDE_PROBE = ["claude", "-p", ".", "--model", "haiku", "--output-format", "stream-json", "--verbose", "--tools", "",
                 "--system-prompt", "Reply ok", "--strict-mcp-config", "--disable-slash-commands",
                 "--no-session-persistence"]
+# --safe-mode (claude --help: auth and model work normally) loads no hooks, plugins or CLAUDE.md, which a one-word probe
+# has no use for; --bare would also skip the OAuth login. A claude that does not know the flag gets the plain probe.
+LEAN_PROBE = CLAUDE_PROBE + ["--safe-mode"]
+PROBE_STATS = {}  # {("claude", account): {total_cost_usd, duration_ms, secs}} of the last probe; readings() caches it
+SAFE_MODE = [True]  # cleared when this claude rejects --safe-mode
 
 
 def claude(account, now):
@@ -446,11 +461,20 @@ def claude(account, now):
     env["CLAUDE_CONFIG_DIR"] = f"{HOME}/.claude-per2" if account == "personal2" else f"{HOME}/.claude"
     if account == "personal2" and not os.path.isdir(env["CLAUDE_CONFIG_DIR"]):  # not enabled on this machine
         return "not set up (~/.claude-per2 missing)"
-    # `/usage` in -p mode stopped printing limits in late 2026; a one-word haiku run (about $0.0004) returns them all.
-    # It runs in an empty dir so no project instructions load.
+    # `/usage` in -p mode stopped printing limits in late 2026; a one-word haiku run returns them all. It runs in an
+    # empty dir so no project instructions load; its cost and time are kept in the cache (PROBE_STATS) to check.
     d = f"{HOME}/.cache/delegate/probe"
     os.makedirs(d, mode=0o700, exist_ok=True)
-    return parse_claude_probe(run(CLAUDE_PROBE, env, cwd=d))
+    key, stats, start = ("claude", account), {}, time.monotonic()
+    PROBE_STATS.pop(key, None)
+    out = run(LEAN_PROBE if SAFE_MODE[0] else CLAUDE_PROBE, env, cwd=d)
+    if SAFE_MODE[0] and "unknown option" in out.lower() and "--safe-mode" in out:  # an older claude: no request was made
+        SAFE_MODE[0] = False
+        out = run(CLAUDE_PROBE, env, cwd=d)
+    got = parse_claude_probe(out, stats)
+    if stats:
+        PROBE_STATS[key] = {**stats, "secs": round(time.monotonic() - start, 1)}
+    return got
 
 
 def parse_codex(reply):
@@ -765,10 +789,19 @@ def unmade(t):
     return t == "claude:personal2" and not os.path.isdir(f"{HOME}/.claude-per2")
 
 
-def readings(targets, now, refresh=False, probe_shared=()):
+def reusable(c, stamp, reuse):
+    """Whether `c`, a cached reading a run took, is under `reuse` seconds old and worth no new request: a good one, or
+    a login problem (only a login changes it). A voided or failed reading is never reused."""
+    if not (reuse and c and c.get("by_run") and not c.get("invalid") and 0 <= stamp - c.get("at", 0) <= reuse):
+        return False
+    return isinstance(c.get("pools"), list) or str(c.get("pools")).startswith(LOGIN_PROBLEMS)
+
+
+def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
     """{target: (pools or status, age in seconds)}. Cached readings younger than CACHE_TTL are reused unless
     `refresh`. A shared account is never read here unless named in `probe_shared` (each read is a real request on
-    the owner's account); otherwise its last reading is returned with its age, or a status saying it is unread."""
+    the owner's account) and its last run reading is older than `reuse` seconds; otherwise its last reading is
+    returned with its age, or a status saying it is unread. Targets on one tool and account share one read."""
     cache, stamp = load_cache(), now.timestamp()
     want = []
     for t in targets:
@@ -776,29 +809,36 @@ def readings(targets, now, refresh=False, probe_shared=()):
         if unmade(t):  # a local check, no request
             continue
         if TARGETS[t].shared:
-            if t in probe_shared and (c or {}).get("hold_until", 0) <= stamp:  # a sign-in hold
-                want.append(t)
+            if t in probe_shared and (c or {}).get("hold_until", 0) <= stamp and not reusable(c, stamp, reuse):
+                want.append(t)  # not under a sign-in hold
         elif refresh or not c or (c.get("hold_until", 0) <= stamp and (t in LOCAL or expired(c, stamp))):
             want.append(t)
     if want:
         holds = {t: (cache.get(t) or {}).get("hold_until") for t in want}
-        with ThreadPoolExecutor(len(want)) as ex:
-            for t, got in zip(want, ex.map(lambda t: collect(t, now), want)):
-                old, learned = cache.get(t) or {}, dict((cache.get(t) or {}).get("ratio") or {})
-                if not isinstance(got, str):
-                    def mine(ps, x=TARGETS[t]):
-                        return [p for p in ps if routed(x.tool, p, x.family)]
-                    if isinstance(old.get("pools"), list):
-                        learned = learn_ratio(mine(from_json(old["pools"])), mine(got), learned, old.get("at"))
-                    pair = window_week(mine(got))
-                    hot = not TARGETS[t].shared and surge(mine(got), now, ratio_of(learned, mine(got)), learned.get("on"))
-                    learned["on"] = pair[1].reset.timestamp() if hot else None
-                # A failed read (a 5h limit, say) keeps the last good pools, so spare_possible still knows the week
-                last = old.get("pools") if isinstance(old.get("pools"), list) else old.get("last")
-                keep = isinstance(got, str) and not got.startswith(LOGIN_PROBLEMS) and last
-                cache[t] = {"at": stamp, "pools": to_json(got), **({"ratio": learned} if learned else {}),
-                            **({"last": last} if keep else {}),
-                            **({"by_run": True} if TARGETS[t].shared else {})}  # only a run probes a shared one
+        same = {}  # one read per tool and account: agy:personal and agy-claude:personal run the same /usage
+        for t in want:
+            same.setdefault((TARGETS[t].tool, TARGETS[t].account), t)
+        with ThreadPoolExecutor(len(same)) as ex:
+            reads = dict(zip(same, ex.map(lambda t: collect(t, now), same.values())))
+        for t in want:
+            key = (TARGETS[t].tool, TARGETS[t].account)
+            got = reads[key]
+            old, learned = cache.get(t) or {}, dict((cache.get(t) or {}).get("ratio") or {})
+            if not isinstance(got, str):
+                def mine(ps, x=TARGETS[t]):
+                    return [p for p in ps if routed(x.tool, p, x.family)]
+                if isinstance(old.get("pools"), list):
+                    learned = learn_ratio(mine(from_json(old["pools"])), mine(got), learned, old.get("at"))
+                pair = window_week(mine(got))
+                hot = not TARGETS[t].shared and surge(mine(got), now, ratio_of(learned, mine(got)), learned.get("on"))
+                learned["on"] = pair[1].reset.timestamp() if hot else None
+            # A failed read (a 5h limit, say) keeps the last good pools, so spare_possible still knows the week
+            last = old.get("pools") if isinstance(old.get("pools"), list) else old.get("last")
+            keep = isinstance(got, str) and not got.startswith(LOGIN_PROBLEMS) and last
+            cache[t] = {"at": stamp, "pools": to_json(got), **({"ratio": learned} if learned else {}),
+                        **({"last": last} if keep else {}),
+                        **({"by_run": True} if TARGETS[t].shared else {}),  # only a run probes a shared one
+                        **({"probe": PROBE_STATS[key]} if key in PROBE_STATS else {})}  # cost and time of the request
         latest = load_cache()  # another process may have written while these were being read
         for t in want:
             hold = (latest.get(t) or {}).get("hold_until")
@@ -823,10 +863,10 @@ def readings(targets, now, refresh=False, probe_shared=()):
     return out
 
 
-def rows(targets, now, refresh=False, probe_shared=()):
-    """[{target, verdict, r, why, pools, age}] best first."""
+def rows(targets, now, refresh=False, probe_shared=(), reuse=0):
+    """[{target, verdict, r, why, pools, age}] best first. `reuse`: see readings()."""
     _, own = caller()
-    got = readings(targets, now, refresh, probe_shared)
+    got = readings(targets, now, refresh, probe_shared, reuse)
     learned = load_cache()
     res = []
     for t in targets:
