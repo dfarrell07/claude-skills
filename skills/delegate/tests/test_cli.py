@@ -473,6 +473,38 @@ class FailClass(unittest.TestCase):
         self.assertEqual(cli.fail_class("FAIL codex:work: ...hit your limit delegate: codex gpt-6 exited 1"), "quota")
 
 
+class Alive(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.procs = []
+
+    def plan(self, pid):
+        with open(f"{self.tmp}/plan.json", "w") as f:
+            json.dump({"pid": pid}, f)
+
+    def start(self, *args):
+        p = subprocess.Popen(["sh", "-c", "sleep 30", *args])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        return p
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_a_live_pid_is_the_supervisor_only_if_its_command_line_says_so(self):
+        self.plan(self.start("_supervise", self.tmp).pid)
+        self.assertTrue(cli.alive(self.tmp))
+        self.plan(self.start().pid)  # a stranger that got the number after a reboot
+        self.assertFalse(cli.alive(self.tmp))
+        self.plan(self.start("_supervise", self.tmp + "-other").pid)  # another run's supervisor
+        self.assertFalse(cli.alive(self.tmp))
+        self.plan(os.getpid())  # the test itself: alive, but not a supervisor
+        self.assertFalse(cli.alive(self.tmp))
+
+    def test_a_run_starting_and_a_finished_one(self):
+        self.assertTrue(cli.alive(self.tmp))  # no plan yet: starting
+        open(f"{self.tmp}/done", "w").close()
+        self.assertFalse(cli.alive(self.tmp))
+
+
 class Holds(unittest.TestCase):
     """A bare 401/403 holds an account for 30 minutes, a login that is gone for 6 hours; a quota failure voids the reading."""
     def setUp(self):
