@@ -164,9 +164,10 @@ def slot_held(target):
     return False
 
 
-def shared_ok(target, now):
-    """A fresh read of a shared account, judged by its owner-first rule."""
-    (row,) = b.rows([target], now, probe_shared=[target])
+def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE):
+    """A read of a shared account, judged by its owner-first rule: every read is a real request on the owner's
+    account, so one a run took less than `reuse` seconds ago is used again."""
+    (row,) = b.rows([target], now, probe_shared=[target], reuse=reuse)
     return row["verdict"] in ("ok", "spare"), row["why"] or row["verdict"]
 
 
@@ -496,31 +497,43 @@ def resolve_group(asked, cwd):
 
 
 def owner_ok(target, now):
-    """Another person's account, read fresh and judged by its owner-first rule (budget.judge)."""
+    """Another person's account, read afresh and judged by its owner-first rule (budget.judge)."""
     if b.TARGETS[target].shared:
-        return shared_ok(target, now)
+        return shared_ok(target, now, b.SHARED_RUN_REUSE)  # just before the run: the pick's read, if seconds old, stands
     (row,) = b.rows([target], now, refresh=True)
     return row["verdict"] == "ok", row["why"] or row["verdict"]
 
 
 def know_shared(targets, now):
     """-> the cache, after reading any shared account with no usable reading: without its reset day nothing says whether
-    its week is early, so it gets no priority."""
+    its week is early, so it gets no priority. Each read is a request on its owner's account, so none is taken for a
+    login problem (only a login fixes that; a pick that would use the account still rechecks it)."""
     cache = b.load_cache()
     for t in targets:
         c = cache.get(t) or {}
         if (b.TARGETS[t].shared and t != b.caller()[1] and not isinstance(c.get("pools"), list) and not c.get("last")
+                and not str(c.get("pools")).startswith(b.LOGIN_PROBLEMS)
                 and now.timestamp() - c.get("at", 0) > SHARED_RECHECK and not slot_held(t)):
             shared_ok(t, now)
     return b.load_cache()
 
 
+def work_tier_ok(group, ts, now):
+    """Whether a work account (the first tier of work content) already has room: nothing then needs another person's
+    account read just to learn whether it should go first."""
+    if group != "work":
+        return False
+    first = [t for t in b.group_tiers(group)[0] if t in ts and not b.TARGETS[t].other]
+    return any(r["verdict"] in ("ok", "surge", "metered") for r in b.rows(first, now))
+
+
 def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False):
     """Targets of a group to try before its tier order: your own accounts whose last reading says surge, and a shared
-    account early in its week (not for a `careful` run: its runs are at most medium effort)."""
+    account early in its week (not for a `careful` run: its runs are at most medium effort). The shared account is
+    not read for that while a work account already has room."""
     ts = [t for t in b.here(b.group_targets(group))
           if not (exclude_agy and b.TARGETS[t].tool == "agy") and not (exclude_shared and b.TARGETS[t].other)]
-    cache = b.load_cache() if careful else know_shared(ts, now)
+    cache = b.load_cache() if careful or work_tier_ok(group, ts, now) else know_shared(ts, now)
     return [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
         t for t in ts if not careful and b.spare_possible(t, cache.get(t), now)]
 

@@ -1692,5 +1692,271 @@ class Wait(unittest.TestCase):
         self.assertEqual(cli.fail_class("FAIL claude:work: no answer, only a question (1.md)"), "no answer")
 
 
+class SharedReads(unittest.TestCase):
+    """Every read of another person's account is a real request on it: as few as possible, never changing which account is picked."""
+    def setUp(self):
+        self.saved = b.rows, b.caller, b.machine_profile, cli.slot_held, b.spare_possible, cli.shared_ok, b.load_cache
+        self.addCleanup(lambda: (setattr(b, "rows", self.saved[0]), setattr(b, "caller", self.saved[1]),
+                                 setattr(b, "machine_profile", self.saved[2]), setattr(cli, "slot_held", self.saved[3]),
+                                 setattr(b, "spare_possible", self.saved[4]), setattr(cli, "shared_ok", self.saved[5]),
+                                 setattr(b, "load_cache", self.saved[6])))
+        b.caller = lambda: ("claude", "claude:personal")
+        b.machine_profile = lambda: "personal"
+        cli.slot_held = lambda t: False
+        b.spare_possible = lambda t, c, now: False
+        self.reads, self.cache, self.verdicts = [], {}, {}
+        cli.shared_ok = lambda t, now, *a: self.reads.append(t) or (True, "ok")
+        b.load_cache = lambda: self.cache
+        b.rows = lambda targets, now, *a, **k: [row(t, self.verdicts.get(t, "ok")) for t in targets]
+
+    def test_rows_get_the_reuse_age_a_pick_and_a_run_may_use(self):
+        got = []
+        b.rows = lambda targets, now, *a, **k: got.append(k) or [row("claude:personal2", "spare")]
+        cli.shared_ok = self.saved[5]
+        self.assertEqual(cli.shared_ok("claude:personal2", NOW), (True, "spare"))
+        self.assertEqual(got[-1], {"probe_shared": ["claude:personal2"], "reuse": b.SHARED_PROBE_MAX_AGE})
+        self.assertTrue(cli.owner_ok("claude:personal2", NOW)[0])
+        self.assertEqual(got[-1], {"probe_shared": ["claude:personal2"], "reuse": b.SHARED_RUN_REUSE})
+        self.assertEqual(b.SHARED_RUN_REUSE, 30)
+
+    def test_owner_ok_judges_the_owner_first_verdict(self):
+        cli.shared_ok = self.saved[5]
+        for verdict, ok in (("spare", True), ("ok", True), ("stale", False), ("blocked", False), ("hold", False)):
+            b.rows = lambda targets, now, *a, **k: [row("claude:personal2", verdict, why="owner active")]
+            self.assertEqual(cli.owner_ok("claude:personal2", NOW)[0], ok, verdict)
+        self.assertEqual(cli.owner_ok("claude:personal2", NOW)[1], "owner active")
+        asked = []  # an account that is another person's but has no shared slot: always read afresh, ok only when "ok"
+        b.rows = lambda targets, now, *a, **k: asked.append(k) or [row("codex:personal", "spare")]
+        self.assertFalse(cli.owner_ok("codex:personal", NOW)[0])
+        self.assertEqual(asked, [{"refresh": True}])
+        b.rows = lambda targets, now, *a, **k: [row("codex:personal", "ok")]
+        self.assertTrue(cli.owner_ok("codex:personal", NOW)[0])
+
+    def first(self, group, careful=False):
+        return cli.first_tier(group, NOW, careful=careful)
+
+    def test_a_work_account_with_room_means_the_shared_account_is_not_read_to_rank_it(self):
+        self.first("work")
+        self.assertEqual(self.reads, [], "codex:work and claude:work are billed, usable: nothing to find out")
+        self.verdicts = {t: "-" for t in ("claude:work", "codex:work")}
+        self.first("work")
+        self.assertEqual(self.reads, ["claude:personal2"])
+
+    def test_the_shared_account_is_read_for_its_rank_in_a_personal_group_and_never_for_a_careful_run(self):
+        self.first("personal")
+        self.assertEqual(self.reads, ["claude:personal2"])
+        self.reads.clear()
+        self.first("personal", careful=True)
+        self.first("work", careful=True)
+        self.assertEqual(self.reads, [])
+
+    def test_a_login_problem_is_not_read_again_but_a_failed_read_is(self):
+        self.verdicts = {t: "-" for t in ("claude:work", "codex:work")}
+        t = "claude:personal2"
+        self.cache[t] = {"at": 0, "pools": "logged out: start a session in that profile and run /login"}
+        self.first("work")
+        self.assertEqual(self.reads, [])
+        self.cache[t] = {"at": 0, "pools": "error: TimeoutError"}
+        self.first("work")
+        self.assertEqual(self.reads, [t])
+        self.reads.clear()
+        self.cache[t] = {"at": NOW.timestamp() - 60, "pools": "error: TimeoutError"}  # read a minute ago: not again yet
+        self.first("work")
+        self.assertEqual(self.reads, [])
+
+
+class Sweep(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        patch = unittest.mock.patch.object(cli, "RUNS", self.tmp)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.killed = []
+        patch = unittest.mock.patch.object(cli, "kill_sessions", self.killed.append)
+        patch.start()
+        self.addCleanup(patch.stop)
+        done = subprocess.Popen(["true"])
+        done.wait()
+        self.dead_pid = done.pid
+
+    def run_dir(self, name, age_days=0, src=True, plan=None, done=False):
+        d = f"{self.tmp}/{name}"
+        os.makedirs(f"{d}/src" if src else d)
+        with open(f"{d}/result.md", "w") as f:
+            f.write("VERDICT: ok\n")
+        if plan is not None:
+            with open(f"{d}/plan.json", "w") as f:
+                json.dump(plan, f)
+        if done:
+            open(f"{d}/done", "w").close()
+        old = time.time() - age_days * 86400
+        os.utime(d, (old, old))
+        return d
+
+    def test_a_week_old_run_goes_whole_a_finished_one_loses_only_its_snapshot(self):
+        old = self.run_dir("old", age_days=8, done=True)
+        finished = self.run_dir("finished", age_days=1, done=True)
+        cli.sweep()
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(f"{finished}/result.md"))  # the answer stays for its week
+        self.assertFalse(os.path.exists(f"{finished}/src"))
+
+    def test_a_killed_runs_snapshot_goes_but_a_live_or_starting_runs_stays(self):
+        killed = self.run_dir("killed", plan={"pid": self.dead_pid})
+        starting = self.run_dir("starting")  # no plan yet
+        live = self.run_dir("live", plan={"pid": os.getpid()})
+        with unittest.mock.patch.object(cli, "is_supervisor", lambda pid, rundir: pid == os.getpid()):
+            cli.sweep()
+        self.assertFalse(os.path.exists(f"{killed}/src"))
+        self.assertTrue(os.path.exists(f"{starting}/src"))
+        self.assertTrue(os.path.exists(f"{live}/src"))
+        self.assertEqual(self.killed, [[]], "children of the dead run only, none left here")
+
+    def test_a_run_with_no_snapshot_is_left_and_stray_files_do_not_stop_the_sweep(self):
+        plain = self.run_dir("plain", src=False, plan={"pid": self.dead_pid})
+        with open(f"{self.tmp}/stray.txt", "w") as f:
+            f.write("x")
+        os.utime(f"{self.tmp}/stray.txt", (1, 1))
+        later = self.run_dir("later", age_days=9)
+        cli.sweep()
+        self.assertTrue(os.path.exists(plain))
+        self.assertFalse(os.path.exists(later))
+
+
+class RunOne(unittest.TestCase):
+    """run_one against a stand-in delegate.sh: how each way a run can end is reported and classified."""
+    SCRIPT = """#!/bin/bash
+out=$3
+case "$FAKE_MODE" in
+  ok) printf 'VERDICT: fine\\n' > "$out"; echo "delegate-model: m1" ;;
+  scratch) mkdir -p "$out.tmp/clone"; printf 'VERDICT: fine\\n' > "$out" ;;
+  shared) printf "VERDICT: shared=$DELEGATE_SHARED_OK\\n" > "$out" ;;
+  quota) echo "FAIL $1: You have hit your limit delegate: codex x exited 1" >&2; exit 1 ;;
+  timeout) echo "FAIL $1: delegate: codex x exited 124" >&2; exit 1 ;;
+  signin) echo "signin failed: $1 (ERROR: 401 Unauthorized)" >&2; exit 1 ;;
+  question) printf 'Shall I go ahead?\\n' > "$out" ;;
+  silent) exit 3 ;;
+esac
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        with open(f"{self.tmp}/delegate.sh", "w") as f:
+            f.write(self.SCRIPT)
+        for name, val in (("HERE", self.tmp), ("take_slot", None), ("owner_ok", None)):
+            patch = unittest.mock.patch.object(cli, name, val)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = unittest.mock.patch.object(b, "load_cache", lambda: {})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.rundir = f"{self.tmp}/run"
+        os.makedirs(self.rundir)
+        self.plan = {"chain": False, "targets": ["claude:personal"], "write": False, "workdir": self.tmp,
+                     "keep_model": True}
+        self.slot = None
+
+    def run_one(self, mode, target="claude:personal"):
+        with unittest.mock.patch.dict(os.environ, {"FAKE_MODE": mode}):
+            return cli.run_one(self.rundir, 1, target, f"{self.rundir}/prompt.md", {**self.plan, "targets": [target]})
+
+    def test_an_answer_reports_its_file_verdict_and_model(self):
+        res = self.run_one("ok")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["model"], "m1")
+        self.assertEqual(res["line"], f"{self.rundir}/1.md 14B VERDICT: fine")
+        self.assertEqual(os.listdir(self.rundir), ["1.md"], "no pid file is left")
+
+    def test_a_codex_write_runs_scratch_is_removed(self):
+        self.assertTrue(self.run_one("scratch")["ok"])
+        self.assertFalse(os.path.exists(f"{self.rundir}/1.md.tmp"))
+
+    def test_each_failure_is_told_apart_by_its_line(self):
+        for mode, cls in (("quota", "quota"), ("timeout", "timeout"), ("signin", "logged out")):
+            res = self.run_one(mode)
+            self.assertFalse(res["ok"], mode)
+            self.assertEqual(cli.fail_class(res["line"]), cls, res["line"])
+        res = self.run_one("silent")  # a run that failed without a word
+        self.assertEqual((res["ok"], res["line"]), (False, "FAIL claude:personal: exit 3"))
+        self.assertEqual(cli.fail_class(res["line"]), "other")
+        res = self.run_one("question")  # an answer that is only a question is no answer
+        self.assertFalse(res["ok"])
+        self.assertEqual(cli.fail_class(res["line"]), "no answer")
+
+    def test_a_target_not_on_this_machine_never_starts(self):
+        with unittest.mock.patch.object(b, "available", lambda t: False):
+            res = self.run_one("ok")
+        self.assertEqual((res["ok"], res["secs"], res["line"]), (False, 0, "FAIL claude:personal: not on a work machine"))
+        self.assertFalse(os.path.exists(f"{self.rundir}/1.md"))
+
+    def test_another_persons_account_runs_alone_after_a_fresh_look_and_says_why_it_did_not(self):
+        t = "claude:personal2"
+        lock = open(f"{self.tmp}/slot", "w")
+        self.addCleanup(lambda: lock.closed or lock.close())
+        reads = []
+        with unittest.mock.patch.object(b, "available", lambda t: True), \
+                unittest.mock.patch.object(cli, "take_slot", lambda t: None):
+            res = self.run_one("ok", t)
+        self.assertEqual(cli.fail_class(res["line"]), "busy")
+        with unittest.mock.patch.object(b, "available", lambda t: True), \
+                unittest.mock.patch.object(cli, "take_slot", lambda t: lock), \
+                unittest.mock.patch.object(cli, "owner_ok", lambda t, now: reads.append(t) or (False, "owner active")):
+            res = self.run_one("ok", t)
+        self.assertEqual(res["line"], f"FAIL {t}: not started: owner active")
+        self.assertEqual(cli.fail_class(res["line"]), "shared")
+        self.assertTrue(lock.closed)
+        self.assertFalse(os.path.exists(f"{self.rundir}/1.md"))
+        lock = open(f"{self.tmp}/slot", "w")
+        with unittest.mock.patch.object(b, "available", lambda t: True), \
+                unittest.mock.patch.object(cli, "take_slot", lambda t: lock), \
+                unittest.mock.patch.object(cli, "owner_ok", lambda t, now: (True, "")):
+            res = self.run_one("shared", t)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["line"].endswith("VERDICT: shared=1"), res["line"])
+        self.assertTrue(lock.closed)
+        self.assertEqual(reads, [t])
+
+    def test_a_stopping_supervisor_starts_nothing(self):
+        cli.STOPPING.set()
+        self.addCleanup(cli.STOPPING.clear)
+        res = self.run_one("ok")
+        self.assertEqual((res["ok"], res["line"]), (False, "FAIL claude:personal: run stopped before it started"))
+
+
+class NudgeParts(NudgeFixture, unittest.TestCase):
+    def test_what_is_tight_and_where_there_is_room(self):
+        tight, verdict, r, room = cli.nudge_parts(NOW)
+        self.assertEqual((verdict, r), ("hold", 0.55))
+        self.assertIn("claude:personal week pool is at 33%", tight)
+        self.assertIn("4d05h to reset", tight)
+        self.assertEqual(room, ["work: codex:work (metered), claude:work (metered), agy:personal (ok), codex:personal 33%",
+                                "personal: agy:personal (ok), codex:personal 33%"])  # work content may go to either
+
+    def test_room_leaves_out_the_stale_the_unusable_and_the_callers_own(self):
+        self.cache["codex:work"]["at"] = NOW.timestamp() - cli.NUDGE_MAX_AGE - 1
+        self.verdicts["agy:personal"] = self.verdicts["codex:personal"] = ("blocked", None, "5h")
+        self.cache.pop("claude:work")
+        self.assertEqual(cli.nudge_parts(NOW)[3], [])
+
+    def test_only_a_behind_pace_own_pool_with_a_good_reading_says_anything(self):
+        self.verdicts["claude:personal"] = ("ok", cli.NUDGE_PACE, "week")
+        self.assertIsNone(cli.nudge_parts(NOW))
+        self.verdicts["claude:personal"] = ("ok", cli.NUDGE_PACE - 0.01, "week")  # ok, but slower than it should
+        self.assertIsNotNone(cli.nudge_parts(NOW))
+        self.verdicts["claude:personal"] = ("hold", None, "week")
+        self.assertIsNotNone(cli.nudge_parts(NOW))
+        self.cache["claude:personal"]["pools"] = "error: TimeoutError"  # no pools to judge
+        self.assertIsNone(cli.nudge_parts(NOW))
+        del self.cache["claude:personal"]
+        self.assertIsNone(cli.nudge_parts(NOW))
+
+    def test_a_limit_with_no_pool_named_gives_judges_reason(self):
+        self.verdicts["claude:personal"] = ("blocked", None, "5h window at 5%, under the 25% floor")
+        tight = cli.nudge_parts(NOW)[0]
+        self.assertEqual(tight, "your claude:personal pool is blocked: 5h window at 5%, under the 25% floor")
+
+
 if __name__ == "__main__":
     unittest.main()

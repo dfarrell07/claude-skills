@@ -459,6 +459,171 @@ class Local(unittest.TestCase):
         got = b.readings(["claude:personal2"], NOW, probe_shared=["claude:personal2"])["claude:personal2"]
         self.assertEqual(got, ("not set up (~/.claude-per2 missing)", None))
 
+class Probes(unittest.TestCase):
+    """What a read of the Claude and agy accounts costs: stubs only, no request is ever made."""
+    RESULT = ('{"type":"result","is_error":false,"result":"ok","total_cost_usd":0.00041,"duration_ms":1873,'
+              '"session_id":"s","apiKeySource":"oauth"}')
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.saved = b.HOME, b.run, b.SAFE_MODE[0], dict(b.PROBE_STATS), b.kick
+        b.HOME = self.tmp
+        self.kicks = []
+        b.kick = lambda *a, **k: self.kicks.append(a)  # an unstarted pool would start a real agy run
+        b.PROBE_STATS.clear()
+        os.makedirs(f"{self.tmp}/.claude-per2")
+        os.makedirs(f"{self.tmp}/.gemini")
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        b.HOME, b.run, b.SAFE_MODE[0] = self.saved[:3]
+        b.PROBE_STATS.clear()
+        b.PROBE_STATS.update(self.saved[3])
+        b.kick = self.saved[4]
+        shutil.rmtree(self.tmp)
+
+    def reply(self):
+        return fixture("claude-probe.jsonl").rstrip().rsplit("\n", 1)[0] + "\n" + self.RESULT
+
+    def test_the_probe_records_its_cost_and_time_and_nothing_else(self):
+        stats = {}
+        self.assertTrue(b.parse_claude_probe(self.reply(), stats))
+        self.assertEqual(stats, {"total_cost_usd": 0.00041, "duration_ms": 1873})
+        stats = {}
+        b.parse_claude_probe(fixture("claude-probe.jsonl"), stats)  # a result without them
+        self.assertEqual(stats, {})
+        bad = '{"type":"result","total_cost_usd":"x","duration_ms":true}'
+        b.parse_claude_probe(self.reply() + "\n" + bad, stats)
+        self.assertEqual(stats, {"total_cost_usd": 0.00041, "duration_ms": 1873})
+        self.assertTrue(b.parse_claude_probe("[1]\n" + self.reply()))  # a line that is not an object is skipped
+
+    def test_a_claude_probe_skips_hooks_and_claude_md_and_keeps_its_stats(self):
+        calls = []
+        b.run = lambda cmd, env=None, timeout=90, stop=None, cwd=None: calls.append((cmd, env, cwd)) or self.reply()
+        got = b.claude("personal2", NOW)
+        self.assertEqual(got[0].name, "week")
+        cmd, env, cwd = calls[0]
+        self.assertIn("--safe-mode", cmd)
+        self.assertNotIn("--bare", cmd)  # --bare would skip the OAuth login the probe reads
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], f"{self.tmp}/.claude-per2")
+        self.assertEqual(cwd, f"{self.tmp}/.cache/delegate/probe")
+        st = b.PROBE_STATS[("claude", "personal2")]
+        self.assertEqual((st["total_cost_usd"], st["duration_ms"]), (0.00041, 1873))
+        self.assertIsInstance(st["secs"], float)
+        self.assertEqual(set(st), {"total_cost_usd", "duration_ms", "secs"})
+
+    def test_a_claude_that_rejects_the_flag_gets_the_plain_probe_and_is_not_asked_again(self):
+        calls = []
+
+        def run(cmd, env=None, **kw):
+            calls.append(cmd)
+            return "error: unknown option '--safe-mode'\n" if "--safe-mode" in cmd else self.reply()
+
+        b.run = run
+        self.assertEqual(b.claude("personal2", NOW)[0].name, "week")
+        self.assertEqual(["--safe-mode" in c for c in calls], [True, False])
+        b.claude("personal2", NOW)
+        self.assertEqual(["--safe-mode" in c for c in calls], [True, False, False])
+        # another failure is not a reason to ask twice
+        b.SAFE_MODE[0] = True
+        calls.clear()
+        b.run = lambda cmd, env=None, **kw: calls.append(cmd) or '{"type":"result","is_error":true,"result":"API Error: 529"}'
+        self.assertTrue(b.claude("personal2", NOW).startswith("error: API Error"))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(b.PROBE_STATS.get(("claude", "personal2"), {}).get("total_cost_usd"), None)
+
+    def test_a_probe_with_no_figures_leaves_no_stats_behind(self):
+        b.PROBE_STATS[("claude", "personal2")] = {"total_cost_usd": 9}
+        b.run = lambda *a, **k: ""
+        self.assertTrue(b.claude("personal2", NOW).startswith("error"))
+        self.assertNotIn(("claude", "personal2"), b.PROBE_STATS)
+
+    def test_the_cache_keeps_the_probes_cost_without_the_reply(self):
+        t = "claude:personal2"
+        b.run = lambda *a, **k: self.reply()
+        b.readings([t], NOW, probe_shared=[t])
+        c = b.load_cache()[t]
+        self.assertEqual(c["probe"]["duration_ms"], 1873)
+        self.assertNotIn("session_id", json.dumps(c))
+        self.assertNotIn("oauth", json.dumps(c))
+
+    def test_agy_and_agy_claude_share_one_usage_read(self):
+        calls = []
+        b.run = lambda cmd, env=None, **kw: calls.append(cmd) or fixture("agy-usage.tsv")
+        got = b.readings(["agy:personal", "agy-claude:personal"], NOW)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([p.name for p in got["agy:personal"][0]], [p.name for p in got["agy-claude:personal"][0]])
+        cache = b.load_cache()
+        self.assertTrue(all(isinstance(cache[t]["pools"], list) for t in ("agy:personal", "agy-claude:personal")))
+        calls.clear()
+        b.readings(["agy:personal", "agy-claude:personal"], NOW + timedelta(seconds=10))
+        self.assertEqual(calls, [])  # cached: neither reads again
+
+    def test_the_agy_collector_reads_its_fixtures(self):
+        b.run = lambda *a, **k: fixture("agy-loggedout.txt")
+        self.assertTrue(b.agy("personal", NOW).startswith("logged out"))
+        b.run = lambda *a, **k: "nothing useful"
+        self.assertTrue(b.agy("personal", NOW).startswith("error: no usage figures"))
+        self.assertTrue(b.agy("personal2", NOW).startswith("not set up"))  # no ~/.gemini-per2 here
+
+    def test_the_codex_collector_asks_app_server_once(self):
+        os.makedirs(f"{self.tmp}/.codex-personal")
+        fake = f"{self.tmp}/bin"
+        os.makedirs(fake)
+        reply = json.dumps(json.loads(fixture("codex-ratelimits.json")))
+        with open(f"{fake}/codex", "w") as f:
+            f.write("#!/usr/bin/env python3\nimport sys\nfor line in sys.stdin:\n"
+                    "    if '\"id\": 2' in line:\n"
+                    f"        print({reply!r}, flush=True)\n        break\n")
+        os.chmod(f"{fake}/codex", 0o755)
+        saved = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", saved)
+        os.environ["PATH"] = f"{fake}:{saved}"
+        got = b.codex("personal", NOW)
+        self.assertEqual([(p.name, p.left) for p in got], [("30d", 0.0)])
+        self.assertTrue(b.codex("personal2", NOW).startswith("not set up"))
+
+    def test_a_shared_reading_under_the_reuse_age_is_not_taken_again(self):
+        t, asked = "claude:personal2", []
+        saved = b.collect
+        self.addCleanup(setattr, b, "collect", saved)
+        b.collect = lambda t, now: asked.append(t) or [week(80, timedelta(days=6))]
+        b.readings([t], NOW, probe_shared=[t], reuse=30)
+        self.assertEqual(len(asked), 1)
+        b.readings([t], NOW + timedelta(seconds=29), probe_shared=[t], reuse=30)
+        self.assertEqual(len(asked), 1, "under 30 s: used again")
+        b.readings([t], NOW + timedelta(seconds=31), probe_shared=[t], reuse=30)
+        self.assertEqual(len(asked), 2, "older: read afresh")
+        b.readings([t], NOW + timedelta(seconds=32), probe_shared=[t])
+        self.assertEqual(len(asked), 3, "no reuse asked: always read")
+        b.readings([t], NOW + timedelta(seconds=100), probe_shared=[t], reuse=b.SHARED_PROBE_MAX_AGE)
+        self.assertEqual(len(asked), 3, "the pick's window is the display's stale age")
+        b.readings([t], NOW + timedelta(seconds=32 + b.SHARED_PROBE_MAX_AGE + 1), probe_shared=[t],
+                   reuse=b.SHARED_PROBE_MAX_AGE)
+        self.assertEqual(len(asked), 4)
+        late = NOW + timedelta(seconds=32 + 2 * b.SHARED_PROBE_MAX_AGE + 5)  # its last read is then over the age
+        self.assertEqual(b.rows([t], late)[0]["verdict"], "stale")
+
+    def test_a_voided_or_failed_shared_reading_is_never_reused(self):
+        t, asked = "claude:personal2", []
+        saved = b.collect
+        self.addCleanup(setattr, b, "collect", saved)
+        got = [[week(80, timedelta(days=6))]]
+        b.collect = lambda t, now: asked.append(t) or got[0]
+        b.readings([t], NOW, probe_shared=[t], reuse=30)
+        b.invalidate(t)  # a run hit its quota
+        b.readings([t], NOW + timedelta(seconds=5), probe_shared=[t], reuse=30)
+        self.assertEqual(len(asked), 2)
+        got[0] = "error: TimeoutError"
+        b.readings([t], NOW + timedelta(seconds=60), probe_shared=[t], reuse=30)
+        b.readings([t], NOW + timedelta(seconds=70), probe_shared=[t], reuse=30)
+        self.assertEqual(len(asked), 4, "an error is read again")
+        got[0] = "logged out: run /login"
+        b.readings([t], NOW + timedelta(seconds=200), probe_shared=[t], reuse=30)
+        b.readings([t], NOW + timedelta(seconds=210), probe_shared=[t], reuse=30)
+        self.assertEqual(len(asked), 5, "a login problem inside the window is not asked twice")
+
+
 class Parsers(unittest.TestCase):
     def test_agy(self):
         pools = b.parse_agy(fixture("agy-usage.tsv"))
