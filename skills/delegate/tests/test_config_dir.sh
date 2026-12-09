@@ -123,10 +123,17 @@ if [[ $(cat "$STUB_LOG.args") == *"--max-budget-usd 0.25 "* ]]; then echo "ok   
 else echo "FAIL shared cap lower: $(cat "$STUB_LOG.args")"; fail=1; fi
 rc=0; err=$(DELEGATE_TIMEOUT=0 bash "$root/skills/delegate/scripts/delegate.sh" codex:personal "$tmp/prompt" 2>&1) || rc=$?
 if [[ $rc == 2 && $err == *"bad DELEGATE_TIMEOUT"* ]]; then echo "ok   timeout 0 refused"; else echo "FAIL timeout 0: rc=$rc $err"; fail=1; fi
-# A killed run finishes: the child is stopped, every target reads FAIL, the snapshot is removed, and wait returns.
-printf '#!/bin/sh\nsleep 60\n' >"$tmp/bin/codex"; chmod +x "$tmp/bin/codex"
 mkdir -p "$tmp/repo" && git -C "$tmp/repo" init -q && echo x >"$tmp/repo/f" && git -C "$tmp/repo" add f &&
   git -C "$tmp/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm i
+# A codex --write run's own temp dir (delegate.sh) is removed once the child exits, not left for the 7-day sweep.
+printf '#!/usr/bin/env bash\nout=; while (($#)); do [[ $1 == -o ]] && out=$2; shift; done\nmkdir -p "$TMPDIR/clone" && echo x >"$TMPDIR/clone/f"\necho "VERDICT: ok" >"$out"\n' >"$tmp/bin/codex"
+run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal \
+  --target codex:personal --write --in-place --prompt "VERDICT: x" | head -1)
+rc=0; out=$(python3 -I "$root/skills/delegate/scripts/delegate-cli" wait "$run" --timeout 30) || rc=$?
+if [[ $rc == 0 && -s $run/1.md && -z $(ls -d "$run"/*.tmp 2>/dev/null) ]]; then echo "ok   a codex write run's temp dir is removed"
+else echo "FAIL codex temp dir kept: rc=$rc $out $(ls "$run")"; fail=1; fi
+# A killed run finishes: the child is stopped, every target reads FAIL, the snapshot is removed, and wait returns.
+printf '#!/bin/sh\nsleep 60\n' >"$tmp/bin/codex"; chmod +x "$tmp/bin/codex"
 run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal \
   --target codex:personal --prompt "VERDICT: x" | head -1)
 sleep 2
