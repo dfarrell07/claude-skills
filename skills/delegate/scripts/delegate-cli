@@ -1059,13 +1059,33 @@ def surge_line(now):
 
 
 def spare_line(now):
-    """-> one line when a shared account is open to side work (budget.spare_possible), else None. No request here."""
+    """-> one line when a shared account is open to side work (budget.spare_hint), else None. No request here."""
     cache = b.load_cache()
-    open_ = [t for t in b.here(b.group_targets("personal")) if b.spare_possible(t, cache.get(t), now)]
+    open_ = [t for t in b.here(b.group_targets("personal")) if b.spare_hint(t, cache.get(t), now)]
     if not open_:
         return None
     return (f"delegate: {', '.join(open_)} has spare quota early in its week: send side work you would do anyway "
-            "(reviews, audits, research) through `delegate run --group auto --prompt-file F`. Never invent work.")
+            "(reviews, audits, research) through `delegate run --group auto --prompt-file F` from a work repository or one "
+            "of your own. Never invent work.")
+
+
+def own_lapse_line(now):
+    """-> one line when this Claude session's own account will lose quota at its weekly reset (budget.surge, which no
+    pick reports for the caller's own), else None. Cached reading only."""
+    tool, own = b.caller()
+    mine_here = tool == "claude" and own in b.TARGETS and not b.TARGETS[own].other
+    c = mine_here and b.load_cache().get(own)
+    if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
+        return None
+    pools = b.from_json(c["pools"])
+    if isinstance(pools, str) or b.judge(own, pools, now, own)[0] != "ok":
+        return None
+    mine = [p for p in pools if p.model is None]
+    why = b.surge(mine, now, b.ratio_of(c.get("ratio") or {}, mine), (c.get("ratio") or {}).get("on"))
+    if not why:
+        return None
+    return (f"delegate: your own {own} will lose quota at its weekly reset: use built-in subagents freely for side work "
+            "you would do anyway. Never invent work.")
 
 
 def cmd_nudge():
@@ -1073,7 +1093,7 @@ def cmd_nudge():
     try:
         if not nested():
             now = datetime.now(timezone.utc)
-            for line in (surge_line(now), spare_line(now), nudge_line(now)):
+            for line in (surge_line(now), spare_line(now), own_lapse_line(now), nudge_line(now)):
                 if line:
                     print(line)
     except Exception:  # a hook must never fail or print a traceback into a session
