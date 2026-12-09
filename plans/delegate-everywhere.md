@@ -107,9 +107,10 @@ never an estimate of the owner's needs:
 - Read only when a run is about to use it (each read is a real request on the owner's account); `budget` shows the
   last reading and its age, or `unread`.
 - Start only on a reading under 2 minutes old with the 5h window at most 20% used (absent: none open, owner idle) and
-  weekly use at most 25% + 50% × the elapsed fraction of the week: the owner always keeps at least a quarter, and
-  most of what is left early on, while capacity they won't use is spent before it lapses.
-- A run is read-only, Sonnet at low effort, at most 15 minutes and `--max-budget-usd 1` (the caller's environment
+  weekly use within a share that rises from 25% to 85% over the first five days and then holds (2026-12-08): what the
+  owner won't use is spent steadily on working days, not in a rush before the reset. During those days the account is
+  tried first, work content included.
+- A run is read-only, Sonnet at medium effort at most, at most 15 minutes and `--max-budget-usd 1` (the caller's environment
   can lower these, never raise them), one at a time (`flock`, held by the child too). It is re-read just before it
   starts, so a later chain step never runs on an old reading. delegate.sh refuses it unless `delegate run` started it.
 - The weekly cap also applies to the owner's Sonnet-only weekly window, since shared runs use Sonnet.

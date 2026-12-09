@@ -36,10 +36,10 @@ Models are picked at run time, newest first, so delegation follows new releases 
 | `codex:personal` | `gpt-6-luna` (the account lists only luna models) | medium | free account: a day limit and a week limit |
 | `codex:work` | `gpt-6.2-astra` ("most capable"), then `gpt-6.2-sol` | medium | org-billed: `--effort high` for audits |
 | `claude:personal` | `sonnet` (Sonnet 5.5); `opus` in a panel's second Claude slot | medium | the orchestrator's pool; Sonnet is cheaper |
-| `claude:personal2` | `sonnet` | low | another person's account: 15 min, $1 at most |
+| `claude:personal2` | `sonnet` | medium | another person's account: 15 min, $1 at most |
 | `claude:work` | `haiku` | high | the only model the org allows; cheap enough for high |
 
-`delegate run --effort low|medium|high|xhigh` sets the effort for every agent in the run (not on a shared account):
+`delegate run --effort low|medium|high|xhigh` sets the effort for every agent in the run (at most medium on a shared account):
 `low` for lookups, summaries and "find where X is", the default for reviews and second opinions, `high` for audits,
 security reviews and hard debugging. Effort, not a bigger model, is the knob: it costs only on the tasks that need it.
 On a trivial prompt high effort changed nothing measurable (codex:work, 2026-10-27).

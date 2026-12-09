@@ -8,45 +8,43 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   `profile` in `~/.local/share/laptop-setup/machine.json`, and anything but `personal` counts as a work machine, where
   `budget` hides them and `run` refuses them. Both follow the owner-first rule below; `agy:personal2` runs only when
   named with `--target`. Their owner has given standing consent for agents to use them within these caps: don't ask.
-  They take only content confirmed yours: a `personal_owners` repository that is not a fork of anyone else's, a
+  They take only work content (the shared account alone) or content confirmed yours: a `personal_owners` repository
+  that is not a fork of anyone else's, a
   session started with `AGENT_DATA_GROUP=personal` (except in a repository nobody owns), or `--group personal`
   outside any repository with remotes, for a prompt that names no repository's files (for those, run from inside
   that repository so its remotes decide). In any other repository (an upstream project, a work one whose org isn't in
   `work_orgs`), personal runs use your own accounts only. Never set `AGENT_DATA_GROUP` yourself: only whoever started
   the session sets it.
 - **The shared account** (`claude:personal2`) is read and used only when a run is about to start, only while its 5h
-  window is at most 20% used, and only within a weekly share that grows from 25% to 75% through the week, so its
-  owner always keeps room. Its runs are Sonnet at low effort (ignoring `--effort`, `DELEGATE_EFFORT` and
+  window is at most 20% used, and only within a share of the week: 25% used at the start, rising to 85% five days in
+  and staying there, so its owner always keeps the rest. Its runs are Sonnet at medium effort at most (ignoring
   `DELEGATE_MODEL`), at most 15 minutes and $1. Each of another person's accounts runs read-only (never `--write`),
   one run at a time, re-read just before it starts. Any failed read blocks it.
+- **Work content** may go to the shared account on a personal machine (the user's standing decision: its owner won't
+  use the week up). Never on a work machine, never `agy:personal2`.
+- **Spare** (steady use, no rush): for those first five days it is `spare` and is tried first, including for
+  a single run of work content, and takes the Claude slot of a panel (not for `--write` or high effort). `nudge` says so
+  in one line. In the last two days of its week (the weekend, when the user may be away) it gets no priority and no
+  larger share. It never surges. `budget` shows its
+  last reading (`stale` after two minutes); a run reads it again before using it.
+  Work that is only assumed to be work (git or `gh` could not say)
+  never goes there.
 
 ## Surge (use it or lose it)
 
-An account whose week can't be spent before its reset at normal pace surges: its week left is more than half
-(`SURGE_AT`) of what its remaining short windows could spend at most (each used down to 5%), and it stays in surge
-until that falls below a quarter (`SURGE_EXIT`). The short window is the 5h one, or a 1-day one beside a longer limit
-(Codex): a ceiling that refills, so it is not paced. A day limit on its own is the budget and is. One full short window
-spends `k` percent of the week: learned per account from consecutive readings (60% of window use and 5% of week use
-seen first), with a prior of 15 for `claude:personal2` (Claude Pro); an account with no ratio never surges. A surging
-account shows verdict `surge` and a `SURGE` line in `budget`,
-a line in `nudge` and a note on built-in subagent calls, and is picked first (a panel keeps its family order; the
-surging account takes its family's slot). A surging personal account also goes ahead of the work accounts for a
-single run of work content, except with `--write` or high effort. In a surge:
+One of the user's own accounts whose week can't be spent before its reset at normal pace surges: its week left is more
+than half (`SURGE_AT`) of what its remaining short windows could spend at most (each used down to 5%), and it stays in
+surge until that falls below a quarter (`SURGE_EXIT`). The short window is the 5h one, or a 1-day one beside a longer
+limit (Codex): a ceiling that refills, so it is not paced. A day limit on its own is the budget and is. One full short
+window spends `k` percent of the week: learned per account from consecutive readings (60% of window use and 5% of week
+use seen first); an account with no ratio never surges. A surging account shows verdict `surge` and a `SURGE` line in
+`budget`, a line in `nudge` and a note on built-in subagent calls, and is picked first (a panel keeps its family order;
+the surging account takes its family's slot). A surging personal account also goes ahead of the work accounts for a
+single run of work content, except with `--write` or high effort. In a surge it may be used down to 5% of each 5h
+window (a 1-day one keeps its normal 10% floor: one run is a large part of it).
 
-- the user's own accounts may be used down to 5% of each 5h window (a 1-day one keeps its normal 10% floor: one run
-  is a large part of it);
-- the shared account starts a run while 20% of its 5h window is left (a run lands near the 5% kept for its owner),
-  two at once while 40% is left, with no weekly share; its runs keep the requested effort (default medium), up to
-  30 minutes and $3; still read-only;
-- **work content** may go to the shared account on a personal machine (the user's decision: its week would
-  otherwise lapse), only when a fresh read just before the run says surge. Never on a work machine, never
-  `agy:personal2`, and never outside a surge.
-
-Surge reorders and widens routing of work agents already delegate; nothing is ever generated to spend quota. `budget`
-and the `nudge` hook read the shared account again only when its reading is over 30 minutes old and its week could
-surge by now. A Claude week resets on the same day and hour, so a lapsed reading still says when the running one ends;
-it is read again only in that week's last days. With nothing to judge from (never read on this machine, or only a
-failed read) it is read once, and after a failure not for 6 hours.
+Surge and spare only reorder and widen routing of work agents already delegate; nothing is ever generated to spend
+quota.
 
 ## Groups
 

@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.26.2
+version: 0.27.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -64,9 +64,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   callers get another family first. `budget` rows name the model each would run.
 - **Machine token report**: `delegate tokens` shows every account expected here and warns about missing logins;
   laptop-setup installs `token-stats` as an alias for it.
-- **Work content** goes to the work accounts first, then to your own personal accounts (on a personal machine, which
-  has no work accounts, only those), and never to another person's except in a surge. `delegate where` shows the
-  order.
+- **Work content** goes to the work accounts first, then to personal accounts (on a personal machine, which has no
+  work accounts, only those): your own and, on a personal machine, the shared `claude:personal2`. `delegate where`
+  shows the order.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): use your built-in subagents (the Agent tool),
   which run on your own account and may handle the same data. Don't retry, and for work content never switch to
   `--group personal`.
@@ -84,14 +84,17 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **`agy-claude:personal`** runs Claude models (the newest Opus first) through agy, on agy's own Claude/GPT pools,
   not your Claude subscription: a panel's Claude slot from quota that would otherwise lapse. Same account and data
   rules as `agy:personal`.
-- **Another person's accounts** (`*:personal2`): personal machines only, only for content confirmed yours, read-only,
-  one run at a time and within caps that leave their owner room; their owner has given standing consent, so don't
-  ask, and never set `AGENT_DATA_GROUP` yourself. Details: [references/accounts.md](references/accounts.md).
-- **Surge** (verdict `surge`, a `SURGE` line in `budget`): an account whose week would lapse unused at normal pace.
-  It is picked first and used hard (each 5h window down to 5%), and on a personal machine it then also takes work
-  content even when it is another person's. When you see it, send the real reviews, panels, audits and side tasks
-  you would do anyway through `delegate run --group auto` now, instead of built-in subagents; never invent work to
-  spend it. Details: [references/accounts.md](references/accounts.md#surge-use-it-or-lose-it).
+- **Another person's accounts** (`*:personal2`): personal machines only, only for work content or content confirmed
+  yours, read-only, one run at a time and within caps that leave their owner room; their owner has given standing
+  consent, so don't ask, and never set `AGENT_DATA_GROUP` yourself. The shared one is tried first for the first five
+  days of its week (`spare`; `budget` shows `stale` once its last read is over two minutes old), so what its owner
+  won't use is spent steadily, not in a weekend rush. Details:
+  [references/accounts.md](references/accounts.md).
+- **Surge** (verdict `surge`, a `SURGE` line in `budget`): one of your own accounts whose week would lapse unused at
+  normal pace. It is picked first and used hard (each 5h window down to 5%). When you see it, send the real reviews,
+  panels, audits and side tasks you would do anyway through `delegate run --group auto` now, instead of built-in
+  subagents; never invent work to spend it. Details:
+  [references/accounts.md](references/accounts.md#surge-use-it-or-lose-it).
 - `--target` names targets explicitly (at most 6; repeat one to run it twice); a named target is tried even when
   `blocked`, except another person's account.
 
