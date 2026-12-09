@@ -1469,6 +1469,16 @@ class Wait(unittest.TestCase):
         self.assertEqual(cli.fail_class("FAIL agy:personal: Authentication required"), "logged out")
         self.assertEqual(cli.fail_class("FAIL codex:personal: You have hit your limit"), "quota")
 
+    def test_a_question_back_is_not_an_answer(self):
+        for text, asked in (("I need to use Bash to read the repository. May I proceed?\n", True),
+                            ("VERDICT: REAL\nWhy was it ever allowed?\n", False),
+                            ("Four.\n", False),
+                            ("A long review. " * 40 + "Should this be split?\n", False)):
+            with open(f"{self.dir}/a.md", "w") as f:
+                f.write(text)
+            self.assertEqual(cli.only_asked(f"{self.dir}/a.md"), asked, text[:40])
+        self.assertEqual(cli.fail_class("FAIL claude:work: no answer, only a question (1.md)"), "no answer")
+
 
 if __name__ == "__main__":
     unittest.main()
