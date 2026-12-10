@@ -105,6 +105,9 @@ here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || unsupported "$here/nodelegate/delegate missing or not executable"
 export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
 unset DELEGATE_SHARED_OK
+# A CLI that is not installed is not a failed run of it: say so (delegate-cli then tries another target, and the
+# account is not held as logged out).
+command -v "$tool" >/dev/null || { echo "FAIL $target: $tool is not installed (not on PATH)" >&2; exit 127; }
 if [[ -z $model && -z $shared && $tool != claude ]]; then
   # The newest models the account lists, then the static list; models refused this week left out (models.py).
   # shellcheck disable=SC2086  # the static list is space-separated words

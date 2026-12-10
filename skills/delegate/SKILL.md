@@ -61,9 +61,12 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   that is logged out or not set up here is never picked, and a run that finds one logged out marks it so (for 6 hours,
   or 30 minutes when the CLI said only 401, 403, unauthorized or unauthenticated, and not that the login is gone;
   the hold covers every target sharing that login, such as agy and agy-claude; `budget --fresh` clears it). A run
-  whose account hits its limit voids that reading, and a lone picked read-only run that hit its limit or found
-  the shared account busy then moves once to the next candidate (`delegate wait` shows `(after <target> quota)` or
-  `(after <target> busy)`); `--target`, `--write`, `--chain` and panels never move. A Claude
+  whose account hits its limit voids that reading, and a lone picked read-only run that hit its limit, found
+  the shared account busy, could not sign in, or found its CLI not installed then moves once to the next candidate
+  (`delegate wait` shows `(after <target> quota)`, `busy`, `logged out` or `not installed`; with no other candidate
+  it ends `(no other usable target: use your built-in subagents ...)`); `--target`, `--write`, `--chain` and
+  panels never move. A CLI that is not on PATH reads as `not set up` (with the CLI named), and a probe that says
+  nothing for 45 seconds reads as `error: <cli> did not answer in time`, read again by the next run. A Claude
   Code session's own personal account (`~/.claude`, `~/.claude-per2`) is never picked: use the Agent tool for that. A
   work (Vertex) Claude session, or a Codex or agy caller, can't tell its own account and may get it; Codex and agy
   callers get another family first. `budget` rows name the model each would run.

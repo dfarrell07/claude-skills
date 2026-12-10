@@ -5,6 +5,7 @@ import subprocess
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -466,8 +467,9 @@ class Probes(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.saved = b.HOME, b.run, b.SAFE_MODE[0], dict(b.PROBE_STATS), b.kick
+        self.saved = b.HOME, b.run, b.SAFE_MODE[0], dict(b.PROBE_STATS), b.kick, b.shutil.which
         b.HOME = self.tmp
+        b.shutil.which = lambda tool: f"/stub/{tool}"  # the CLIs are stubs: this machine may have none of them
         self.kicks = []
         b.kick = lambda *a, **k: self.kicks.append(a)  # an unstarted pool would start a real agy run
         b.PROBE_STATS.clear()
@@ -480,6 +482,7 @@ class Probes(unittest.TestCase):
         b.PROBE_STATS.clear()
         b.PROBE_STATS.update(self.saved[3])
         b.kick = self.saved[4]
+        b.shutil.which = self.saved[5]
         shutil.rmtree(self.tmp)
 
     def reply(self):
@@ -576,6 +579,31 @@ class Probes(unittest.TestCase):
         self.assertFalse(b.reusable(c, stamp, 0), "no reuse asked")
         self.assertFalse(b.reusable({**c, "by_run": False}, stamp, 30), "only a run's own reading")
         self.assertEqual(b.SHARED_RUN_REUSE, 30)
+
+    def test_a_cli_that_is_not_installed_reads_as_not_set_up(self):
+        b.shutil.which = lambda tool: None
+        os.environ["ANTHROPIC_VERTEX_PROJECT_ID"] = "proj"
+        self.addCleanup(os.environ.pop, "ANTHROPIC_VERTEX_PROJECT_ID", None)
+        b.run = lambda *a, **k: self.fail("no CLI to run")
+        for t in ("claude:personal", "claude:work", "codex:personal", "agy:personal", "agy-claude:personal"):
+            got = b.collect(t, NOW)
+            self.assertTrue(got.startswith("not set up (") and "not found on PATH" in got, (t, got))
+            self.assertTrue(got.startswith(b.LOGIN_PROBLEMS))  # not an error: no new read within 60 s
+        b.shutil.which = lambda tool: "/stub/claude" if tool == "claude" else None
+        self.assertTrue(b.collect("claude:work", NOW).startswith("no quota"))
+
+    def test_a_probe_that_hangs_is_a_timeout_not_an_empty_reply(self):
+        hang = [sys.executable, "-c", "import time; time.sleep(30)"]
+        start = time.time()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            b.run(hang, timeout=1)
+        self.assertLess(time.time() - start, 10)
+        said = [sys.executable, "-c", "import time; print('partial', flush=True); time.sleep(30)"]
+        self.assertEqual(b.run(said, timeout=1), "partial\n")  # what it did say is still the reading
+        b.run = lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("claude", 45))
+        for t, tool in (("claude:personal2", "claude"), ("agy:personal", "agy")):
+            got = b.collect(t, NOW)
+            self.assertEqual(got, f"error: {tool} did not answer in time", got)
 
     def test_a_probe_with_no_figures_leaves_no_stats_behind(self):
         b.PROBE_STATS[("claude", "personal2")] = {"total_cost_usd": 9}

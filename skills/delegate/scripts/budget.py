@@ -11,6 +11,7 @@ import json
 import math
 import re
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -372,11 +373,16 @@ def kill_group(proc):
         pass
 
 
+PROBE_TIMEOUT = 45  # seconds: a Claude usage probe takes about one; past this the account reads as not answering
+
+
 def run(cmd, env=None, timeout=90, stop=None, cwd=None):
-    """stdout and stderr together, up to the first line containing `stop` or until `timeout` seconds."""
+    """stdout and stderr together, up to the first line containing `stop` or until `timeout` seconds. A command that
+    said nothing by then raises TimeoutExpired; one that said something gives that."""
     proc = subprocess.Popen(cmd, env=child_env(env), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
-    watchdog = threading.Timer(timeout, kill_group, [proc])
+    expired = threading.Event()
+    watchdog = threading.Timer(timeout, lambda: (expired.set(), kill_group(proc)))
     watchdog.start()
     out = []
     try:
@@ -388,6 +394,8 @@ def run(cmd, env=None, timeout=90, stop=None, cwd=None):
         watchdog.cancel()
         kill_group(proc)
         proc.wait()
+    if expired.is_set() and not out:
+        raise subprocess.TimeoutExpired(cmd, timeout)
     return "".join(out)
 
 
@@ -468,15 +476,15 @@ def claude(account, now):
     key, stats, start = ("claude", account), {}, time.monotonic()
     PROBE_STATS.pop(key, None)
     lean = SAFE_MODE[0]
-    out = run(LEAN_PROBE if lean else CLAUDE_PROBE, env, cwd=d)
+    out = run(LEAN_PROBE if lean else CLAUDE_PROBE, env, timeout=PROBE_TIMEOUT, cwd=d)
     if lean and "unknown option" in out.lower() and "--safe-mode" in out:  # an older claude: no request was made
         SAFE_MODE[0], lean = False, False
-        out = run(CLAUDE_PROBE, env, cwd=d)
+        out = run(CLAUDE_PROBE, env, timeout=PROBE_TIMEOUT, cwd=d)
     got = parse_claude_probe(out, stats)
     if lean and isinstance(got, str) and got.startswith(LOGIN_PROBLEMS):
         # --safe-mode may hide the login this claude reads (never cached or held on its word): ask the plain probe
         stats.clear()
-        out = run(CLAUDE_PROBE, env, cwd=d)
+        out = run(CLAUDE_PROBE, env, timeout=PROBE_TIMEOUT, cwd=d)
         got = parse_claude_probe(out, stats)
         if not isinstance(got, str):
             SAFE_MODE[0] = False  # it was the flag: no more --safe-mode in this process
@@ -722,8 +730,12 @@ def invalidate(target):
 def collect(target, now):
     """-> [Pool] or a status string."""
     t = TARGETS[target]
+    if not shutil.which(t.tool):  # a login problem, not an error: no new read within a minute, and the way out is named
+        return f"not set up ({t.tool} not found on PATH)"
     try:
         return {"claude": claude, "codex": codex, "agy": agy}[t.tool](t.account, now)
+    except subprocess.TimeoutExpired:  # run() killed a probe that said nothing; the next run reads it again
+        return f"error: {t.tool} did not answer in time"
     except Exception as e:  # one broken CLI must not hide the others
         return f"error: {type(e).__name__}: {str(e)[:80]}"
 
