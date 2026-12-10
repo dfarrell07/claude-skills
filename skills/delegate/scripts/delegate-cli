@@ -728,7 +728,8 @@ def alive(rundir):
         return False
     try:
         with open(f"{rundir}/plan.json") as f:
-            pid = json.load(f).get("pid")
+            plan = json.load(f)
+        pid, plan_started = plan.get("pid"), plan.get("started")
     except (OSError, ValueError):
         return True
     if not pid:
@@ -739,10 +740,31 @@ def alive(rundir):
         return False
     except PermissionError:  # a process of another user: still judged by what it is
         pass
-    return is_supervisor(pid, rundir)
+    return is_supervisor(pid, rundir, plan_started)
 
 
-def is_supervisor(pid, rundir):
+def exec_pending(pid, started):
+    """Whether a live pid whose command line is empty may still be the supervisor being exec'd: not a zombie, not a
+    kernel thread (which a reused pid can be), and not older than the run (`started`, epoch seconds)."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rpartition(")")[2].split()
+        state, ppid, flags, ticks = fields[0], int(fields[1]), int(fields[6]), int(fields[19])
+    except (OSError, IndexError, ValueError):
+        return True
+    if state == "Z" or ppid == 2 or flags & 0x00200000:  # exited and unreaped; kernel thread (PF_KTHREAD)
+        return False
+    if started:
+        try:
+            with open("/proc/stat") as f:
+                boot = next(int(x.split()[1]) for x in f if x.startswith("btime "))
+            return boot + ticks / os.sysconf("SC_CLK_TCK") >= started - 2  # a process older than the run is a stranger
+        except (OSError, StopIteration, ValueError):
+            return True
+    return True
+
+
+def is_supervisor(pid, rundir, started=None):
     """A live pid is this run's supervisor, not a stranger that got the number after a reboot: where /proc exists, its
     command line must be `_supervise <rundir>`; elsewhere (macOS) the pid alone has to do."""
     if not os.path.isdir("/proc/self"):
@@ -754,12 +776,8 @@ def is_supervisor(pid, rundir):
         return False
     except OSError:
         return True
-    if not any(args):  # empty while the process is being exec'd: not known yet, unless it has exited and awaits reaping
-        try:
-            with open(f"/proc/{pid}/stat") as f:
-                return f.read().rpartition(")")[2].split()[0] != "Z"
-        except (OSError, IndexError):
-            return True
+    if not any(args):  # empty while the process is being exec'd, or for a kernel thread or a zombie
+        return exec_pending(pid, started)
     return "_supervise" in args and any(os.path.realpath(x) == os.path.realpath(rundir) for x in args if x)
 
 
@@ -934,6 +952,8 @@ def why_none(group, now, exclude_agy, exclude_shared):
             left[t] = "agy has no read-only mode"
         elif exclude_shared and b.TARGETS[t].other:
             left[t] = "another person's account: not for --write or content not confirmed yours"
+        elif left_out(t, own, exclude_agy, exclude_shared, ()):
+            left[t] = "another person's account with no owner-first rule: only when named"
     read = {r["target"]: r["why"] or r["verdict"] for r in b.rows([t for t in targets if t not in left], now)}
     parts = [f"{t}: left out ({left[t]})" if t in left else f"{t}: {read[t]}" for t in targets if t in left or t in read]
     return "; ".join(parts) or "none set up on this machine"
@@ -1237,9 +1257,11 @@ def fail_class(line):
         return "logged out"
     if line.startswith("unsupported: "):
         return "unsupported"
+    if re.match(r"FAIL \S+: local install fault: ", line):  # a broken install, whatever words its paths contain
+        return "install"
     if "exited 124" in low:  # delegate.sh's line for a run its timeout killed
         return "timeout"
-    if "is not installed (not on path)" in low:  # delegate.sh's line for a tool missing from PATH
+    if re.match(r"FAIL \S+: \S+ is not installed \(not on PATH\)$", line):  # delegate.sh's line for a missing tool
         return "missing"
     for key, cls in (("logged out", "logged out"), ("authentication", "logged out"), ("not logged in", "logged out"),
                      ("hit your limit|usage limit|rate limit|quota", "quota"),  # not the bare word "limit"
