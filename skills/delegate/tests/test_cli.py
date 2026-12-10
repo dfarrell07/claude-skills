@@ -538,6 +538,35 @@ class Alive(unittest.TestCase):
             self.assertFalse(cli.alive(self.tmp))
 
     @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_an_empty_command_line_is_no_supervisor_if_a_kernel_thread_or_older_than_the_run(self):
+        pid, real = os.getpid(), open  # the test's own pid: live, whatever /proc is made to say about it
+        with open("/proc/stat") as f:
+            boot = next(int(x.split()[1]) for x in f if x.startswith("btime "))
+        hz = os.sysconf("SC_CLK_TCK")
+
+        def fake(state="S", ppid=1, flags=0, born=None):
+            ticks = int(((born if born is not None else time.time()) - boot) * hz)
+            return f"{pid} (x y) {state} {ppid} 0 0 0 0 {flags} " + "0 " * 12 + f"{ticks} 0\n"
+
+        def judged(stat, started=None):
+            def opener(path, *a, **k):
+                if str(path) == f"/proc/{pid}/cmdline":
+                    return real(os.devnull, *a, **k)
+                if str(path) == f"/proc/{pid}/stat":
+                    return io.StringIO(stat)
+                return real(path, *a, **k)
+            with unittest.mock.patch("builtins.open", opener):
+                return cli.is_supervisor(pid, self.tmp, started)
+        now = time.time()
+        self.assertTrue(judged(fake(), now - 5))  # being exec'd, as old as the run
+        self.assertTrue(judged(fake()))  # no start time to compare
+        self.assertFalse(judged(fake("S", 2, 0x00200040), now))  # a kernel thread: parent kthreadd, PF_KTHREAD
+        self.assertFalse(judged(fake("S", 1, 0x00200040), now))
+        self.assertFalse(judged(fake("S", 2, 0), now))
+        self.assertFalse(judged(fake("Z"), now))
+        self.assertFalse(judged(fake(born=now - 3600), now))  # began an hour before the run: a reused pid
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
     def test_a_live_pid_is_the_supervisor_only_if_its_command_line_says_so(self):
         self.plan(self.start("_supervise", self.tmp).pid)
         self.assertTrue(cli.alive(self.tmp))
@@ -663,6 +692,14 @@ class Retry(unittest.TestCase):
         self.assertEqual(self.held["codex:personal"][1], b.UNUSABLE_HOLD)  # the first result is not seen by the supervisor
         self.assertEqual(self.picks[0][1]["skip"], {"codex:personal"})
 
+    def test_only_delegates_own_lines_classify_as_missing_or_install_fault(self):
+        for line, cls in (("FAIL codex:work: codex is not installed (not on PATH)", "missing"),
+                          ("FAIL codex:work: ...the docs say tool is not installed (not on PATH)", "other"),
+                          ("FAIL agy:personal: local install fault: /home/busy/quota/authentication shims missing", "install"),
+                          ("note: local install fault: /x has a quota", "quota"),
+                          ("FAIL codex:work: ...You have hit your limit", "quota")):
+            self.assertEqual(cli.fail_class(line), cls, line)
+
     def test_a_missing_cli_moves_on(self):
         self.results["codex:personal"]["line"] = "FAIL codex:personal: codex is not installed (not on PATH)"
         res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
@@ -683,7 +720,7 @@ class Retry(unittest.TestCase):
         res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
         self.assertFalse(res["ok"])
         self.assertEqual((self.picks, self.held, self.voided), ([], {}, []))
-        self.assertEqual(cli.fail_class(res["line"]), "other")
+        self.assertEqual(cli.fail_class(res["line"]), "install")
 
     def test_an_unsupported_account_is_held_and_ends_with_the_hint_when_nothing_else_is_left(self):
         self.results["codex:personal"]["line"] = "unsupported: codex x"
@@ -1750,6 +1787,7 @@ class Refusals(unittest.TestCase):
         self.assertIn("agy:personal: left out (agy has no read-only mode)", why)
         self.assertIn("claude:personal: left out (this session's own account)", why)
         self.assertIn("codex:personal: blocked: out", why)
+        self.assertIn("agy:personal2: left out", why)  # no owner-first rule: only when named
         self.assertEqual(asked, ["codex:personal"])  # nothing left out is read
         del asked[:]
         plain = cli.why_none("personal", NOW, False, False)
@@ -1971,7 +2009,7 @@ class Sweep(unittest.TestCase):
         killed = self.run_dir("killed", plan={"pid": self.dead_pid})
         starting = self.run_dir("starting")  # no plan yet
         live = self.run_dir("live", plan={"pid": os.getpid()})
-        with unittest.mock.patch.object(cli, "is_supervisor", lambda pid, rundir: pid == os.getpid()):
+        with unittest.mock.patch.object(cli, "is_supervisor", lambda pid, rundir, *a: pid == os.getpid()):
             cli.sweep()
         self.assertFalse(os.path.exists(f"{killed}/src"))
         self.assertTrue(os.path.exists(f"{starting}/src"))
