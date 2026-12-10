@@ -754,6 +754,12 @@ def is_supervisor(pid, rundir):
         return False
     except OSError:
         return True
+    if not any(args):  # empty while the process is being exec'd: not known yet, unless it has exited and awaits reaping
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rpartition(")")[2].split()[0] != "Z"
+        except (OSError, IndexError):
+            return True
     return "_supervise" in args and any(os.path.realpath(x) == os.path.realpath(rundir) for x in args if x)
 
 
@@ -918,17 +924,18 @@ def only_asked(path):
 
 
 def why_none(group, now, exclude_agy, exclude_shared):
-    """Why each target of the group went unpicked: what its reading says, or that this run leaves it out."""
-    parts = []
-    for r in b.rows(b.here(b.group_targets(group)), now):
-        t = b.TARGETS[r["target"]]
-        if exclude_agy and t.tool == "agy":
-            why = "left out (agy has no read-only mode)"
-        elif exclude_shared and t.other:
-            why = "left out (another person's account: not for --write or content not confirmed yours)"
-        else:
-            why = r["why"] or r["verdict"]
-        parts.append(f"{r['target']}: {why}")
+    """Why each target of the group went unpicked: what its reading says, or that this run leaves it out. A left-out
+    target is named without a reading (a reading is a probe on the account)."""
+    own, targets, left = b.caller()[1], b.here(b.group_targets(group)), {}
+    for t in targets:
+        if t == own:
+            left[t] = "this session's own account"
+        elif exclude_agy and b.TARGETS[t].tool == "agy":
+            left[t] = "agy has no read-only mode"
+        elif exclude_shared and b.TARGETS[t].other:
+            left[t] = "another person's account: not for --write or content not confirmed yours"
+    read = {r["target"]: r["why"] or r["verdict"] for r in b.rows([t for t in targets if t not in left], now)}
+    parts = [f"{t}: left out ({left[t]})" if t in left else f"{t}: {read[t]}" for t in targets if t in left or t in read]
     return "; ".join(parts) or "none set up on this machine"
 
 
@@ -1396,9 +1403,12 @@ def run_retrying(rundir, i, target, plan):
         b.invalidate(target)  # the next read of this account is a new one
     elif cls != "busy":
         record_unusable([res], now)  # the first result is replaced below: the supervisor never sees it
+    skip = {target}
+    if cls == "missing":  # every account of that CLI fails the same way
+        skip = {x for x in b.TARGETS if b.TARGETS[x].tool == b.TARGETS[target].tool}
     try:
         more, _ = pick_for_run(plan["group"], 0, now, again["exclude_agy"], False,
-                               again["guessed"], plan.get("effort"), skip={target})
+                               again["guessed"], plan.get("effort"), skip=skip)
     except Exception:  # choosing again must not hide the first failure
         return res
     if not more or STOPPING.is_set():

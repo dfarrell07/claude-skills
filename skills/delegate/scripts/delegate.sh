@@ -62,6 +62,8 @@ model=${DELEGATE_MODEL:-} effort=${DELEGATE_EFFORT:-} write=${DELEGATE_WRITE:-}
 [[ -z $shared || ! $effort =~ ^(high|xhigh|max)$ ]] || effort=medium  # and no more than medium effort
 [[ -z $effort || $effort =~ ^(low|medium|high|xhigh|max)$ ]] || { echo "bad DELEGATE_EFFORT: $effort" >&2; exit 2; }
 unsupported() { echo "unsupported: $target ($1)" >&2; exit 2; }
+# The install itself is broken (not this account): delegate-cli must not move to another account or hold this one.
+install_fault() { echo "FAIL $target: local install fault: $1" >&2; exit 2; }
 need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
 
 # Defaults per target (see references/models.md for what each account can use).
@@ -102,7 +104,7 @@ export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
 # Agents commit and tag unsigned: no one is there to touch a signing key.
 export GIT_CONFIG_PARAMETERS="'commit.gpgsign=false' 'tag.gpgsign=false'"
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
-[[ -x $here/nodelegate/delegate ]] || unsupported "$here/nodelegate/delegate missing or not executable"
+[[ -x $here/nodelegate/delegate ]] || install_fault "$here/nodelegate/delegate missing or not executable"
 export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
 unset DELEGATE_SHARED_OK
 # A CLI that is not installed is not a failed run of it: say so (delegate-cli then tries another target, and the
@@ -169,7 +171,7 @@ case $tool in
     need_dir "$dir"
     # Never a browser: a logged-out agy opens a sign-in page on every run (see nobrowser/xdg-open).
     nobrowser=$here/nobrowser
-    [[ -x $nobrowser/xdg-open && -x $nobrowser/open ]] || unsupported "$nobrowser shims missing or not executable"
+    [[ -x $nobrowser/xdg-open && -x $nobrowser/open ]] || install_fault "$nobrowser shims missing or not executable"
     # Empty, not unset: an unset WAYLAND_DISPLAY makes libwayland fall back to wayland-0 (GNOME's live display).
     unset DISPLAY
     export WAYLAND_DISPLAY='' BROWSER=$nobrowser/xdg-open PATH=$nobrowser:$PATH

@@ -592,6 +592,14 @@ class Probes(unittest.TestCase):
         b.shutil.which = lambda tool: "/stub/claude" if tool == "claude" else None
         self.assertTrue(b.collect("claude:work", NOW).startswith("no quota"))
 
+    def test_a_claude_probe_waits_at_most_the_probe_timeout(self):
+        seen = []
+        b.run = lambda cmd, env=None, timeout=90, stop=None, cwd=None: seen.append(timeout) or ""
+        b.collect("claude:personal2", NOW)
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {b.PROBE_TIMEOUT})
+        self.assertEqual(b.PROBE_TIMEOUT, 45)
+
     def test_a_probe_that_hangs_is_a_timeout_not_an_empty_reply(self):
         hang = [sys.executable, "-c", "import time; time.sleep(30)"]
         start = time.time()
