@@ -122,7 +122,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
 
       - name: Run skillsaw
-        uses: stbenjam/skillsaw@c85a25ebbde5a9e8b4cae8f7854dbf7e36e59dfa  # v0.11.4
+        uses: stbenjam/skillsaw@b11cf99c18ee5b1b2cb3156094b1a7d39fa0f1c7  # v0.23.0
 
   markdown-link-check:
     name: Markdown Links
