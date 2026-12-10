@@ -66,7 +66,8 @@ the `delegate` command works in Claude, Codex and agy sessions. Runs start in
 the background in a snapshot of the repository (no git-ignored files, no edits
 to your tree) and print a run directory; results stay in files. `--group` keeps
 work and personal content apart, `--diverse N` asks N model families at once,
-and a shared account is used only while its owner has room.
+and a shared account is used only while its owner has room (for work, only
+quota that would otherwise lapse).
 
 ```text
 delegate budget                       # who has room now and when each pool resets

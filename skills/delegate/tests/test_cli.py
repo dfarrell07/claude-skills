@@ -150,9 +150,9 @@ class Pick(unittest.TestCase):
         b.machine_profile = lambda: "personal"
         cli.slot_held = lambda t: False
         self.shared = (True, "shared: fine")
-        cli.shared_ok = lambda t, now: self.shared
+        cli.shared_ok = lambda t, now, *a, **k: self.shared
         self.early = False  # whether the shared account is early in its week
-        b.spare_possible = lambda t, c, now: self.early and b.TARGETS[t].shared and b.available(t)
+        b.spare_possible = lambda t, c, now, *a: self.early and b.TARGETS[t].shared and b.available(t)
         self.as_caller("claude", "claude:personal")
 
     def tearDown(self):
@@ -233,7 +233,7 @@ class Pick(unittest.TestCase):
 
     def test_shared_account_read_as_unavailable_is_not_reread_at_once(self):
         calls = []
-        cli.shared_ok = lambda t, now: calls.append(t) or (True, "")
+        cli.shared_ok = lambda t, now, *a, **k: calls.append(t) or (True, "")
         self.readings([row("agy:personal"), row("claude:personal2", "logged out: x", age=60)])
         self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "agy:personal"])
         self.assertEqual(calls, [])
@@ -255,11 +255,22 @@ class Pick(unittest.TestCase):
         b.machine_profile = lambda: "work"
         self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:work"], "never on a work machine")
 
-    def test_late_in_its_week_the_shared_account_takes_work_content_without_priority(self):
-        self.readings([row("codex:work", "metered", None), row("claude:personal2")])
-        self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:work"])
+    def test_work_content_reaches_the_shared_account_only_when_it_has_spare_quota(self):
+        self.cache["claude:personal2"]["at"] = NOW.timestamp() - 3600  # read an hour ago
+        read = []
+        cli.shared_ok = lambda t, now, *a, **k: read.append(t) or (True, "shared: fine")
         self.readings([row("claude:personal2")])
-        self.assertEqual(cli.pick("work", 0, NOW)[0], ["claude:personal2"])
+        got, notes = cli.pick("work", 0, NOW)
+        self.assertEqual((got, read), ([], []), "kept for its owner, and not read again to learn that")
+        self.assertIn("skipped claude:personal2: no spare quota for work content", " ".join(notes))
+        self.cache["claude:personal2"]["at"] = NOW.timestamp() - 4 * 3600  # a week can reset early
+        cli.pick("work", 0, NOW)
+        self.assertEqual(read, ["claude:personal2"], "an old reading is taken again")
+        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["claude:personal2"], "personal content: as before")
+        self.early = True
+        self.readings([row("codex:work", "metered", None), row("claude:personal2", "spare")])
+        self.assertEqual(cli.pick("work", 0, NOW)[0], ["claude:personal2"], "spare quota lapses unless used")
+        self.assertEqual(cli.pick("work", 0, NOW, careful=True)[0], ["codex:work"])
 
     def test_a_spare_account_goes_first_but_a_panel_keeps_its_families(self):
         self.early = True
@@ -309,15 +320,15 @@ class Pick(unittest.TestCase):
     def test_a_never_read_shared_account_is_read_before_it_goes_first(self):
         for early, first in ((False, "agy:personal"), (True, "claude:personal2")):
             self.cache.clear()
-            cli.shared_ok = lambda t, now: self.cache.update({t: {"at": now.timestamp(), "pools": []}}) or (True, "")
-            b.spare_possible = lambda t, c, now: bool(c) and early and b.TARGETS[t].shared
+            cli.shared_ok = lambda t, now, *a, **k: self.cache.update({t: {"at": now.timestamp(), "pools": []}}) or (True, "")
+            b.spare_possible = lambda t, c, now, *a: bool(c) and early and b.TARGETS[t].shared
             self.readings([row("agy:personal", r=2), row("claude:personal2")])
             self.assertEqual(cli.pick("personal", 0, NOW)[0], [first], f"early={early}")
 
     def test_no_read_for_priority_on_a_careful_or_private_run(self):
         self.cache.clear()
         asked = []
-        cli.shared_ok = lambda t, now: asked.append(t) or (True, "")
+        cli.shared_ok = lambda t, now, *a, **k: asked.append(t) or (True, "")
         self.readings([row("agy:personal", r=2), row("claude:personal2")])
         cli.pick("personal", 0, NOW, careful=True)
         cli.pick("personal", 0, NOW, exclude_shared=True)
@@ -325,7 +336,7 @@ class Pick(unittest.TestCase):
 
     def test_a_busy_shared_account_is_skipped_unread(self):
         asked = []
-        cli.shared_ok = lambda t, now: asked.append(t) or (True, "")
+        cli.shared_ok = lambda t, now, *a, **k: asked.append(t) or (True, "")
         self.early = True
         self.readings([row("agy:personal", r=2), row("claude:personal2")])
         cli.slot_held = lambda t: True
@@ -335,7 +346,7 @@ class Pick(unittest.TestCase):
     def test_work_machine_never_offers_another_persons_accounts(self):
         b.machine_profile = lambda: "work"
         calls = []
-        cli.shared_ok = lambda t, now: calls.append(t) or (True, "")
+        cli.shared_ok = lambda t, now, *a, **k: calls.append(t) or (True, "")
         self.readings([row("agy:personal"), row("agy:personal2", r=0.1), row("claude:personal2", "unread: x")])
         self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal"] * 3)
         self.assertEqual(calls, [])
@@ -738,8 +749,8 @@ class WorkDelegation(unittest.TestCase):
     def setUp(self):
         self.saved = b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible, cli.know_shared
         cli.slot_held = lambda t: False
-        b.spare_possible = lambda t, c, now: False
-        cli.know_shared = lambda targets, now: {}  # else this machine's cache decides whether a shared account is read
+        b.spare_possible = lambda t, c, now, *a: False
+        cli.know_shared = lambda targets, now, work=False: {}  # else this machine's cache decides whether a shared account is read
         self.facts = {"profile": "personal"}
         b.machine_facts = lambda: self.facts
         b.caller = lambda: ("claude", "claude:personal")
@@ -751,6 +762,8 @@ class WorkDelegation(unittest.TestCase):
         b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible, cli.know_shared = self.saved
 
     def test_without_work_accounts_work_goes_to_personal_accounts_and_only_the_shared_one_of_another_persons(self):
+        self.assertEqual(set(cli.pick("work", 6, NOW)[0]), {"agy:personal", "codex:personal"}, "nothing spare")
+        b.spare_possible = lambda t, c, now, *a: b.TARGETS[t].shared
         got, _ = cli.pick("work", 6, NOW)
         # never claude:personal (own), never another person's account without an owner-first rule
         self.assertEqual(set(got), {"agy:personal", "codex:personal", "claude:personal2"})
@@ -811,7 +824,7 @@ class WorkDelegation(unittest.TestCase):
     def test_a_guessed_group_never_reaches_another_persons_account(self):
         saved = cli.shared_ok
         self.addCleanup(setattr, cli, "shared_ok", saved)
-        cli.shared_ok = lambda t, now: (True, "owner idle")
+        cli.shared_ok = lambda t, now, *a, **k: (True, "owner idle")
         got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=True)
         self.assertFalse([t for t in got if b.TARGETS[t].other], got)
         got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=False)
@@ -955,7 +968,7 @@ class AutoGroup(unittest.TestCase):
         saved = b.caller, b.rows
         self.addCleanup(lambda: (setattr(b, "caller", saved[0]), setattr(b, "rows", saved[1])))
         self.addCleanup(setattr, cli, "shared_ok", cli.shared_ok)
-        cli.shared_ok = lambda t, now: (False, "owner active")  # never this machine's own cache or account
+        cli.shared_ok = lambda t, now, *a, **k: (False, "owner active")  # never this machine's own cache or account
         b.caller = lambda: ("claude", "claude:personal")
         b.rows = lambda targets, now, *a, **k: [r for r in (row("codex:work", "metered"), row("claude:work", "metered"))
                                                 if r["target"] in targets]
@@ -1328,7 +1341,7 @@ class NudgeFixture:
         self.verdicts = {"claude:personal": ("hold", 0.55, "week"), "agy:personal": ("ok", 1.2, "week"),
                          "codex:personal": ("hold", 0.7, "30d"), "codex:work": ("metered", None, ""),
                          "claude:work": ("metered", None, "")}
-        b.judge = lambda t, pools, now, own=None, learned=None: self.verdicts[t]
+        b.judge = lambda t, pools, now, own=None, learned=None, work=False: self.verdicts[t]
 
     def tearDown(self):
         b.caller, b.load_cache, b.judge, b.machine_profile = self.saved
@@ -2002,9 +2015,9 @@ class SharedReads(unittest.TestCase):
         b.caller = lambda: ("claude", "claude:personal")
         b.machine_profile = lambda: "personal"
         cli.slot_held = lambda t: False
-        b.spare_possible = lambda t, c, now: False
+        b.spare_possible = lambda t, c, now, *a: False
         self.reads, self.cache, self.verdicts = [], {}, {}
-        cli.shared_ok = lambda t, now, *a: self.reads.append(t) or (True, "ok")
+        cli.shared_ok = lambda t, now, *a, **k: self.reads.append(t) or (True, "ok")
         b.load_cache = lambda: self.cache
         b.rows = lambda targets, now, *a, **k: [row(t, self.verdicts.get(t, "ok")) for t in targets]
 
@@ -2013,9 +2026,9 @@ class SharedReads(unittest.TestCase):
         b.rows = lambda targets, now, *a, **k: got.append(k) or [row("claude:personal2", "spare")]
         cli.shared_ok = self.saved[5]
         self.assertEqual(cli.shared_ok("claude:personal2", NOW), (True, "spare"))
-        self.assertEqual(got[-1], {"probe_shared": ["claude:personal2"], "reuse": b.SHARED_PROBE_MAX_AGE})
+        self.assertEqual(got[-1], {"probe_shared": ["claude:personal2"], "reuse": b.SHARED_PROBE_MAX_AGE, "work": False})
         self.assertTrue(cli.owner_ok("claude:personal2", NOW)[0])
-        self.assertEqual(got[-1], {"probe_shared": ["claude:personal2"], "reuse": b.SHARED_RUN_REUSE})
+        self.assertEqual(got[-1], {"probe_shared": ["claude:personal2"], "reuse": b.SHARED_RUN_REUSE, "work": False})
         self.assertEqual(b.SHARED_RUN_REUSE, 30)
 
     def test_owner_ok_judges_the_owner_first_verdict(self):
@@ -2041,7 +2054,7 @@ class SharedReads(unittest.TestCase):
         self.addCleanup(setattr, b, "unmade", b.unmade)
         b.unmade = lambda t: False  # ~/.claude-per2 exists on this machine
         week = b.Pool("week", 90.0, b.WEEK, NOW + timedelta(days=6))
-        cli.shared_ok = lambda t, now, *a: self.reads.append(t) or self.cache.update(
+        cli.shared_ok = lambda t, now, *a, **k: self.reads.append(t) or self.cache.update(
             {t: {"at": NOW.timestamp(), "pools": b.to_json([week]), "by_run": True}}) or (True, "spare")
         self.assertEqual(self.first("work"), [t])
         self.assertEqual(self.reads, [t], "read once to learn its week")
@@ -2159,7 +2172,7 @@ esac
         self.rundir = f"{self.tmp}/run"
         os.makedirs(self.rundir)
         self.plan = {"chain": False, "targets": ["claude:personal"], "write": False, "workdir": self.tmp,
-                     "keep_model": True}
+                     "keep_model": True, "group": "personal"}
         self.slot = None
 
     def run_one(self, mode, target="claude:personal"):
@@ -2206,7 +2219,7 @@ esac
         self.assertEqual(cli.fail_class(res["line"]), "busy")
         with unittest.mock.patch.object(b, "available", lambda t: True), \
                 unittest.mock.patch.object(cli, "take_slot", lambda t: lock), \
-                unittest.mock.patch.object(cli, "owner_ok", lambda t, now: reads.append(t) or (False, "owner active")):
+                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: reads.append(t) or (False, "owner active")):
             res = self.run_one("ok", t)
         self.assertEqual(res["line"], f"FAIL {t}: not started: owner active")
         self.assertEqual(cli.fail_class(res["line"]), "shared")
@@ -2215,7 +2228,7 @@ esac
         lock = open(f"{self.tmp}/slot", "w")
         with unittest.mock.patch.object(b, "available", lambda t: True), \
                 unittest.mock.patch.object(cli, "take_slot", lambda t: lock), \
-                unittest.mock.patch.object(cli, "owner_ok", lambda t, now: (True, "")):
+                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, "")):
             res = self.run_one("shared", t)
         self.assertTrue(res["ok"])
         self.assertTrue(res["line"].endswith("VERDICT: shared=1"), res["line"])

@@ -81,8 +81,8 @@ Targets: agy:personal agy:personal2 agy-claude:personal codex:personal claude:pe
   Claude runs stop at $3 each (DELEGATE_MAX_USD lowers it).
 Surge: one of your own accounts whose week would lapse unused at normal pace is picked first
   (--write and high effort still try work accounts first) and used hard.
-Spare: claude:personal2 (never on a work machine) is tried first for the first five days of its
-  week, work content included, while its owner is idle; a share of the week stays theirs.
+Spare: claude:personal2 (never on a work machine) is for personal projects first. Work content gets
+  it only while its week is behind an even pace over working hours; delegate decides, never ask.
 
 Children start in a snapshot of the current git repository (tracked and untracked files, not
 ignored ones), so their edits land in the snapshot, not your tree; outside a repository they
@@ -134,6 +134,7 @@ USABLE = ("surge", "spare", "ok", "metered", "stale", "hold")
 FAMILY_ORDER = {"claude": ["gemini", "gpt", "claude"], "codex": ["claude", "gemini", "gpt"],
                 "agy": ["claude", "gpt", "gemini"], "other": ["gemini", "gpt", "claude"]}
 SHARED_RECHECK = 600  # seconds: a shared account read as unavailable is not read again sooner by automatic picks
+SHARED_WORK_REREAD = 3 * 3600  # seconds: how long an "on track" reading keeps work content off it unread
 METERED_MAX = 2  # org-billed runs per call: no quota stops them, so the count does
 CLI_FAMILY = {"agy": "gemini", "codex": "gpt"}
 
@@ -168,10 +169,10 @@ def slot_held(target):
     return False
 
 
-def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE):
+def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE, work=False):
     """A read of a shared account, judged by its owner-first rule: every read is a real request on the owner's
     account, so one a run took less than `reuse` seconds ago is used again."""
-    (row,) = b.rows([target], now, probe_shared=[target], reuse=reuse)
+    (row,) = b.rows([target], now, probe_shared=[target], reuse=reuse, work=work)
     return row["verdict"] in ("ok", "spare"), row["why"] or row["verdict"]
 
 
@@ -500,25 +501,29 @@ def resolve_group(asked, cwd):
     return g, f"group {g} (auto: {PROFILE_GUESS})"
 
 
-def owner_ok(target, now):
+def owner_ok(target, now, work=False):
     """Another person's account, read afresh and judged by its owner-first rule (budget.judge)."""
     if b.TARGETS[target].shared:
-        return shared_ok(target, now, b.SHARED_RUN_REUSE)  # just before the run: the pick's read, if seconds old, stands
+        return shared_ok(target, now, b.SHARED_RUN_REUSE, work)  # just before the run: the pick's read, if seconds old, stands
     (row,) = b.rows([target], now, refresh=True)
     return row["verdict"] == "ok", row["why"] or row["verdict"]
 
 
-def know_shared(targets, now):
+def know_shared(targets, now, work=False):
     """-> the cache, after reading any shared account with no usable reading: without its reset day nothing says whether
-    its week is early, so it gets no priority. Each read is a request on its owner's account, so none is taken for a
-    login problem (only a login fixes that; a pick that would use the account still rechecks it)."""
+    its week is early, so it gets no priority. For `work` content, also one whose old reading says its week is on track:
+    a week can reset early. Each read is a request on its owner's account, so none is taken for a login problem (only a
+    login fixes that; a pick that would use the account still rechecks it)."""
     cache = b.load_cache()
     for t in targets:
         c = cache.get(t) or {}
-        if (b.TARGETS[t].shared and t != b.caller()[1] and not isinstance(c.get("pools"), list) and not c.get("last")
-                and not str(c.get("pools")).startswith(b.LOGIN_PROBLEMS)
-                and now.timestamp() - c.get("at", 0) > SHARED_RECHECK and not slot_held(t)):
-            shared_ok(t, now)
+        age = now.timestamp() - c.get("at", 0)
+        if (not b.TARGETS[t].shared or t == b.caller()[1] or age <= SHARED_RECHECK
+                or str(c.get("pools")).startswith(b.LOGIN_PROBLEMS) or slot_held(t)):
+            continue
+        unread = not isinstance(c.get("pools"), list) and not c.get("last")
+        if unread or (work and age > SHARED_WORK_REREAD and not b.spare_possible(t, c, now, True)):
+            shared_ok(t, now, work=work)
     return b.load_cache()
 
 
@@ -533,12 +538,12 @@ def left_out(target, own, exclude_agy, exclude_shared, skip):
 
 def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False, skip=()):
     """Targets of a group to try before its tier order: your own accounts whose last reading says surge, and a shared
-    account early in its week (not for a `careful` run: its runs are at most medium effort)."""
+    account with spare quota (not for a `careful` run: its runs are at most medium effort)."""
     own = b.caller()[1]
     ts = [t for t in b.here(b.group_targets(group)) if not left_out(t, own, exclude_agy, exclude_shared, skip)]
-    cache = b.load_cache() if careful else know_shared(ts, now)
+    cache = b.load_cache() if careful else know_shared(ts, now, group == "work")
     return [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
-        t for t in ts if not careful and b.spare_possible(t, cache.get(t), now)]
+        t for t in ts if not careful and b.spare_possible(t, cache.get(t), now, group == "work")]
 
 
 def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False, skip=()):
@@ -549,10 +554,18 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
     want = diverse or 1
     picked, notes, held = [], [], {}
     hot = first_tier(group, now, exclude_agy, exclude_shared, careful, skip)
+    work = group == "work"
+    if work:  # a shared account whose week is on track is left unread (know_shared rereads an old reading)
+        cache, own = b.load_cache(), b.caller()[1]
+        closed = {t for t in b.here(b.group_targets(group)) if b.TARGETS[t].shared
+                  and not left_out(t, own, exclude_agy, exclude_shared, skip)
+                  and not b.spare_possible(t, cache.get(t), now, True)}
+        notes += [f"skipped {t}: no spare quota for work content (`delegate budget` says why)" for t in sorted(closed)]
+        skip = set(skip) | closed
     tiers = [[t for t in tier if t not in hot] for tier in b.group_tiers(group)]
     if len(tiers) > 1 and not careful:  # a work account behind pace waits with the personal ones: they go first
-        work = b.rows([t for t in b.here(tiers[0]) if t in METERED_TARGETS and t not in skip], now)
-        held = {r["target"]: r["why"] for r in work if r["verdict"] == "hold"}
+        billed = b.rows([t for t in b.here(tiers[0]) if t in METERED_TARGETS and t not in skip], now)
+        held = {r["target"]: r["why"] for r in billed if r["verdict"] == "hold"}
         tiers = [[t for t in tiers[0] if t not in held], tiers[1] + list(held)]
         notes += [f"{t}: {why}; used only when nothing else has room" for t, why in held.items()]
     if diverse or careful:  # a panel keeps its family order; a first_tier account takes its family's slot first
@@ -570,7 +583,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
         got, more = pick_tier(tier, n, now, exclude_agy, exclude_shared,
                               avoid={b.TARGETS[t].family for t in picked}, skip=skip,
                               allow_hold=not any(n.endswith(": one run only") for n in notes),  # one hold per call
-                              first=hot)
+                              first=hot, work=work)
         picked += got
         notes += [n for n in more if n not in notes and not n.startswith("fewer model families")]
         if len(picked) >= want:
@@ -581,10 +594,11 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
 
 
 def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, avoid=(), allow_hold=True, first=(),
-              skip=()):
+              skip=(), work=False):
     """-> ([targets], [notes]) from one tier. Best first; a shared account only after a fresh read says its owner has
     room, and at most once; a `hold` target at most once and only when nothing better fills the slot. `avoid`: model
-    families an earlier tier already has, tried last. `first`: first_tier's targets, ahead of the rest. `skip`: not these."""
+    families an earlier tier already has, tried last. `first`: first_tier's targets, ahead of the rest. `skip`: not these.
+    `work`: the content is work's."""
     cli, own = b.caller()
     notes = []
 
@@ -601,7 +615,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         return r["verdict"] in USABLE
 
     cands = [r for r in b.rows([t for t in b.here(targets) if not left_out(t, own, exclude_agy, exclude_shared, skip)],
-                               now) if candidate(r)]
+                               now, work=work) if candidate(r)]
     if own:
         notes.append(f"skipped {own}: this session's own account (use the Agent tool for that)")
     checked = {}
@@ -611,7 +625,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         if not b.TARGETS[t].shared:
             return True
         if t not in checked:
-            checked[t] = (False, "busy with another delegated run") if slot_held(t) else shared_ok(t, now)
+            checked[t] = (False, "busy with another delegated run") if slot_held(t) else shared_ok(t, now, work=work)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
         return checked[t][0]
@@ -912,7 +926,7 @@ def cmd_run(a):
                 continue
             if slot_held(t):
                 die(f"{t} not started: busy with another delegated run", 1)
-            good, why = owner_ok(t, now)
+            good, why = owner_ok(t, now, a.group == "work")
             if not good:
                 die(f"{t} not started: {why}", 1)
         for r in b.rows([t for t in dict.fromkeys(a.target) if not b.TARGETS[t].other], now):
@@ -1011,7 +1025,8 @@ def why_none(group, now, exclude_agy, exclude_shared):
             left[t] = "another person's account: not for --write or content not confirmed yours"
         elif left_out(t, own, exclude_agy, exclude_shared, ()):
             left[t] = "another person's account with no owner-first rule: only when named"
-    read = {r["target"]: r["why"] or r["verdict"] for r in b.rows([t for t in targets if t not in left], now)}
+    read = {r["target"]: r["why"] or r["verdict"]
+            for r in b.rows([t for t in targets if t not in left], now, work=group == "work")}
     parts = [f"{t}: left out ({left[t]})" if t in left else f"{t}: {read[t]}" for t in targets if t in left or t in read]
     return "; ".join(parts) or "none set up on this machine"
 
@@ -1071,7 +1086,7 @@ def nudge_parts(now):
             if t == own or b.TARGETS[t].other or t not in cache or stamp - cache[t].get("at", 0) > NUDGE_MAX_AGE:
                 continue
             got = b.from_json(cache[t]["pools"])
-            v = b.judge(t, got, now, None, cache[t].get("ratio"))[0]
+            v = b.judge(t, got, now, None, cache[t].get("ratio"), group == "work")[0]
             if v not in USABLE or (v == "hold" and t in METERED_TARGETS):
                 continue
             tt = b.TARGETS[t]
@@ -1203,7 +1218,7 @@ def spare_line(now):
     open_ = [t for t in b.here(b.group_targets("personal")) if b.spare_hint(t, cache.get(t), now)]
     if not open_:
         return None
-    return (f"delegate: {', '.join(open_)} has spare quota early in its week: send side work you would do anyway "
+    return (f"delegate: {', '.join(open_)} has quota that would lapse: send side work you would do anyway "
             "(reviews, audits, research) through `delegate run --group auto --prompt-file F` from a work repository or one "
             "of your own. Never invent work.")
 
@@ -1261,7 +1276,7 @@ def where_lines(now):
             if c is None:
                 unchecked.append(t)
                 continue
-            verdict = b.judge(t, b.from_json(c["pools"]), now, None, c.get("ratio"))[0]
+            verdict = b.judge(t, b.from_json(c["pools"]), now, None, c.get("ratio"), group == "work")[0]
             age = stamp - c["at"]
             if verdict not in USABLE and age > b.CACHE_TTL and c.get("hold_until", 0) <= stamp:
                 unchecked.append(f"{t} (unusable {int(age // 60)}m ago)")  # `run` reads it again before picking
@@ -1432,7 +1447,7 @@ def run_one(rundir, i, target, prompt_file, plan):
         if not lock:
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
-        good, why = owner_ok(target, datetime.now(timezone.utc))  # re-read now: a chain step may start late
+        good, why = owner_ok(target, datetime.now(timezone.utc), plan["group"] == "work")  # re-read now: a chain step may start late
         if not good:
             lock.close()
             return {"target": target, "ok": False, "line": f"FAIL {target}: not started: {why}", "secs": 0}
