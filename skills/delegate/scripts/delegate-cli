@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -27,6 +27,10 @@ delegate: hand a self-contained task to agents on other models and accounts.
       billed per token, work accounts 2 runs at most), account, pace (1.00 spends what is left exactly by
       the reset; above 1, spare that lapses; below 1, would run out early) and the pool that decides;
       indented lines give each pool's percent left and its reset. The output opens with a full legend.
+  delegate used [TARGET PERCENT [--resets YYYY-MM-DD] | TARGET --clear]
+      Org-billed accounts report no usage: record the percent of this month's budget used (default reset: the 1st
+      of next month). Used faster than the month passes, the account is on hold and personal accounts go first.
+      No figure: show.
   delegate tokens [--json] [--fresh]
       Every account this machine should use: tokens left in each window and when each resets; warns about any that
       should be logged in here and aren't.
@@ -543,17 +547,27 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
     single ordinary run ahead of every tier; `careful` (--write, high effort) keeps the tier order, since a personal
     account's best model may be far below the work account's. `skip`: targets already tried and failed."""
     want = diverse or 1
-    picked, notes = [], []
+    picked, notes, held = [], [], {}
     hot = first_tier(group, now, exclude_agy, exclude_shared, careful, skip)
     tiers = [[t for t in tier if t not in hot] for tier in b.group_tiers(group)]
+    if len(tiers) > 1 and not careful:  # a work account behind pace waits with the personal ones: they go first
+        work = b.rows([t for t in b.here(tiers[0]) if t in METERED_TARGETS and t not in skip], now)
+        held = {r["target"]: r["why"] for r in work if r["verdict"] == "hold"}
+        tiers = [[t for t in tiers[0] if t not in held], tiers[1] + list(held)]
+        notes += [f"{t}: {why}; used only when nothing else has room" for t, why in held.items()]
     if diverse or careful:  # a panel keeps its family order; a first_tier account takes its family's slot first
         tiers = tiers or [[]]
         home = [next((i for i, tier in enumerate(b.group_tiers(group)) if t in tier), len(tiers) - 1) for t in hot]
         tiers = [[t for t, i in zip(hot, home) if i == n] + tier for n, tier in enumerate(tiers)]
     elif hot:  # a single run goes to them first: their quota lapses unless used
         tiers = [hot] + tiers
-    for tier in tiers:
-        got, more = pick_tier(tier, diverse and want - len(picked), now, exclude_agy, exclude_shared,
+    for i, tier in enumerate(tiers):  # a moved account is held, so taken once: METERED_MAX still holds
+        if not tier:
+            continue
+        n = diverse and want - len(picked)
+        if n and held and i < len(tiers) - 1:  # one moved down: no repeats while a later tier may add an account
+            n = min(n, len(tier))
+        got, more = pick_tier(tier, n, now, exclude_agy, exclude_shared,
                               avoid={b.TARGETS[t].family for t in picked}, skip=skip,
                               allow_hold=not any(n.endswith(": one run only") for n in notes),  # one hold per call
                               first=hot)
@@ -786,13 +800,56 @@ def is_supervisor(pid, rundir, started=None):
 SPARE_PACE = 1.2  # the caller's own pool has spare that would lapse at reset above this pace ratio
 
 
-def own_spare(now):
+def personal_paces(own, now):
+    """Paces of the user's other personal targets with room, from recent cached readings."""
+    cache = b.load_cache()
+    for t in b.here(b.group_targets("personal")):
+        c = cache.get(t)
+        if t == own or b.TARGETS[t].other or not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
+            continue
+        verdict, r, _ = b.judge(t, b.from_json(c["pools"]), now, None, c.get("ratio"))
+        if verdict in ("ok", "surge"):
+            yield r
+
+
+def behind_note(now, group=None):
+    """One line when a work account is behind pace and the calling Claude session's own pool has the most headroom:
+    close to pace or better (NUDGE_PACE, no window near its floor), ahead of that account, and no personal target
+    delegate could take has more. Built-in Opus subagents then take the work, and the own pool does not count as tight
+    (nudge_parts), though it is "hold" below pace 1.00. None otherwise, and when a run's group cannot use that account."""
+    cli_name, own = b.caller()
+    if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other:
+        return None
+    held = [(t, got) for t in sorted(METERED_TARGETS)
+            if (not group or t in b.group_targets(group)) and (got := b.recorded(t, now)) and got[0] in ("hold", "blocked")]
+    c = b.load_cache().get(own)
+    if not held or not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
+        return None
+    pools = b.from_json(c["pools"])
+    if isinstance(pools, str):
+        return None
+    verdict, r, deciding = b.judge(own, pools, now, own)
+    t, (_, theirs, why) = held[0]
+    if verdict == "blocked" or r is None or r < NUDGE_PACE or r <= (theirs or 0):
+        return None
+    if verdict == "hold" and deciding not in {p.name for p in pools}:  # near a floor, not behind pace
+        return None
+    if any((other or 0) > r for other in personal_paces(own, now)):
+        return None
+    return (f"{t} {why}. Your own {own} pool is at pace {r:.2f}: for reviews and side work, use built-in subagents "
+            f"with model opus instead of {t}")
+
+
+def own_spare(now, group=None):
     """A note for a panel when the calling Claude session's own pool is well ahead of pace: a built-in subagent on the
     other Claude model then adds a reviewer from a pool that would otherwise lapse. None otherwise (and never for
     another person's account or a stale reading)."""
     cli_name, own = b.caller()
     if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other:
         return None
+    note = behind_note(now, group)
+    if note:
+        return note
     c = b.load_cache().get(own)
     if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
         return None
@@ -873,7 +930,7 @@ def cmd_run(a):
         notes.insert(0, auto)
     if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].kind for t in targets}) > 1:
         notes.append("DELEGATE_MODEL ignored: the targets run different CLIs or model families")
-    spare = own_spare(now) if (a.diverse or 0) > 1 and not a.write and not a.chain else None
+    spare = own_spare(now, a.group) if (a.diverse or 0) > 1 and not a.write and not a.chain else None
     if spare:
         notes.append(spare)
     os.makedirs(RUNS, mode=0o700, exist_ok=True)
@@ -976,7 +1033,8 @@ def nudge_line(now):
     otherwise. Cached readings only: no reading, no request."""
     got = nudge_parts(now)
     if not got:
-        return None
+        note = behind_note(now)
+        return note and f"delegate: {note}."
     tight, verdict, r, room = got
     where = "; ".join(room) if room else "nothing usable read recently (`delegate where` shows more)"
     return (f"delegate: {tight} ({verdict}, pace {'-' if r is None else f'{r:.2f}'}, 1.00 is on pace). Room: {where}. Send "
@@ -998,7 +1056,7 @@ def nudge_parts(now):
     if isinstance(pools, str):
         return None
     verdict, r, why = b.judge(own, pools, now, own)
-    if not (verdict in ("hold", "blocked") or (r is not None and r < NUDGE_PACE)):
+    if not (verdict in ("hold", "blocked") or (r is not None and r < NUDGE_PACE)) or behind_note(now):
         return None
     pool = next((p for p in pools if p.name == why), None)  # the pool the pace verdict came from, if it names one
     if pool:
@@ -1014,7 +1072,7 @@ def nudge_parts(now):
                 continue
             got = b.from_json(cache[t]["pools"])
             v = b.judge(t, got, now, None, cache[t].get("ratio"))[0]
-            if v not in USABLE:
+            if v not in USABLE or (v == "hold" and t in METERED_TARGETS):
                 continue
             tt = b.TARGETS[t]
             left = min((p.left for p in got if b.routed(tt.tool, p, tt.family)), default=None) \
@@ -1209,7 +1267,8 @@ def where_lines(now):
                 unchecked.append(f"{t} (unusable {int(age // 60)}m ago)")  # `run` reads it again before picking
                 continue
             if verdict in USABLE:
-                usable.append(t + (f" (read {int(age // 3600)}h ago)" if age > 3600 else ""))
+                tag = " (behind pace)" if verdict == "hold" and t in METERED_TARGETS else ""
+                usable.append(t + tag + (f" (read {int(age // 3600)}h ago)" if age > 3600 else ""))
         if usable:
             line = ", ".join(usable)
         elif unchecked:
@@ -1642,6 +1701,43 @@ def cmd_tokens(argv):
     print(f"Accounts usable now: {usable} of {len(targets)} expected.")
 
 
+def cmd_used(argv):
+    """Record, clear or show how much of an org-billed account's monthly budget is used."""
+    p = argparse.ArgumentParser(prog="delegate used", add_help=False)
+    p.add_argument("target", nargs="?", choices=sorted(METERED_TARGETS))
+    p.add_argument("percent", nargs="?")
+    p.add_argument("--resets")
+    p.add_argument("--clear", action="store_true")
+    a = p.parse_args(argv)
+    now = datetime.now(timezone.utc)
+    if a.resets and a.percent is None:
+        die("--resets goes with a percent")
+    if a.clear and (not a.target or a.percent is not None):
+        die("--clear takes a target and no percent")
+    if not a.target or (a.percent is None and not a.clear):
+        for t in [a.target] if a.target else sorted(METERED_TARGETS):
+            got = b.recorded(t, now)
+            print(f"{t}: {f'{got[0]}, {got[2]}' if got else 'no figure for this month'}")
+        return
+    if a.clear:
+        b.save_used(a.target, None)
+        print(f"{a.target}: figure removed")
+        return
+    if not re.fullmatch(r"\d{1,3}%?", a.percent) or int(a.percent.rstrip("%")) > 100:
+        die("give the percent used as a whole number from 0 to 100")
+    reset = b.next_month(now)
+    if a.resets:
+        try:
+            reset = datetime.strptime(a.resets, "%Y-%m-%d").astimezone()
+        except ValueError:
+            die("--resets takes YYYY-MM-DD")
+        if reset <= now or b.month_before(reset) > now:  # the month that ends then must be running
+            die("--resets must be a date within the next month")
+    b.save_used(a.target, {"used": int(a.percent.rstrip("%")), "at": now.timestamp(), "reset": reset.timestamp()})
+    verdict, r, why = b.recorded(a.target, now)
+    print(f"{a.target}: {verdict}{f', pace {r:.2f}' if r is not None else ''}, {why}; resets {reset:%Y-%m-%d}")
+
+
 def main():
     clone = newer_copy(__file__)
     if clone:
@@ -1659,6 +1755,10 @@ def main():
         if nested():
             die("not available inside a delegated run")
         b.main(rest)
+    elif cmd == "used":
+        if nested():
+            die("not available inside a delegated run")
+        cmd_used(rest)
     elif cmd == "tokens":
         if nested():
             die("not available inside a delegated run")
