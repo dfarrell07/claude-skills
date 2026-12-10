@@ -145,14 +145,25 @@ def agy_ids(text):
     return sorted(seen, key=key)
 
 
+_AGY_TEXT = []  # this process's one `agy models` answer (None: it failed), shared by the agy and agy-claude lists
+
+
+def agy_text():
+    """`agy models` of the default login (its credentials are in the keyring; the command takes no --gemini_dir),
+    asked once per process: the agy and agy-claude lists read the same output, and a hung one is not waited on twice."""
+    if not _AGY_TEXT:
+        try:
+            env = budget.agy_env("personal")  # never a browser, even when logged out
+            _AGY_TEXT.append(run(["agy", "models"], env))
+        except RuntimeError:
+            _AGY_TEXT.append(None)
+    return _AGY_TEXT[0]
+
+
 def agy_list():
-    """The default login's list (its credentials are in the keyring; `agy models` takes no --gemini_dir). Every agy
-    account is offered the same Gemini models, and the fallbacks cover one that is not."""
-    try:
-        env = budget.agy_env("personal")  # never a browser, even when logged out
-    except RuntimeError:
-        return None
-    out = run(["agy", "models"], env)
+    """The default login's list. Every agy account is offered the same Gemini models, and the fallbacks cover one that
+    is not."""
+    out = agy_text()
     return (agy_ids(out) or None) if out else None
 
 
@@ -173,11 +184,7 @@ def agy_claude_ids(text):
 
 
 def agy_claude_list():
-    try:
-        env = budget.agy_env("personal")
-    except RuntimeError:
-        return None
-    out = run(["agy", "models"], env)
+    out = agy_text()
     return (agy_claude_ids(out) or None) if out else None
 
 

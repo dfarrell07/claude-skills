@@ -174,6 +174,27 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("personal", 0, NOW, skip={"agy:personal"})[0], ["codex:personal"])
         self.assertEqual(cli.pick("personal", 0, NOW, skip={"agy:personal", "codex:personal"})[0], [])
 
+    def test_targets_that_cannot_be_picked_are_never_read(self):
+        # a read is a probe on the account (a request, a wait): not for a target skipped, excluded, or the caller's own
+        asked = []
+        rows = [row("claude:personal", r=9), row("agy:personal", r=1.2), row("codex:personal", r=1.1),
+                row("claude:personal2", "unread: x"), row("agy:personal2", "unread: x")]
+        b.rows = lambda targets, now, *a, **k: asked.extend(targets) or [r for r in rows if r["target"] in targets]
+        self.assertEqual(cli.pick("personal", 0, NOW, skip={"codex:personal"})[0], ["agy:personal"])
+        self.assertEqual(sorted(set(asked)), ["agy-claude:personal", "agy:personal", "claude:personal2"])
+        del asked[:]
+        self.assertEqual(cli.pick("personal", 0, NOW, exclude_agy=True, exclude_shared=True)[0], ["codex:personal"])
+        self.assertEqual(sorted(set(asked)), ["codex:personal"])
+
+    def test_a_personal_pick_never_reads_or_takes_a_work_account(self):
+        asked = []
+        rows = [row("codex:work", "surge", r=9), row("claude:work", "metered", r=9), row("agy:personal", r=1.2)]
+        b.rows = lambda targets, now, *a, **k: asked.extend(targets) or [r for r in rows if r["target"] in targets]
+        for diverse in (0, 3):
+            self.assertEqual(set(cli.pick("personal", diverse, NOW)[0]), {"agy:personal"})
+        self.assertEqual(cli.pick("personal", 0, NOW, skip={"agy:personal"})[0], [])  # nothing left: not a work account
+        self.assertFalse({"codex:work", "claude:work"} & set(asked))
+
     def test_diverse_fills_other_families_first(self):
         rows = [row("agy:personal"), row("codex:personal"), row("claude:personal"),
                 row("claude:personal2", "unread: x")]
@@ -487,7 +508,7 @@ class Alive(unittest.TestCase):
             json.dump({"pid": pid}, f)
 
     def start(self, *args):
-        p = subprocess.Popen(["sh", "-c", "sleep 30", *args])
+        p = subprocess.Popen(["sh", "-c", "sleep 30; :", *args])  # not a lone command: the shell would exec it away
         self.addCleanup(lambda: (p.kill(), p.wait()))
         return p
 
@@ -563,9 +584,11 @@ class Retry(unittest.TestCase):
 
     def setUp(self):
         self.ran, self.picks, self.voided = [], [], []
-        saved = cli.run_one, cli.pick_for_run, b.invalidate
+        self.held = {}
+        saved = cli.run_one, cli.pick_for_run, b.invalidate, b.mark_unusable
         self.addCleanup(lambda: (setattr(cli, "run_one", saved[0]), setattr(cli, "pick_for_run", saved[1]),
-                                 setattr(b, "invalidate", saved[2])))
+                                 setattr(b, "invalidate", saved[2]), setattr(b, "mark_unusable", saved[3])))
+        b.mark_unusable = lambda target, why, now, hold=None: self.held.update({target: (why, hold)})
         self.results = {"codex:personal": {"target": "codex:personal", "ok": False, "line": self.QUOTA, "secs": 1},
                         "agy:personal": {"target": "agy:personal", "ok": True, "line": "x.md 5B VERDICT: ok", "secs": 1}}
         cli.run_one = lambda rundir, i, t, pf, plan: self.ran.append((t, plan["keep_model"])) or dict(self.results[t])
@@ -601,10 +624,34 @@ class Retry(unittest.TestCase):
         self.assertEqual([t for t, _ in self.ran], ["codex:personal", "codex:personal"])
         self.assertEqual(self.picks, [])
 
-    def test_no_other_candidate_keeps_the_first_failure(self):
+    def test_no_other_candidate_keeps_the_first_failure_and_says_where_to_go(self):
         self.next = []
         res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
         self.assertEqual((res["ok"], res["target"]), (False, "codex:personal"))
+        self.assertIn("built-in subagents", res["hint"])
+        self.assertEqual(cli.fail_class(res["line"]), "quota")  # the hint is not part of the failure's own line
+
+    def test_a_login_that_is_gone_moves_on_and_is_held_for_the_next_pick(self):
+        self.results["codex:personal"]["line"] = "signin failed: codex x: Not logged in"
+        res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
+        self.assertEqual((res["ok"], res["target"], res["after"]), (True, "agy:personal", "codex:personal logged out"))
+        self.assertEqual(self.held["codex:personal"][1], b.UNUSABLE_HOLD)  # the first result is not seen by the supervisor
+        self.assertEqual(self.picks[0][1]["skip"], {"codex:personal"})
+
+    def test_a_missing_cli_moves_on(self):
+        self.results["codex:personal"]["line"] = "FAIL codex:personal: codex is not installed (not on PATH)"
+        res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
+        self.assertEqual((res["ok"], res["after"]), (True, "codex:personal not installed"))
+        self.assertEqual(self.voided, ["codex:personal"])  # the next reading of it is a new one
+        self.assertEqual(self.held, {})
+
+    def test_an_unsupported_account_moves_on_with_no_hint_when_nothing_else_is_left(self):
+        self.results["codex:personal"]["line"] = "unsupported: codex x"
+        self.next = []
+        res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
+        self.assertFalse(res["ok"])
+        self.assertIn("built-in subagents", res["hint"])
+        self.assertIn("codex:personal", self.held)
 
 
 class WorkDelegation(unittest.TestCase):
@@ -1606,6 +1653,39 @@ class Refusals(unittest.TestCase):
         self.assertEqual(p.returncode, 3, p.stderr)
         self.assertIn("built-in subagents", p.stderr)
         self.assertIn("Never use --group personal", p.stderr)
+
+    def test_no_cli_installed_exits_3_at_once_with_the_reason(self):
+        home, empty = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(shutil.rmtree, empty)
+        os.makedirs(f"{home}/.local/share/laptop-setup")
+        with open(f"{home}/.local/share/laptop-setup/machine.json", "w") as f:
+            json.dump({"profile": "personal"}, f)
+        start = time.time()
+        for group in ("personal", "work"):
+            p = self.run_cli("run", "--group", group, "--prompt", "x",
+                             env={"HOME": home, "PATH": empty, "ANTHROPIC_VERTEX_PROJECT_ID": "proj", "AGENT_DATA_GROUP": ""})
+            self.assertEqual(p.returncode, 3, p.stderr)
+            self.assertIn("not found on PATH", p.stderr)
+            self.assertNotIn("FileNotFoundError", p.stderr)
+            self.assertIn("built-in subagents", p.stderr)
+        self.assertLess(time.time() - start, 20)
+
+    def test_nothing_picked_says_why_an_account_was_left_out(self):
+        saved = b.rows, b.machine_profile
+        self.addCleanup(lambda: (setattr(b, "rows", saved[0]), setattr(b, "machine_profile", saved[1])))
+        b.machine_profile = lambda: "personal"
+        b.rows = lambda targets, now, *a, **k: [row(t, "unread: a shared account is read only when a run is about to use it"
+                                                    if t == "claude:personal2" else "blocked: out") for t in targets]
+        why = cli.why_none("personal", NOW, True, True)
+        self.assertIn("claude:personal2: left out", why)
+        self.assertIn("another person's account", why)
+        self.assertNotIn("unread", why)
+        self.assertIn("agy:personal: left out (agy has no read-only mode)", why)
+        self.assertIn("codex:personal: blocked: out", why)
+        plain = cli.why_none("personal", NOW, False, False)
+        self.assertIn("claude:personal2: unread", plain)
+        self.assertNotIn("left out", plain)
 
     def test_another_persons_account_refused_off_a_personal_machine(self):
         home = tempfile.mkdtemp()

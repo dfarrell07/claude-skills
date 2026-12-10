@@ -178,6 +178,25 @@ class Memory(Base):
         self.assertEqual(m.candidates("codex:work", (), T), ["gpt-7-sol", "gpt-6.2-sol"])
 
 
+class OneAgyListing(unittest.TestCase):
+    def test_agy_and_agy_claude_share_one_listing_per_process_even_a_failed_one(self):
+        calls = []
+        saved = m.run
+        self.addCleanup(setattr, m, "run", saved)
+        self.addCleanup(m._AGY_TEXT.clear)
+        m._AGY_TEXT.clear()
+        m.run = lambda cmd, env=None: calls.append(cmd) or AGY
+        self.assertEqual(m.agy_list()[0], "gemini-4-neon")
+        self.assertEqual(m.agy_claude_list()[0], "claude-opus-5-5")
+        self.assertEqual(len(calls), 1)
+        m._AGY_TEXT.clear()
+        calls.clear()
+        m.run = lambda cmd, env=None: calls.append(cmd)  # hung or failed: None, asked once, not once per list
+        self.assertIsNone(m.agy_list())
+        self.assertIsNone(m.agy_claude_list())
+        self.assertEqual(len(calls), 1)
+
+
 class RunHelper(unittest.TestCase):
     def test_a_grandchild_holding_the_pipe_cannot_outlive_the_timeout(self):
         # an npm wrapper's child keeps stdout open after the wrapper is killed: the whole group must go

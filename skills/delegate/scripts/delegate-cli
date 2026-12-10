@@ -518,11 +518,20 @@ def know_shared(targets, now):
     return b.load_cache()
 
 
-def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False):
+def left_out(target, own, exclude_agy, exclude_shared, skip):
+    """Whether a run never takes this target: the caller's own account, one already tried, agy for a read-only run, another
+    person's account for a run that may not use it (or one with no owner-first rule: only when named). Decided before
+    any reading: a reading is a probe on the account."""
+    t = b.TARGETS[target]
+    return (target == own or target in skip or (exclude_agy and t.tool == "agy") or (exclude_shared and t.other)
+            or (t.other and not t.shared))
+
+
+def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False, skip=()):
     """Targets of a group to try before its tier order: your own accounts whose last reading says surge, and a shared
     account early in its week (not for a `careful` run: its runs are at most medium effort)."""
-    ts = [t for t in b.here(b.group_targets(group))
-          if not (exclude_agy and b.TARGETS[t].tool == "agy") and not (exclude_shared and b.TARGETS[t].other)]
+    own = b.caller()[1]
+    ts = [t for t in b.here(b.group_targets(group)) if not left_out(t, own, exclude_agy, exclude_shared, skip)]
     cache = b.load_cache() if careful else know_shared(ts, now)
     return [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
         t for t in ts if not careful and b.spare_possible(t, cache.get(t), now)]
@@ -535,7 +544,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
     account's best model may be far below the work account's. `skip`: targets already tried and failed."""
     want = diverse or 1
     picked, notes = [], []
-    hot = [t for t in first_tier(group, now, exclude_agy, exclude_shared, careful) if t not in skip]
+    hot = first_tier(group, now, exclude_agy, exclude_shared, careful, skip)
     tiers = [[t for t in tier if t not in hot] for tier in b.group_tiers(group)]
     if diverse or careful:  # a panel keeps its family order; a first_tier account takes its family's slot first
         tiers = tiers or [[]]
@@ -567,9 +576,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
 
     def candidate(r):
         t = b.TARGETS[r["target"]]
-        if r["target"] == own or r["target"] in skip or (exclude_agy and t.tool == "agy") or (exclude_shared and t.shared):
-            return False
-        if t.other and not t.shared:  # another person's account with no owner-first rule: only when named
+        if left_out(r["target"], own, exclude_agy, exclude_shared, skip):
             return False
         if t.shared:  # read only when needed; one recently read as unavailable is skipped without a new request
             recent = r["age"] is not None and r["age"] < SHARED_RECHECK
@@ -579,7 +586,8 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
             return True
         return r["verdict"] in USABLE
 
-    cands = [r for r in b.rows(b.here(targets), now) if candidate(r)]
+    cands = [r for r in b.rows([t for t in b.here(targets) if not left_out(t, own, exclude_agy, exclude_shared, skip)],
+                               now) if candidate(r)]
     if own:
         notes.append(f"skipped {own}: this session's own account (use the Agent tool for that)")
     checked = {}
@@ -836,9 +844,7 @@ def cmd_run(a):
     else:
         targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort)
         if not targets:
-            rs = b.rows(b.here(b.group_targets(a.group)), now)
-            why = "; ".join(f"{r['target']}: {r['why'] or r['verdict']}" for r in rs) or "none set up on this machine"
-            die(no_target(a.group, why), 3)
+            die(no_target(a.group, why_none(a.group, now, exclude_agy, a.write or guessed)), 3)
     if auto:
         notes.insert(0, auto)
     if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].kind for t in targets}) > 1:
@@ -909,6 +915,21 @@ def only_asked(path):
     except OSError:
         return False
     return len(text) < 400 and text.endswith("?") and verdict_of(path) == "no VERDICT line"
+
+
+def why_none(group, now, exclude_agy, exclude_shared):
+    """Why each target of the group went unpicked: what its reading says, or that this run leaves it out."""
+    parts = []
+    for r in b.rows(b.here(b.group_targets(group)), now):
+        t = b.TARGETS[r["target"]]
+        if exclude_agy and t.tool == "agy":
+            why = "left out (agy has no read-only mode)"
+        elif exclude_shared and t.other:
+            why = "left out (another person's account: not for --write or content not confirmed yours)"
+        else:
+            why = r["why"] or r["verdict"]
+        parts.append(f"{r['target']}: {why}")
+    return "; ".join(parts) or "none set up on this machine"
 
 
 def no_target(group, why):
@@ -1211,6 +1232,8 @@ def fail_class(line):
         return "unsupported"
     if "exited 124" in low:  # delegate.sh's line for a run its timeout killed
         return "timeout"
+    if "is not installed (not on path)" in low:  # delegate.sh's line for a tool missing from PATH
+        return "missing"
     for key, cls in (("logged out", "logged out"), ("authentication", "logged out"), ("not logged in", "logged out"),
                      ("hit your limit|usage limit|rate limit|quota", "quota"),  # not the bare word "limit"
                      ("timed out", "timeout"),
@@ -1361,24 +1384,28 @@ def run_one(rundir, i, target, prompt_file, plan):
 
 
 def run_retrying(rundir, i, target, plan):
-    """run_one, and for a lone picked run whose account hit its limit (or was busy) one more try on the next candidate.
+    """run_one, and for a lone picked run whose account hit its limit, was busy, could not sign in or has no CLI here, one
+    more try on the next candidate.
     Another candidate sees the same prompt and group rules as the first pick (the plan keeps its exclusions)."""
     res = run_one(rundir, i, target, f"{rundir}/prompt.md", plan)
     again, cls = plan.get("repick"), fail_class(res["line"])
-    if res["ok"] or not again or STOPPING.is_set() or cls not in ("quota", "busy"):
+    if res["ok"] or not again or STOPPING.is_set() or cls not in ("quota", "busy", "logged out", "unsupported", "missing"):
         return res
-    if cls == "quota":
+    now = datetime.now(timezone.utc)
+    if cls in ("quota", "missing"):
         b.invalidate(target)  # the next read of this account is a new one
+    elif cls != "busy":
+        record_unusable([res], now)  # the first result is replaced below: the supervisor never sees it
     try:
-        more, _ = pick_for_run(plan["group"], 0, datetime.now(timezone.utc), again["exclude_agy"], False,
+        more, _ = pick_for_run(plan["group"], 0, now, again["exclude_agy"], False,
                                again["guessed"], plan.get("effort"), skip={target})
     except Exception:  # choosing again must not hide the first failure
         return res
     if not more or STOPPING.is_set():
-        return res
+        return {**res, "hint": "no other usable target: use your built-in subagents (the Agent tool)"} if not more else res
     nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind}
     res2 = run_one(rundir, i, more[0], f"{rundir}/prompt.md", nxt)
-    return {**res2, "after": f"{target} {cls}"}
+    return {**res2, "after": f"{target} {'not installed' if cls == 'missing' else cls}"}
 
 
 def cmd_supervise(rundir):
@@ -1467,7 +1494,7 @@ def report(rundir):
             with open(f"{rundir}/{i}.status") as f:
                 res = json.load(f)
             failed |= not res["ok"]
-            moved = f" (after {res['after']})" if res.get("after") else ""
+            moved = f" (after {res['after']})" if res.get("after") else f" ({res['hint']})" if res.get("hint") else ""
             print(f"{i} {res.get('target', t):<17} {'ok  ' if res['ok'] else ''}{res['line']}{moved}")
         except (OSError, ValueError):
             mins = int((time.time() - plan["started"]) // 60)

@@ -72,6 +72,15 @@ printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "> check the 401 unauthorize
 rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-auth2" 2>&1) || rc=$?
 if [[ $rc == 1 && $err != *"signin failed"* ]]; then echo "ok   echoed words are not a sign-in failure"
 else echo "FAIL echoed words marked: rc=$rc $err"; fail=1; fi
+# A CLI that is not installed is named as that (exit 127, no sign-in marker), not reported as a failed run. PATH has
+# only the tools delegate.sh needs before it starts the CLI.
+mkdir -p "$tmp/sys"
+for c in bash env dirname mkdir chmod rm grep python3 cat sed tr mktemp head tail awk cut sort timeout; do
+  ln -sf "$(command -v "$c")" "$tmp/sys/$c"
+done
+rc=0; err=$(PATH=$tmp/sys timeout 30 "$tmp/sys/bash" "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-nobin" 2>&1) || rc=$?
+if [[ $rc == 127 && $err == "FAIL codex:work: codex is not installed (not on PATH)" && ! -e $tmp/out-nobin ]]; then
+  echo "ok   a missing CLI is named, not a failed run"; else echo "FAIL missing CLI: rc=$rc $err"; fail=1; fi
 # Nothing of the caller's session reaches a child (messaging token, session ids, account, backend, markers), the
 # child cannot delegate again, and a shared account is never started outside `delegate run`.
 cat >"$tmp/bin/codex" <<'STUB'
