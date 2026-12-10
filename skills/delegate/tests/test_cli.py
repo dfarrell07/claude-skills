@@ -25,6 +25,7 @@ _loader.exec_module(cli)
 b = cli.b
 
 NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
+b.USED_FILE = os.devnull  # never the owner's recorded figures
 
 
 def row(target, verdict="ok", r=1.0, why="", age=0):
@@ -735,9 +736,10 @@ class WorkDelegation(unittest.TestCase):
     """Work content: the work accounts first, then personal ones: the user's own and the shared account."""
 
     def setUp(self):
-        self.saved = b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible
+        self.saved = b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible, cli.know_shared
         cli.slot_held = lambda t: False
         b.spare_possible = lambda t, c, now: False
+        cli.know_shared = lambda targets, now: {}  # else this machine's cache decides whether a shared account is read
         self.facts = {"profile": "personal"}
         b.machine_facts = lambda: self.facts
         b.caller = lambda: ("claude", "claude:personal")
@@ -746,7 +748,7 @@ class WorkDelegation(unittest.TestCase):
         b.rows = lambda targets, now, *a, **k: [self.rows[t] for t in targets if t in self.rows]
 
     def tearDown(self):
-        b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible = self.saved
+        b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible, cli.know_shared = self.saved
 
     def test_without_work_accounts_work_goes_to_personal_accounts_and_only_the_shared_one_of_another_persons(self):
         got, _ = cli.pick("work", 6, NOW)
@@ -769,6 +771,33 @@ class WorkDelegation(unittest.TestCase):
             self.facts["work_delegation"] = value
             self.assertEqual(b.group_tiers("work"), [b.GROUPS["work"], mine], value)
 
+    def behind(self):
+        self.rows.update({"codex:work": row("codex:work", "hold", 0.4, why="budget 60% used: behind pace"),
+                          "claude:work": row("claude:work", "metered", None)})
+
+    def test_a_work_account_behind_pace_goes_after_the_personal_ones(self):
+        self.behind()
+        got, notes = cli.pick("work", 3, NOW)
+        self.assertEqual(got, ["claude:work", "agy:personal", "codex:personal"])
+        self.assertTrue(any(n.startswith("codex:work: budget 60%") for n in notes), notes)
+        self.rows["claude:work"] = row("claude:work", "blocked")
+        self.assertEqual(cli.pick("work", 0, NOW)[0], ["agy:personal"])
+
+    def test_a_held_work_account_still_takes_one_run_when_nothing_else_can(self):
+        self.rows = {"codex:work": row("codex:work", "hold", 0.4, why="behind pace")}
+        self.assertEqual(cli.pick("work", 3, NOW)[0], ["codex:work"])
+
+    def test_a_careful_run_keeps_the_work_tier_first(self):
+        self.behind()
+        self.rows["claude:work"] = row("claude:work", "blocked")
+        self.assertEqual(cli.pick("work", 0, NOW, careful=True)[0], ["codex:work"])
+
+    def test_the_org_billed_cap_holds_across_tiers(self):
+        self.behind()
+        self.rows = {t: self.rows[t] for t in ("codex:work", "claude:work")}
+        got, _ = cli.pick("work", 4, NOW)
+        self.assertEqual(sum(t in cli.METERED_TARGETS for t in got), cli.METERED_MAX, got)
+
     def test_one_hold_target_per_call_across_tiers(self):
         self.rows.update({"codex:work": row("codex:work", "hold", why="pace"),
                           "claude:work": row("claude:work", "blocked"),
@@ -776,7 +805,7 @@ class WorkDelegation(unittest.TestCase):
                           "codex:personal": row("codex:personal", "blocked"),
                           "claude:personal2": row("claude:personal2", "blocked")})
         got, notes = cli.pick("work", 3, NOW)
-        self.assertEqual(got, ["codex:work"])
+        self.assertEqual(got, ["agy:personal"])  # the held work account waits behind the personal tier's
         self.assertEqual(sum(n.endswith(": one run only") for n in notes), 1, notes)
 
     def test_a_guessed_group_never_reaches_another_persons_account(self):
@@ -1614,6 +1643,78 @@ class OwnSpare(NudgeFixture, unittest.TestCase):
         b.caller = lambda: ("claude", "claude:personal")
         self.cache["claude:personal"]["at"] = NOW.timestamp() - 7 * 3600
         self.assertIsNone(cli.own_spare(NOW), "stale reading")
+
+class Used(NudgeFixture, unittest.TestCase):
+    """`delegate used` and the hint it gives a Claude session whose own pool has more room."""
+
+    def setUp(self):
+        super().setUp()
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        self.addCleanup(setattr, b, "USED_FILE", b.USED_FILE)
+        b.USED_FILE = os.path.join(d, "used.json")
+        self.now = datetime.now(timezone.utc)
+        for t in ("claude:personal", "agy:personal", "codex:personal"):
+            self.cache[t]["at"] = self.now.timestamp() - 60
+        self.verdicts["claude:personal"] = ("hold", 0.98, "week")
+
+    def idle_others(self):
+        self.verdicts["agy:personal"] = self.verdicts["codex:personal"] = ("hold", 0.2, "week")
+
+    def used(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.cmd_used(list(args))
+        return out.getvalue()
+
+    def behind(self):
+        reset = self.now + timedelta(days=21)
+        b.save_used("codex:work", {"used": 60, "at": self.now.timestamp(), "reset": reset.timestamp()})
+
+    def test_a_figure_is_recorded_shown_and_removed(self):
+        self.assertIn("codex:work: blocked", self.used("codex:work", "100%"))
+        self.assertIn("budget 100% used", self.used())
+        self.used("codex:work", "--clear")
+        self.assertIn("codex:work: no figure", self.used("codex:work"))
+
+    def test_a_mistyped_figure_or_a_far_reset_is_refused(self):
+        for bad in (["codex:work", "7.5"], ["codex:work", "101"], ["codex:work", "-1"], ["codex:personal", "5"],
+                    ["codex:work", "5", "--resets", "2020-01-01"], ["codex:work", "5", "--resets", "soon"],
+                    ["--clear"], ["codex:work", "5", "--clear"], ["codex:work", "--resets", "2020-01-01"],
+                    ["codex:work", "5", "--resets", f"{self.now + timedelta(days=33):%Y-%m-%d}"]):
+            with self.assertRaises(SystemExit, msg=bad), contextlib.redirect_stderr(io.StringIO()):
+                self.used(*bad)
+        self.assertEqual(b.load_used(), {})
+
+    def test_a_session_with_more_room_is_told_to_use_opus_subagents(self):
+        self.assertIsNone(cli.behind_note(self.now), "no figure")
+        self.behind()
+        self.assertIsNone(cli.behind_note(self.now), "agy:personal has more room: delegate to it")
+        self.assertIsNotNone(cli.nudge_parts(self.now))
+        self.idle_others()
+        note = cli.behind_note(self.now)
+        self.assertIn("model opus instead of codex:work", note)
+        self.assertEqual(cli.own_spare(self.now, "work"), note)
+        self.assertIsNone(cli.behind_note(self.now, "personal"), "a personal run never had codex:work")
+        self.assertEqual(cli.nudge_line(self.now), f"delegate: {note}.")
+        self.verdicts["claude:personal"] = ("blocked", None, "5h")
+        self.assertIsNone(cli.behind_note(self.now))
+        self.verdicts["claude:personal"] = ("hold", 0.7, "week")
+        self.assertIsNone(cli.behind_note(self.now), "the own pool is tight itself")
+        self.verdicts["claude:personal"] = ("hold", 1.5, "5h 20% near its 25% floor")
+        self.assertIsNone(cli.behind_note(self.now), "near a floor")
+
+    def test_a_pool_just_under_pace_does_not_count_as_tight_while_a_work_account_is_further_behind(self):
+        self.assertIsNotNone(cli.nudge_parts(self.now), "no figure: the own pool is on hold at 0.98")
+        self.behind()
+        self.idle_others()
+        self.assertIsNone(cli.nudge_parts(self.now))
+
+    def test_a_tight_own_pool_is_not_offered_the_held_account_as_room(self):
+        self.verdicts["claude:personal"] = ("hold", 0.55, "week")
+        self.verdicts["codex:work"] = ("hold", 0.4, "")
+        self.assertNotIn("codex:work", cli.nudge_line(NOW).split("Room:")[1])
+
 
 class ReadOnlySearch(unittest.TestCase):
     def rgs(self, *args, cwd):

@@ -17,6 +17,9 @@ NOW = datetime(2026, 11, 24, 18, 38, tzinfo=timezone.utc)  # when the fixtures w
 H = timedelta(hours=1)
 
 
+b.USED_FILE = os.devnull  # never the owner's recorded figures
+
+
 def fixture(name):
     with open(os.path.join(HERE, "fixtures", name)) as f:
         return f.read()
@@ -930,6 +933,62 @@ class Spare(unittest.TestCase):
         b.unmade = lambda t: False
         b.available = lambda t: False
         self.assertFalse(b.spare_possible("claude:personal2", pools, NOW), "work machine")
+
+
+class Recorded(unittest.TestCase):
+    """The owner's figure for an org-billed account (`delegate used`)."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        self.addCleanup(setattr, b, "USED_FILE", b.USED_FILE)
+        b.USED_FILE = os.path.join(d, "state", "used.json")
+        self.at = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+        self.reset = datetime(2027, 1, 1, tzinfo=timezone.utc)
+
+    def record(self, used, target="codex:work"):
+        b.save_used(target, {"used": used, "at": self.at.timestamp(), "reset": self.reset.timestamp()})
+
+    def judged(self, now):
+        return b.judge("codex:work", "no usage source: API-key auth", now)
+
+    def test_ahead_of_the_month_holds_and_stays_held_until_the_reset(self):
+        self.record(60)
+        for now in (self.at, self.at + timedelta(days=15), self.reset - H):
+            verdict, r, why = self.judged(now)
+            self.assertEqual(verdict, "hold", now)
+            self.assertAlmostEqual(r, 0.4 * 31 / 21.5, places=2)
+        self.assertIn("budget 60% used", why)
+        self.assertEqual(self.judged(self.reset)[:2], ("metered", None))
+
+    def test_on_pace_ranks_as_no_figure_does_and_used_up_blocks(self):
+        self.record(20)
+        self.assertEqual(self.judged(self.at)[:2], ("metered", None))
+        self.record(100)
+        self.assertEqual(self.judged(self.at)[0], "blocked")
+        b.save_used("codex:work", None)
+        self.assertEqual(self.judged(self.at), ("metered", None, "no usage source: API-key auth"))
+
+    def test_a_figure_leaves_a_login_problem_and_other_accounts_alone(self):
+        self.record(60)
+        self.assertEqual(b.judge("codex:work", "logged out", self.at)[0], "logged out")
+        self.assertEqual(b.judge("claude:work", "no quota: Vertex", self.at)[0], "metered")
+
+    def test_a_short_month_is_paced_the_same_east_of_utc(self):
+        self.addCleanup(time.tzset)
+        self.addCleanup(os.environ.__setitem__ if "TZ" in os.environ else os.environ.pop,
+                        "TZ", os.environ.get("TZ"))
+        os.environ["TZ"] = "Asia/Tokyo"
+        time.tzset()
+        self.at = datetime(2027, 2, 10, 12, 0, tzinfo=timezone.utc)
+        self.reset = b.next_month(self.at)
+        self.record(42)  # a 31-day window would call it on pace
+        self.assertEqual(self.judged(self.at)[0], "hold")
+
+    def test_month_arithmetic(self):
+        self.assertEqual(b.month_before(datetime(2027, 3, 31)), datetime(2027, 2, 28))
+        self.assertEqual(b.month_before(datetime(2027, 1, 1)), datetime(2026, 12, 1))
+        self.assertEqual(b.next_month(datetime(2026, 12, 10, 12, tzinfo=timezone.utc)).date().isoformat(), "2027-01-01")
 
 
 if __name__ == "__main__":

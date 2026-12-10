@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.29.1
+version: 0.30.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -70,11 +70,17 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   Code session's own personal account (`~/.claude`, `~/.claude-per2`) is never picked: use the Agent tool for that. A
   work (Vertex) Claude session, or a Codex or agy caller, can't tell its own account and may get it; Codex and agy
   callers get another family first. `budget` rows name the model each would run.
+- **Org-billed accounts** report no usage. Record the month's figure the owner gives: `delegate used codex:work 60`
+  (percent used; `--resets` if the month does not end on the 1st). Used faster than the month passes, the account is
+  on `hold`: work content goes to your own personal accounts first (a `--write` or high-effort run keeps work accounts
+  first). While a Claude session's own pool has the most headroom (pace 0.8 or better), `nudge` and the panel note
+  tell it to use built-in Opus subagents, and it does not count as tight. A figure is judged as of when it was taken
+  and nothing refreshes it: record a newer one to release the account.
 - **Machine token report**: `delegate tokens` shows every account expected here and warns about missing logins;
   laptop-setup installs `token-stats` as an alias for it.
 - **Work content** goes to the work accounts first, then to personal accounts (on a personal machine, which has no
-  work accounts, only those): your own and, on a personal machine, the shared `claude:personal2`. `delegate where`
-  shows the order.
+  work accounts, only those): your own and, on a personal machine, the shared `claude:personal2`. A work account
+  behind pace on its recorded figure goes after those. `delegate where` shows the order.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): use your built-in subagents (the Agent tool),
   which run on your own account and may handle the same data. Don't retry, and for work content never switch to
   `--group personal`.
@@ -172,7 +178,8 @@ passed through to the run: `DELEGATE_MODEL` (only this model), `DELEGATE_EFFORT`
 `DELEGATE_TIMEOUT` (seconds; default 1800, agy 3000). A run that times out fails at once, with no fallback model
 (each would take a full timeout again); a tool that ignores the stop signal is killed 30 seconds later
 (`DELEGATE_KILL_GRACE`, whole seconds).
-`budget` rows: `logged out` (the user must log in once, as printed), `metered` (org budget, no quota readout),
+`budget` rows: `logged out` (the user must log in once, as printed), `metered` (org budget, no quota readout;
+see `delegate used`),
 `(model only)` pools limit just that model. `budget` may send a tiny agy prompt to start an unstarted weekly clock.
 
 Children run with telemetry, memory, connectors/MCP and plugins off where the tool allows (agy has no such switches);

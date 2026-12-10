@@ -7,6 +7,7 @@ its pools: percent LEFT, reset time (UTC) and time until reset. Readings are cac
 Asks each CLI for its own usage and reads no credential file; a Claude reading is a one-word haiku run. A shared
 account is read only when a run is about to use it. Starts any unstarted agy weekly clock with one tiny prompt.
 """
+import calendar
 import json
 import math
 import re
@@ -740,13 +741,76 @@ def collect(target, now):
         return f"error: {type(e).__name__}: {str(e)[:80]}"
 
 
+# Org-billed accounts report no usage, so the owner records it (`delegate used`): percent of the month's budget used.
+USED_FILE = ".local/state/delegate/used.json"
+
+
+def month_before(d):
+    """The same day a month earlier, or that month's last day."""
+    y, m = (d.year, d.month - 1) if d.month > 1 else (d.year - 1, 12)
+    return d.replace(year=y, month=m, day=min(d.day, calendar.monthrange(y, m)[1]))
+
+
+def next_month(now):
+    """Local midnight on the 1st of next month."""
+    local = now.astimezone()
+    y, m = (local.year, local.month + 1) if local.month < 12 else (local.year + 1, 1)
+    return datetime(y, m, 1).astimezone()
+
+
+def load_used():
+    try:
+        with open(os.path.join(HOME, USED_FILE)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_used(target, entry):
+    """Record one account's figure ({used, at, reset}); None removes it."""
+    data = load_used()
+    data.pop(target, None)
+    if entry:
+        data[target] = entry
+    path = os.path.join(HOME, USED_FILE)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+def recorded(target, now):
+    """(verdict, R or None, reason) from the owner's figure, or None without one for the running month. Judged as of
+    when it was taken: time passing must not clear an account other sessions may still be spending. A figure only
+    holds an account back: on pace, it ranks like no figure at all, so an old one can't promote the account."""
+    try:
+        e = load_used()[target]
+        used = int(e["used"])
+        at = datetime.fromtimestamp(e["at"], timezone.utc)
+        reset = datetime.fromtimestamp(e["reset"], timezone.utc)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
+    if now >= reset:
+        return None
+    why = f"budget {used}% used as of {at.astimezone():%m-%d}, resets in {until(reset, now)} (recorded figure)"
+    if used >= 100:
+        return "blocked", None, why
+    start = month_before(reset.astimezone())  # in local time, as next_month set it: UTC dates differ east of it
+    r = pace(Pool("month", 100 - used, reset - start, reset), at)
+    return ("hold", r, f"{why}: behind pace") if r < HOLD_BELOW else ("metered", None, why)
+
+
 def judge(target, pools, now, own=None, learned=None):
     """-> (verdict, R, reason). `own`: the claude target the caller itself spends (its subagents too). `learned`: the
     target's window/week sums (learn_ratio) and whether its last reading surged ("on"), for the surge test. "surge" is "ok" with a week that lapses unless used
     hard: picked first, each 5h window down to SURGE_KEEP_5H. "spare": shared_assess."""
     t = TARGETS[target]
     if isinstance(pools, str):
-        return ("metered", None, pools) if pools.startswith(METERED) else (pools, None, "")
+        if not pools.startswith(METERED):
+            return pools, None, ""
+        return recorded(target, now) or ("metered", None, pools)
     mine = [p for p in pools if routed(t.tool, p, t.family)]
     if not mine and t.tool == "agy" and t.family != "gemini":  # judged only by those pools: none read, no run
         return "no Claude/GPT pool reported", None, ""
@@ -913,7 +977,8 @@ first-choice model, notes].
            near its floor: at most one run per call.
   blocked  a pool is empty, or a short window is at its floor ({FLOOR_5H}% left; {FLOOR_5H_ORCH}% for this session's own
            account): not used until the reset shown. "Near" the floor is within twice it.
-  metered  billed per token, no quota to read; work accounts take at most 2 runs per call.
+  metered  billed per token, no quota to read; work accounts take at most 2 runs per call. `delegate used` records
+           such an account's month so far: used faster than the month passes it is on hold, used up blocked.
   stale    another person's shared account, read too long ago: read afresh right before a run would use it.
   -        not usable here, or not read yet; the reason follows (not set up, logged out, unread, an error).
   pace     how fast the account may spend: 1.00 uses what is left exactly by its reset, above 1 there is spare that
