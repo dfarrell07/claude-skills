@@ -208,7 +208,7 @@ done
 cp -R "$root/skills/delegate/scripts" "$tmp/copy"; chmod -x "$tmp/copy/nobrowser/xdg-open"
 rc=0; err=$(DELEGATE_TIMEOUT=20 timeout 60 bash "$tmp/copy/delegate.sh" agy:personal "$tmp/prompt" "$tmp/out-copy" 2>&1) || rc=$?
 out=$(timeout 60 python3 -I "$tmp/copy/budget.py" --fresh agy:personal) || true
-if [[ $rc == 2 && $err == unsupported:*shims* && $out == *"error: RuntimeError"* && ! -e $tmp/opened ]]; then
+if [[ $rc == 2 && $err == "FAIL agy:personal: local install fault: "*shims* && $out == *"error: RuntimeError"* && ! -e $tmp/opened ]]; then
   echo "ok   missing shims refuse agy"; else echo "FAIL missing shims: rc=$rc $err | $out"; fail=1; fi
 # Model choice: codex lists gpt-new first; it is refused (remembered for a week), gpt-mid hits a quota error whose
 # transcript quotes refusal phrases (not remembered), and the static fallback answers.

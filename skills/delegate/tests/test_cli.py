@@ -510,7 +510,32 @@ class Alive(unittest.TestCase):
     def start(self, *args):
         p = subprocess.Popen(["sh", "-c", "sleep 30; :", *args])  # not a lone command: the shell would exec it away
         self.addCleanup(lambda: (p.kill(), p.wait()))
+        end = time.time() + 5
+        while time.time() < end:  # its command line is empty for a moment after the fork
+            with open(f"/proc/{p.pid}/cmdline", "rb") as f:
+                if f.read():
+                    break
+            time.sleep(0.01)
         return p
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_a_supervisor_being_exec_d_is_not_yet_known_but_an_exited_one_is_not_alive(self):
+        p = self.start("_supervise", self.tmp)
+        self.plan(p.pid)
+        real = open
+
+        def empty(path, *a, **k):  # the command line of a process in the middle of its exec
+            return real(os.devnull, *a, **k) if str(path).endswith("/cmdline") else real(path, *a, **k)
+        with unittest.mock.patch("builtins.open", empty):
+            self.assertTrue(cli.alive(self.tmp))
+        z = subprocess.Popen(["sh", "-c", "exit 0"])  # exited, not yet reaped: a zombie
+        self.addCleanup(z.wait)
+        end = time.time() + 5
+        while time.time() < end and not open(f"/proc/{z.pid}/stat").read().rpartition(")")[2].split()[0] == "Z":
+            time.sleep(0.01)
+        self.plan(z.pid)
+        with unittest.mock.patch("builtins.open", empty):
+            self.assertFalse(cli.alive(self.tmp))
 
     @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
     def test_a_live_pid_is_the_supervisor_only_if_its_command_line_says_so(self):
@@ -645,7 +670,22 @@ class Retry(unittest.TestCase):
         self.assertEqual(self.voided, ["codex:personal"])  # the next reading of it is a new one
         self.assertEqual(self.held, {})
 
-    def test_an_unsupported_account_moves_on_with_no_hint_when_nothing_else_is_left(self):
+    def test_a_missing_cli_skips_every_account_of_that_cli(self):
+        self.results["codex:personal"]["line"] = "FAIL codex:personal: codex is not installed (not on PATH)"
+        cli.run_retrying("/r", 1, "codex:personal", self.plan)
+        skip = self.picks[0][1]["skip"]
+        self.assertTrue({"codex:personal", "codex:work"} <= skip)
+        self.assertTrue(all(b.TARGETS[t].tool == "codex" for t in skip))
+        self.assertNotIn("agy:personal", skip)
+
+    def test_a_broken_local_install_is_neither_moved_from_nor_held(self):
+        self.results["codex:personal"]["line"] = "FAIL codex:personal: local install fault: /x/nobrowser shims missing"
+        res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
+        self.assertFalse(res["ok"])
+        self.assertEqual((self.picks, self.held, self.voided), ([], {}, []))
+        self.assertEqual(cli.fail_class(res["line"]), "other")
+
+    def test_an_unsupported_account_is_held_and_ends_with_the_hint_when_nothing_else_is_left(self):
         self.results["codex:personal"]["line"] = "unsupported: codex x"
         self.next = []
         res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
@@ -1648,8 +1688,10 @@ class Refusals(unittest.TestCase):
         with open(f"{home}/.cache/delegate/readings.json", "w") as f:
             json.dump({"codex:work": {"at": time.time(), "pools": "logged out: a run failed",
                                       "hold_until": time.time() + 3600}}, f)
+        empty = tempfile.mkdtemp()  # no CLI to probe: nothing here may reach a real account
+        self.addCleanup(shutil.rmtree, empty)
         p = self.run_cli("run", "--group", "work", "--prompt", "x",
-                         env={"HOME": home, "ANTHROPIC_VERTEX_PROJECT_ID": "", "AGENT_DATA_GROUP": ""})
+                         env={"HOME": home, "PATH": empty, "ANTHROPIC_VERTEX_PROJECT_ID": "", "AGENT_DATA_GROUP": ""})
         self.assertEqual(p.returncode, 3, p.stderr)
         self.assertIn("built-in subagents", p.stderr)
         self.assertIn("Never use --group personal", p.stderr)
@@ -1671,21 +1713,50 @@ class Refusals(unittest.TestCase):
             self.assertIn("built-in subagents", p.stderr)
         self.assertLess(time.time() - start, 20)
 
+    def test_a_read_only_in_place_run_with_only_agy_usable_says_agy_was_left_out(self):
+        home, bindir = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(shutil.rmtree, bindir)
+        for tool in ("agy", "claude", "codex"):  # present, so no reading depends on a real account
+            with open(f"{bindir}/{tool}", "w") as f:
+                f.write("#!/bin/sh\nexit 1\n")
+            os.chmod(f"{bindir}/{tool}", 0o755)
+        os.makedirs(f"{home}/.cache/delegate")
+        far = time.time() + 3600
+        with open(f"{home}/.cache/delegate/readings.json", "w") as f:  # everything but agy is logged out
+            json.dump({"codex:personal": {"at": time.time(), "pools": "logged out: x", "hold_until": far},
+                       "claude:personal": {"at": time.time(), "pools": "logged out: x", "hold_until": far},
+                       "agy-claude:personal": {"at": time.time(), "pools": "logged out: x", "hold_until": far},
+                       "agy:personal": {"at": time.time(), "pools": [], "hold_until": far}}, f)
+        p = self.run_cli("run", "--group", "personal", "--in-place", "--prompt", "x",
+                         env={"HOME": home, "PATH": bindir, "AGENT_DATA_GROUP": ""})
+        self.assertEqual(p.returncode, 3, p.stderr)
+        self.assertIn("left out (agy has no read-only mode)", p.stderr)
+
     def test_nothing_picked_says_why_an_account_was_left_out(self):
-        saved = b.rows, b.machine_profile
-        self.addCleanup(lambda: (setattr(b, "rows", saved[0]), setattr(b, "machine_profile", saved[1])))
+        saved = b.rows, b.machine_profile, b.caller
+        self.addCleanup(lambda: (setattr(b, "rows", saved[0]), setattr(b, "machine_profile", saved[1]),
+                                 setattr(b, "caller", saved[2])))
         b.machine_profile = lambda: "personal"
-        b.rows = lambda targets, now, *a, **k: [row(t, "unread: a shared account is read only when a run is about to use it"
-                                                    if t == "claude:personal2" else "blocked: out") for t in targets]
+        b.caller = lambda: ("claude", "claude:personal")
+        asked = []
+        b.rows = lambda targets, now, *a, **k: asked.extend(targets) or [
+            row(t, "unread: a shared account is read only when a run is about to use it"
+                if t == "claude:personal2" else "blocked: out") for t in targets]
         why = cli.why_none("personal", NOW, True, True)
         self.assertIn("claude:personal2: left out", why)
         self.assertIn("another person's account", why)
         self.assertNotIn("unread", why)
         self.assertIn("agy:personal: left out (agy has no read-only mode)", why)
+        self.assertIn("claude:personal: left out (this session's own account)", why)
         self.assertIn("codex:personal: blocked: out", why)
+        self.assertEqual(asked, ["codex:personal"])  # nothing left out is read
+        del asked[:]
         plain = cli.why_none("personal", NOW, False, False)
         self.assertIn("claude:personal2: unread", plain)
-        self.assertNotIn("left out", plain)
+        self.assertNotIn("agy has no read-only mode", plain)
+        self.assertIn("claude:personal: left out (this session's own account)", plain)
+        self.assertNotIn("claude:personal", asked)
 
     def test_another_persons_account_refused_off_a_personal_machine(self):
         home = tempfile.mkdtemp()
@@ -1744,6 +1815,15 @@ class Wait(unittest.TestCase):
         self.assertEqual(code, 124)
         self.assertIn("VERDICT: ok", out)
         self.assertIn("running", out)
+
+    def test_a_failed_run_with_no_other_target_says_where_to_go(self):
+        with open(f"{self.dir}/2.status", "w") as f:
+            json.dump({"target": "codex:personal", "ok": False, "line": "FAIL codex:personal: hit your limit",
+                       "hint": "no other usable target: use your built-in subagents (the Agent tool)"}, f)
+        open(f"{self.dir}/done", "w").close()
+        code, out = self.wait()
+        self.assertEqual(code, 1)
+        self.assertIn("(no other usable target: use your built-in subagents", out)
 
     def test_finished_exit_reflects_failures(self):
         with open(f"{self.dir}/2.status", "w") as f:

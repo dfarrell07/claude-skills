@@ -730,7 +730,7 @@ def invalidate(target):
 def collect(target, now):
     """-> [Pool] or a status string."""
     t = TARGETS[target]
-    if not shutil.which(t.tool):  # a login problem, not an error: no new read within a minute, and the way out is named
+    if not shutil.which(t.tool):  # a login problem, not an error: kept for the cache's 5 minutes, and the way out is named
         return f"not set up ({t.tool} not found on PATH)"
     try:
         return {"claude": claude, "codex": codex, "agy": agy}[t.tool](t.account, now)
