@@ -70,7 +70,8 @@ Exit 3 from run: no usable target: use your built-in subagents, never another gr
 --chain: each agent after the first checks and improves the previous answer.
 --effort low|medium|high|xhigh: reasoning effort for every agent (default medium; work Claude,
   which only has haiku, high; claude:personal2 at most medium). low for lookups and summaries, high
-  for audits and hard reviews.
+  for audits and hard reviews. An org-billed account behind pace on its budget runs at medium at most, and a
+  run on it alone exits 3 when the calling Claude session's own pool has more room: use a built-in subagent.
   Models are each account's newest (Claude aliases, Codex's ranking, measured Gemini variants); a panel's repeat of
   a family starts at the account's next model. Accounts are picked best pace first, so they drain evenly.
 Targets: agy:personal agy:personal2 agy-claude:personal codex:personal claude:personal claude:personal2 codex:work
@@ -826,6 +827,28 @@ def personal_paces(own, now):
             yield r
 
 
+def budget_held(target, now):
+    """True for an org-billed account behind pace on, or past, its recorded budget (`delegate used`)."""
+    got = target in METERED_TARGETS and b.recorded(target, now)
+    return bool(got) and got[0] in ("hold", "blocked")
+
+
+def budget_effort(target, effort, now):
+    """The effort a run on `target` gets: a held account runs at medium at most."""
+    return "medium" if effort in ("high", "xhigh") and budget_held(target, now) else effort
+
+
+def own_instead(target, named, now, group):
+    """Why a run on `target` alone should be the caller's own built-in subagent instead, else None: a work account is
+    behind pace and the calling Claude session's own pool has the headroom (behind_note). A named target only when it
+    is the held one; a picked one when it is any org-billed account, which a built-in subagent saves paying for."""
+    if target not in METERED_TARGETS or (named and not budget_held(target, now)):
+        return None
+    note = behind_note(now, group)
+    return note and (f"not started. {note}: spawn it with the Agent tool (model sonnet if it is implementation). "
+                     "For another model family, run a --diverse panel")
+
+
 def behind_note(now, group=None):
     """One line when a work account is behind pace and the calling Claude session's own pool has the most headroom:
     close to pace or better (NUDGE_PACE, no window near its floor), ahead of that account, and no personal target
@@ -940,6 +963,10 @@ def cmd_run(a):
         targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort)
         if not targets:
             die(no_target(a.group, why_none(a.group, now, exclude_agy, a.write or guessed)), 3)
+    if len(targets) == 1 and (a.diverse or 0) < 2:
+        instead = own_instead(targets[0], bool(a.target), now, a.group)
+        if instead:
+            die(instead, 3)
     if auto:
         notes.insert(0, auto)
     if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].kind for t in targets}) > 1:
@@ -947,6 +974,9 @@ def cmd_run(a):
     spare = own_spare(now, a.group) if (a.diverse or 0) > 1 and not a.write and not a.chain else None
     if spare:
         notes.append(spare)
+    capped = [t for t in dict.fromkeys(targets) if budget_effort(t, a.effort, now) != a.effort]
+    if capped:
+        notes.append(f"{', '.join(capped)}: behind pace on its budget, so medium effort at most")
     os.makedirs(RUNS, mode=0o700, exist_ok=True)
     sweep()
     rundir = f"{RUNS}/{now:%Y%m%dT%H%M%S}-{secrets.token_hex(3)}"
@@ -1437,7 +1467,8 @@ def run_one(rundir, i, target, prompt_file, plan):
     if plan["write"]:
         env["DELEGATE_WRITE"] = "1"
     if plan.get("effort"):
-        env["DELEGATE_EFFORT"] = plan["effort"]  # delegate.sh caps it on a shared account
+        # delegate.sh caps it on a shared account
+        env["DELEGATE_EFFORT"] = budget_effort(target, plan["effort"], datetime.now(timezone.utc))
     lock = None
     if not b.available(target):
         return {"target": target, "ok": False, "line": f"FAIL {target}: not on a work machine", "secs": 0}
