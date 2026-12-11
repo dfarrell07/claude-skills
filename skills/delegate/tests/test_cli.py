@@ -676,6 +676,13 @@ class Retry(unittest.TestCase):
         self.assertTrue(args[5])  # guessed content still keeps another person's account out
         self.assertFalse(self.ran[1][1])  # DELEGATE_MODEL names the first target's model, not the next one's
 
+    def test_a_repick_never_lands_on_a_run_the_caller_should_do_itself(self):
+        self.next = ["codex:work"]
+        with unittest.mock.patch.object(cli, "own_instead", lambda *a: "not started"):
+            res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
+        self.assertEqual([t for t, _ in self.ran], ["codex:personal"])
+        self.assertIn("built-in subagents", res["hint"])
+
     def test_a_second_failure_is_reported_and_nothing_else_is_tried(self):
         self.results["agy:personal"] = {"target": "agy:personal", "ok": False, "line": self.QUOTA, "secs": 1}
         res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
@@ -1759,17 +1766,19 @@ class Used(NudgeFixture, unittest.TestCase):
             code, err = self.start(*call["targets"], write=call.get("write", False))
             self.assertEqual(code, 3, call)
             self.assertIn("built-in subagent", err, call)
+        self.assertEqual(self.start("codex:work", "codex:work")[0], 3, "the same account twice is no panel")
         self.assertEqual(self.start("claude:work")[0], "started", "named, and not the held one")
         self.assertEqual(self.start("codex:work", "claude:work")[0], "started", "a panel")
         self.assertEqual(self.start(diverse=3)[0], "started", "a panel that found one account")
-        self.verdicts["claude:personal"] = ("hold", 0.7, "week")
-        self.assertEqual(self.start("codex:work")[0], "started", "the own pool is tight itself")
+        self.verdicts["claude:personal"] = ("hold", 0.85, "week")
+        self.assertEqual(self.start("codex:work")[0], "started", "the own pool is behind pace itself")
+        self.assertIsNotNone(cli.behind_note(self.now), "still enough for the nudge")
 
     def test_a_held_work_account_runs_at_medium_effort_at_most(self):
         self.assertEqual(cli.budget_effort("codex:work", "xhigh", self.now), "xhigh", "no figure")
         self.behind()
-        for asked, got in (("xhigh", "medium"), ("high", "medium"), ("medium", "medium"), ("low", "low"),
-                           (None, None)):
+        for asked, got in (("max", "medium"), ("xhigh", "medium"), ("high", "medium"), ("medium", "medium"),
+                           ("low", "low"), (None, "medium")):
             self.assertEqual(cli.budget_effort("codex:work", asked, self.now), got, asked)
         self.assertEqual(cli.budget_effort("claude:work", "high", self.now), "high", "not the held account")
 

@@ -34,7 +34,7 @@ Models are picked at run time, newest first, so delegation follows new releases 
 | `agy:*` | `gemini-4-neon` (the top tier), then `gemini-4-hydrogen` | medium | plentiful quota; neon gave the best review |
 | `agy-claude:personal` | the newest Opus agy lists (`claude-opus-5-5`), then Sonnet | medium | agy's Claude/GPT pools |
 | `codex:personal` | `gpt-6-luna` (the account lists only luna models) | medium | free account: a day limit and a week limit |
-| `codex:work` | `gpt-6.2-astra` ("most capable"), then `gpt-6.2-sol` | medium | org-billed: `--effort high` for audits |
+| `codex:work` | `gpt-6.2-astra` ("most capable"), then `gpt-6.2-sol` | medium | org-billed: high for audits, medium if behind pace |
 | `claude:personal` | `sonnet` (Sonnet 5.5); `opus` in a panel's second Claude slot | medium | the orchestrator's pool; Sonnet is cheaper |
 | `claude:personal2` | `sonnet` | medium | another person's account: 15 min, $1 at most |
 | `claude:work` | `haiku` | high | the only model the org allows; cheap enough for high |
