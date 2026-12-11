@@ -81,9 +81,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **Work content** goes to the work accounts first, then to personal accounts (on a personal machine, which has no
   work accounts, only those): your own and, on a personal machine, the shared `claude:personal2` while it has spare
   quota. A work account behind pace on its recorded figure goes after those. `delegate where` shows the order.
-- **A work account behind pace** runs at medium effort at most. A run on it alone (named, or a picked org-billed
-  account) exits 3 while your own Claude pool has more room: spawn a built-in subagent (opus for review, sonnet for
-  implementation). A `--diverse` panel still includes it.
+- **A work account behind pace** runs at medium effort at most, whatever `--effort` says (`low` stays). A run on it
+  alone (named, or a picked org-billed account) exits 3 while your own Claude pool is not behind pace: spawn a
+  built-in subagent (opus for review, sonnet for implementation) instead. A `--diverse` panel still includes it.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): use your built-in subagents (the Agent tool),
   which run on your own account and may handle the same data. Don't retry, and for work content never switch to
   `--group personal`.
@@ -174,7 +174,8 @@ and reconciliations as leads to verify; reviewers invent defects too. Always ope
 
 Each run uses the account's newest models (Claude aliases, Codex's own ranking, the newest Gemini generation),
 skips a refused one for a week, and `budget` names models released this week; see
-[references/models.md](references/models.md). `--effort low` for lookups, `high` for audits and hard reviews. Env
+[references/models.md](references/models.md). `--effort low` for lookups, `high` for audits and hard reviews (a work account behind
+pace stays at medium). Env
 passed through to the run: `DELEGATE_MODEL` (only this model), `DELEGATE_EFFORT` (`low|medium|high|xhigh|max`;
 `--effort` takes all but `max`),
 `DELEGATE_TIMEOUT` (seconds; default 1800, agy 3000). A run that times out fails at once, with no fallback model
