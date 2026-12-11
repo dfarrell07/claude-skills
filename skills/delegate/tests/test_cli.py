@@ -1,4 +1,5 @@
 """delegate-cli: target choice, snapshots, refusals and wait, offline (stub readings, a throwaway repository)."""
+import argparse
 import contextlib
 import fcntl
 import importlib.machinery
@@ -1727,6 +1728,50 @@ class Used(NudgeFixture, unittest.TestCase):
         self.verdicts["claude:personal"] = ("hold", 0.55, "week")
         self.verdicts["codex:work"] = ("hold", 0.4, "")
         self.assertNotIn("codex:work", cli.nudge_line(NOW).split("Room:")[1])
+
+    def start(self, *targets, diverse=None, write=False):
+        """-> (exit code, stderr) of a `run` that is refused before it starts; "started" when it would start one."""
+        a = argparse.Namespace(group="work", target=list(targets) or None, diverse=diverse, chain=False, write=write,
+                               in_place=write, prompt="x", prompt_file=None, effort=None)
+        saved = b.rows, cli.sweep, cli.pick_for_run
+        self.addCleanup(lambda: (setattr(b, "rows", saved[0]), setattr(cli, "sweep", saved[1]),
+                                 setattr(cli, "pick_for_run", saved[2])))
+        b.rows = lambda ts, now, *x, **k: [row(t) for t in ts]
+        cli.pick_for_run = lambda *x, **k: (["claude:work"], [])
+
+        def started():
+            raise RuntimeError("started")
+        cli.sweep = started
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                cli.cmd_run(a)
+            except SystemExit as e:
+                return e.code, err.getvalue()
+            except RuntimeError:
+                return "started", err.getvalue()
+
+    def test_a_lone_run_on_a_held_work_account_goes_to_the_callers_own_subagent(self):
+        self.idle_others()
+        self.assertEqual(self.start("codex:work")[0], "started", "no figure: nothing is held")
+        self.behind()
+        for call in ({"targets": ["codex:work"]}, {"targets": ["codex:work"], "write": True}, {"targets": []}):
+            code, err = self.start(*call["targets"], write=call.get("write", False))
+            self.assertEqual(code, 3, call)
+            self.assertIn("built-in subagent", err, call)
+        self.assertEqual(self.start("claude:work")[0], "started", "named, and not the held one")
+        self.assertEqual(self.start("codex:work", "claude:work")[0], "started", "a panel")
+        self.assertEqual(self.start(diverse=3)[0], "started", "a panel that found one account")
+        self.verdicts["claude:personal"] = ("hold", 0.7, "week")
+        self.assertEqual(self.start("codex:work")[0], "started", "the own pool is tight itself")
+
+    def test_a_held_work_account_runs_at_medium_effort_at_most(self):
+        self.assertEqual(cli.budget_effort("codex:work", "xhigh", self.now), "xhigh", "no figure")
+        self.behind()
+        for asked, got in (("xhigh", "medium"), ("high", "medium"), ("medium", "medium"), ("low", "low"),
+                           (None, None)):
+            self.assertEqual(cli.budget_effort("codex:work", asked, self.now), got, asked)
+        self.assertEqual(cli.budget_effort("claude:work", "high", self.now), "high", "not the held account")
 
 
 class ReadOnlySearch(unittest.TestCase):
