@@ -787,6 +787,12 @@ class Parsers(unittest.TestCase):
         self.assertFalse(b.kicks("codex", [gem], NOW))
         self.assertFalse(b.kicks("agy", [b.Pool("Gemini 5h", 100, b.H5, NOW + b.H5)], NOW))  # weekly only
 
+    def test_agy_blank_reset_is_an_unstarted_pool(self):
+        pools = b.parse_agy(fixture("agy-usage-blank.tsv"), now=NOW)  # agy prints no time until a window's first use
+        self.assertEqual([p.name for p in pools], ["Gemini week", "Claude/GPT week", "Claude/GPT 5h"])
+        self.assertEqual([p.name for p in pools if b.unstarted(p, NOW)], ["Claude/GPT week", "Claude/GPT 5h"])
+        self.assertTrue(b.kicks("agy", pools, NOW, family="claude"))
+
     def test_agy_logged_out(self):
         hint = b.parse_agy(fixture("agy-loggedout.txt"), "personal2")
         self.assertTrue(hint.startswith("logged out"))

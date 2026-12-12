@@ -583,7 +583,7 @@ def codex_login(home):
 AGY_DIRS = {"personal": ".gemini", "personal2": ".gemini-per2"}
 
 
-def parse_agy(out, account="personal"):
+def parse_agy(out, account="personal", now=None):
     if "Authentication required" in out:
         # personal2's login must stay in its own dir, off the shared keyring
         env = "DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null " if account == "personal2" else ""
@@ -595,8 +595,14 @@ def parse_agy(out, account="personal"):
             group = {"Gemini Models": "Gemini", "Claude and GPT models": "Claude/GPT"}.get(f[0], f[0])
             five = "Five Hour" in f[1]
             label = "5h" if five else "week" if "Weekly" in f[1] else f[1]
-            pools.append(Pool(f"{group} {label}", float(f[2].rstrip("%")), H5 if five else WEEK,
-                              datetime.fromisoformat(f[3].replace("Z", "+00:00"))))
+            left, window = float(f[2].rstrip("%")), H5 if five else WEEK
+            if f[3].strip():
+                reset = datetime.fromisoformat(f[3].strip().replace("Z", "+00:00"))
+            elif left >= 100:  # agy leaves the time blank until the window's first use: a full, unstarted pool
+                reset = (now or datetime.now(timezone.utc)) + window
+            else:
+                continue  # no reset time and not full: nothing to pace on
+            pools.append(Pool(f"{group} {label}", left, window, reset))
     return pools or no_figures(out)
 
 
@@ -606,7 +612,7 @@ def agy(account, now):
     # A logged-out agy prints a login URL and waits 60 s for it, so stop reading there; a good reply takes ~2 s.
     out = run(["agy", "--prompt=/usage", f"--gemini_dir={HOME}/{AGY_DIRS[account]}", "--mode=plan"], agy_env(account),
               timeout=20, stop="Authentication required")
-    return parse_agy(out, account)
+    return parse_agy(out, account, now)
 
 
 def kick_model(family="gemini"):
