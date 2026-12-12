@@ -185,6 +185,23 @@ def pace(p, now):
     return p.left * p.window.total_seconds() / (100 * t)
 
 
+PLAN_BAND = 5  # points either side of the line still count as on it
+
+
+def plan(p, now):
+    """Where a weekly window stands against the front-loaded line, or None for any other pool: {state, used, line,
+    per_day}. State: "unstarted", "on" (within PLAN_BAND points of the line), "ahead" (spent more than the line) or
+    "behind" (spare that lapses unless used); per_day is the percent of the week to use daily to finish it at the reset."""
+    if p.window != WEEK or p.model or p.reset is None:
+        return None
+    p = fresh(p, now)
+    used, line = 100 - p.left, total_line(week_x(p, now))
+    days = max((p.reset - now).total_seconds() / 86400, 1)  # in the last day: all that is left, today
+    state = ("unstarted" if unstarted(p, now) else "ahead" if used > line + PLAN_BAND
+             else "behind" if used < line - PLAN_BAND else "on")
+    return {"state": state, "used": round(used), "line": round(line), "per_day": round(p.left / days)}
+
+
 def is_short(p, pools):
     """A ceiling that refills rather than a budget to pace: the 5h window, and a 1-day one (Codex) beside a longer
     limit of the same scope. A day limit on its own is the budget."""

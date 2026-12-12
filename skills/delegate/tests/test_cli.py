@@ -57,6 +57,25 @@ class Tokens(unittest.TestCase):
             cli.cmd_tokens(list(args))
         return out.getvalue()
 
+    def test_the_plan_for_each_week_and_a_summary_line(self):
+        now = datetime.now(timezone.utc)
+        early = b.Pool("week", 98, b.WEEK, now + timedelta(days=2))  # 2% used with two days to go: far behind
+        on = b.Pool("week", 100 - round(b.total_line(0.5)), b.WEEK, now + b.WEEK / 2)
+        self.rs = [dict(row("claude:personal"), pools=[early]), dict(row("codex:personal"), pools=[on])]
+        out = self.output()
+        self.assertIn("Weeks: 1 on plan, 0 ahead of it, 1 behind and lapsing unless used (claude:personal).", out)
+        self.assertIn("behind, lapses unless used (49%/day)", out)
+        self.assertIn("on plan (", out)
+        data = json.loads(self.output("--json"))
+        self.assertEqual([[pl["state"] for pl in a["plan"]] for a in data["accounts"]], [["behind"], ["on"]])
+
+    def test_a_recorded_month_is_shown_and_a_missing_one_says_how_to_record_it(self):
+        self.rs = [row("codex:work", "hold", 0.5, "budget 75% used as of 12-10, resets in 19d (recorded figure): behind pace"),
+                   row("claude:work", "metered", None, "metered")]
+        out = self.output()
+        self.assertIn("budget 75% used as of 12-10", out)
+        self.assertIn("no figure recorded (`delegate used claude:work N%`)", out)
+
     def test_work_machine_omits_personal2(self):
         self.rs = [row(t) for t in b.TARGETS]
         out = self.output()

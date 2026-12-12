@@ -1696,6 +1696,26 @@ def newer_copy(me):
     return clone if skill_version(clone) > skill_version(me) else None
 
 
+def plan_note(pl):
+    """-> the tail of a weekly pool's line: where it stands against the front-loaded line, or ''."""
+    if not pl or pl["state"] == "unstarted":
+        return ""
+    gap = {"on": "on plan", "ahead": "ahead", "behind": "behind, lapses unless used"}[pl["state"]]
+    return f"  {pl['used']}% used, plan {pl['line']}%: {gap} ({pl['per_day']}%/day)"
+
+
+def plan_summary(accounts, now):
+    """-> one line: how many accounts' weeks are on plan, ahead of it, or behind it (naming the ones behind)."""
+    got = {"on": [], "ahead": [], "behind": []}
+    for x in accounts:
+        states = [pl for pl in (b.plan(p, now) for p in x["pools"]) if pl and pl["state"] in got]
+        if states:  # the week with the most left decides
+            got[max(states, key=lambda pl: pl["line"] - pl["used"])["state"]].append(x["target"])
+    behind = got["behind"]
+    return (f"Weeks: {len(got['on'])} on plan, {len(got['ahead'])} ahead of it, {len(behind)} behind"
+            + (f" and lapsing unless used ({', '.join(behind)})" if behind else "") + ".")
+
+
 def cmd_tokens(argv):
     p = argparse.ArgumentParser(prog="delegate tokens")
     p.add_argument("--json", action="store_true")
@@ -1718,12 +1738,14 @@ def cmd_tokens(argv):
     accounts = [x for x in rs if not x["verdict"].startswith(("logged out", "not set up"))]
     if a.json:
         print(json.dumps({"now": now.isoformat(), "machine": f"{profile} machine",
-                          "accounts": b.rows_json(accounts),
+                          "accounts": [dict(j, plan=[pl for pl in (b.plan(p, now) for p in x["pools"]) if pl])
+                                       for j, x in zip(b.rows_json(accounts), accounts)],
                           "unauthenticated": [{"target": x["target"], "why": x["verdict"]}
                                               for x in unauthenticated]}, indent=1))
         return
 
     print(f"{profile} machine  {now:%Y-%m-%dT%H:%MZ}")
+    print(plan_summary(accounts, now))
     usable = 0
     for x in accounts:
         target = x["target"]
@@ -1735,10 +1757,10 @@ def cmd_tokens(argv):
         if target == caller:
             tags.append("this session")
         line = f"  {target:<17} {verdict}  {', '.join(tags)}  read {age}"
-        if x.get("why") and verdict != "metered":
+        if x.get("why") and (verdict != "metered" or "recorded figure" in x["why"]):
             line += f"  {x['why']}"
-        if verdict == "metered":
-            line += "  billed per token"
+        elif verdict == "metered":
+            line += f"  billed per token; no figure recorded (`delegate used {target} N%`)"
         print(line)
         if b.TARGETS[target].tool == "claude" and x["pools"] and not any(
                 p.window <= b.H5 for p in x["pools"] if p.model is None):
@@ -1746,7 +1768,7 @@ def cmd_tokens(argv):
         for pool in sorted(x["pools"], key=lambda pool: pool.window.total_seconds()):
             reset = f"{pool.reset:%Y-%m-%dT%H:%MZ}  {b.until(pool.reset, now)}" if pool.reset else "unknown"
             tag = " (model only)" if pool.model else " unstarted" if b.unstarted(pool, now) else ""
-            print(f"            {pool.name:<22} {pool.left:>3.0f}% left  resets {reset}{tag}")
+            print(f"            {pool.name:<22} {pool.left:>3.0f}% left  resets {reset}{tag}{plan_note(b.plan(pool, now))}")
     if unauthenticated:
         n = len(unauthenticated)
         print(f"WARNING: {n} account(s) should be authenticated on this machine but are not; their tokens can't be "
