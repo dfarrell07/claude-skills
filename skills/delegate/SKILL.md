@@ -55,9 +55,10 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   only to that group's accounts; `auto` decides from the repository and the session, and refuses when unsure
   ([references/accounts.md](references/accounts.md)). The orchestrator's own account does not matter: a personal session may send work
   content to the work group.
-- **Targets come from live budget**: `ok` (by `pace`, the burn rate that empties a pool exactly at its reset
-  over the steady rate), then `metered` (billed per token, no quota readout: work accounts, at most 2 of them per run,
-  and a work Claude run stops at $3; a personal Codex on an API key also shows `metered`), then one `hold`. A target
+- **Targets come from live budget**: `ok` (by `pace`: what is left over what its line leaves, the line being even over
+  a window but front-loaded over a week, most of it used early), then `metered` (billed per token, no quota readout:
+  work accounts, at most 2 of them per run, and a work Claude run stops at $3; a personal Codex on an API key also
+  shows `metered`), then one `hold`. A target
   that is logged out or not set up here is never picked, and a run that finds one logged out marks it so (for 6 hours,
   or 30 minutes when the CLI said only 401, 403, unauthorized or unauthenticated, and not that the login is gone;
   the hold covers every target sharing that login, such as agy and agy-claude; `budget --fresh` clears it). A run
