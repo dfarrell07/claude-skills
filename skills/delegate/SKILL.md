@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.35.0
+version: 0.36.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -40,8 +40,9 @@ delegate group [--dir D] [--strict]         work or personal: what `run --group 
                                             --strict exits 4 when personal is not confirmed there)
 delegate budget [--json] [--fresh] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
 delegate tokens [--json] [--fresh]                  every account this machine should use, tokens left, and resets
-delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E] [--in-place [--write]]
-             (--prompt "text" | --prompt-file F)
+delegate models [--json]                    what each kind of run gets on each account here: the model and effort
+delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
+             [--in-place [--write]] (--prompt "text" | --prompt-file F)
 delegate wait <dir> [--timeout S]           exit 0 all ok, 1 some failed, 124 still running: wait again
 delegate status <dir>                       never blocks; same exit codes as wait
 ```
@@ -86,7 +87,15 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **Work content** goes to the work accounts first, then to personal accounts (on a personal machine, which has no
   work accounts, only those): your own and, on a personal machine, the shared `claude:personal2` while it has spare
   quota. A work account behind pace on its recorded figure goes after those. `delegate where` shows the order.
-- **A work account behind pace** runs at medium effort at most, whatever `--effort` says (`low` stays). A run on it
+- **`--kind` is required** and sets the model tier and effort; `delegate models` shows the result per account.
+  `lookup` (find or summarize; cheap model, low effort), `review` (a second opinion or diff review, the usual case;
+  balanced, medium), `audit` (security review, hard debugging, release gating; best model, high effort, work accounts
+  first). A target resolves the tier from its live list (a new flagship becomes the top tier unedited); a refused model
+  falls through to the tier below. `claude:personal2` and `codex:personal` never take the top tier.
+- **claude:work has a monthly quota**: Opus and Sonnet work until it is used up, then only Haiku. A refusal is remembered
+  until the 1st of next month and the run falls back to Haiku. In that state it takes lookups first, reviews last, and
+  no audit while a better model exists elsewhere.
+- **A work account behind pace** runs at medium effort at most, whatever the kind says (`low` stays). A run on it
   alone (named, or a picked org-billed account) exits 3 while your own Claude pool is not behind pace: spawn a
   built-in subagent (opus for review, sonnet for implementation) instead. A `--diverse` panel still includes it.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): use your built-in subagents (the Agent tool),
@@ -188,10 +197,9 @@ and reconciliations as leads to verify; reviewers invent defects too. Always ope
 
 Each run uses the account's newest models (Claude aliases, Codex's own ranking, the newest Gemini generation),
 skips a refused one for a week, and `budget` names models released this week; see
-[references/models.md](references/models.md). `--effort low` for lookups, `high` for audits and hard reviews (a work account behind
+[references/models.md](references/models.md). The kind sets the effort (a work account behind
 pace stays at medium). Env
-passed through to the run: `DELEGATE_MODEL` (only this model), `DELEGATE_EFFORT` (`low|medium|high|xhigh|max`;
-`--effort` takes all but `max`),
+passed through to the run: `DELEGATE_MODEL` (only this model),
 `DELEGATE_TIMEOUT` (seconds; default 1800, agy 3000). A run that times out fails at once, with no fallback model
 (each would take a full timeout again); a tool that ignores the stop signal is killed 30 seconds later
 (`DELEGATE_KILL_GRACE`, whole seconds).

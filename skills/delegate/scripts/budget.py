@@ -541,7 +541,7 @@ def claude(account, now):
     if account == "work":  # as delegate.sh launches it: the work launchers' settings, else the caller's Vertex project
         if not (os.path.isfile(f"{HOME}/.config/claude/work-env") or os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID")):
             return "not set up (no ~/.config/claude/work-env and no Vertex project in this session)"
-        return "no quota: Vertex, billed per token (org model allow-list)"
+        return "no quota reading: billed per token to the org, whose monthly quota allows Sonnet and Opus until it is used up, then Haiku only"
     env = {"CLAUDE_CODE_USE_VERTEX": "0", "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
     # Always name the config dir: on macOS an unset CLAUDE_CONFIG_DIR is a separate Keychain login from an explicit

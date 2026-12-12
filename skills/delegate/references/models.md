@@ -3,8 +3,7 @@
 Models are picked at run time, newest first, so delegation follows new releases without edits
 (`scripts/models.py`):
 
-- **claude**: aliases, which Claude Code resolves to the newest release: `sonnet` on personal accounts, `haiku` on
-  work (the org's Vertex allow-list has nothing else).
+- **claude**: aliases, which Claude Code resolves to the newest release (`opus`, `sonnet`, `haiku`).
 - **codex**: the account's own list (`codex debug models`, local, about 0.25 s). The model Codex describes as its "most
   capable" goes first (Codex's own order puts its fast default first; the label moves to each new flagship, whatever
   it is called), then `CODEX_PREFER` tiers, then the provider's order: the two best, then the last model that
@@ -27,22 +26,39 @@ Models are picked at run time, newest first, so delegation follows new releases 
 - If listing fails, delegate.sh uses the static lists in its `case $tool:$account` block. `DELEGATE_MODEL` bypasses
   all of this and uses only that model. Shared accounts always get their fixed cheap defaults.
 
-## Defaults by account and task
+## What a run gets: kind, tier, model
 
-| Target | Model (2026-12-04) | Effort | Why |
+`delegate run --kind lookup|review|audit` (required) names a tier and an effort; each target resolves the tier to a model
+from its live list. `delegate models` prints the result for this machine (the kind by target matrix, models refused
+and each model's first run), so nothing here is a hand-edited table. The mapping (`KINDS` in `scripts/models.py`):
+
+| Kind | Tier | Effort | For |
 | --- | --- | --- | --- |
-| `agy:*` | `gemini-4-neon` (the top tier), then `gemini-4-hydrogen` | medium | plentiful quota; neon gave the best review |
-| `agy-claude:personal` | the newest Opus agy lists (`claude-opus-5-5`), then Sonnet | medium | agy's Claude/GPT pools |
-| `codex:personal` | `gpt-6-luna` (the account lists only luna models) | medium | free account: a day limit and a week limit |
-| `codex:work` | `gpt-6.2-astra` ("most capable"), then `gpt-6.2-sol` | medium | org-billed: high for audits, medium if behind pace |
-| `claude:personal` | `sonnet` (Sonnet 5.5); `opus` in a panel's second Claude slot | medium | the orchestrator's pool; Sonnet is cheaper |
-| `claude:personal2` | `sonnet` | medium | another person's account: 15 min, $1 at most |
-| `claude:work` | `haiku` | high | the only model the org allows; cheap enough for high |
+| `lookup` | cheap | low | find or summarize: where X is, what a file does |
+| `review` | balanced | medium | a second opinion or a diff review (the usual case) |
+| `audit` | top | high | a security review, hard debugging, release gating |
 
-`delegate run --effort low|medium|high|xhigh` sets the effort for every agent in the run (at most medium on a shared account):
-`low` for lookups, summaries and "find where X is", the default for reviews and second opinions, `high` for audits,
-security reviews and hard debugging. Effort, not a bigger model, is the knob: it costs only on the tasks that need it.
-On a trivial prompt high effort changed nothing measurable (codex:work, 2026-10-27).
+Per tool, a tier is:
+
+- **claude**: `opus` (top), `sonnet` (balanced), `haiku` (cheap): aliases, so a new release is picked up unedited.
+- **codex**: top is the provider's flagship (the "most capable" label, see above); balanced the newest `sol`; cheap the
+  newest `luna`. A free account (`codex:personal`) never takes top.
+- **agy**: `neon` (top), `hydrogen` (balanced), `carbon` (cheap): the newest generation that has the name.
+- **agy-claude**: the newest Opus (top), the newest Sonnet (balanced and cheap, until agy lists a Haiku).
+
+A tier a target lacks takes the nearest lower tier's model (else the nearest higher). A model the account refuses falls
+through to the tiers below it (an audit that cannot have the top model runs the balanced one, and says which in the run's
+status). The shared `claude:personal2` is capped at balanced and medium. A work account behind pace on its budget runs at
+medium effort at most. `--effort` and `DELEGATE_EFFORT` still override the effort (undocumented, kept for one release).
+
+**claude:work** has a monthly quota (a calendar month): while it lasts, Opus and Sonnet work (measured 2026-12-12);
+once it is used up only Haiku is allowed, and Haiku is then effectively unlimited. A refusal of Opus or Sonnet (a quota
+or access error from the CLI, not a rate limit or an overload) is remembered until the 1st of next month and the run
+falls through to Haiku. Meanwhile the account takes lookups first, takes reviews only when nothing else has room, and
+never takes an audit that a better model elsewhere could. The refusal is per machine.
+
+Effort, not a bigger model, is the other knob; on a trivial prompt high effort changed nothing measurable (codex:work,
+2026-10-27).
 
 A failed model falls through to the next candidate; the last error is what `FAIL` prints.
 
@@ -82,10 +98,8 @@ SKILL.md). Usage is read with a one-word haiku run in stream-json (`rate_limit_e
 since `claude -p /usage` stopped printing limits in late 2026.
 
 - Personal accounts: any model, e.g. `claude-sonnet-5-5`, `opus`. `personal2` uses `~/.claude-per2`.
-- Work runs on Vertex under an org allow-list: `haiku` works at every effort. These all failed:
-  `sonnet`, `claude-sonnet-4-5`, `claude-sonnet-4-6`, `claude-sonnet-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`,
-  `claude-opus-4`, `claude-opus-4-1`, `claude-opus-5`, `claude-opus-5-5` (policy denial, "not available on your vertex
-  deployment", or retired). Opus 4 and Sonnet 4 were retired on 2026-09-14.
+- Work runs on Vertex with a monthly quota (see above). Earlier probes found only `haiku` allowed (2026-12-04); on
+  2026-12-12 `opus` answered, so the org allow-list is wider than recorded then. The fallback to Haiku is automatic.
 - A bad effort value only warns and uses the default, so a typo is silent; the script validates `DELEGATE_EFFORT`.
 - The CLI exits 0 on API and quota errors and prints them as the answer; the script turns those into `FAIL`.
 

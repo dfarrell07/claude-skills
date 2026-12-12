@@ -1610,6 +1610,77 @@ class SteerOffline(AutoGroup):
         self.assertIn("work: codex:work", note)
         self.assertFalse(cli.OFFLINE, "reset after the hook")
 
+class KindPick(unittest.TestCase):
+    """claude:work's monthly quota: once spent it answers with Haiku only, so the kind decides who gets it."""
+    tearDown, as_caller, readings = Pick.tearDown, Pick.as_caller, Pick.readings
+
+    def setUp(self):
+        Pick.setUp(self)
+        b.machine_profile = lambda: "work"
+        self.addCleanup(setattr, cli.mdl, "quota_spent", cli.mdl.quota_spent)
+        self.spent = set()
+        cli.mdl.quota_spent = lambda t, now=None: t in self.spent
+        self.readings([row("claude:work", r=1.0), row("codex:work", r=1.4), row("agy:personal", r=1.0),
+                       row("codex:personal", r=1.0)])
+
+    def pick(self, kind):
+        return cli.pick_for_run("work", 0, NOW, False, False, False, kind=kind)
+
+    def test_before_the_quota_is_spent_the_kind_changes_nothing(self):
+        for kind in ("lookup", "review", "audit"):
+            self.assertEqual(self.pick(kind)[0], ["codex:work"], kind)
+
+    def test_a_lookup_goes_to_the_haiku_only_account_first(self):
+        self.spent = {"claude:work"}
+        self.assertEqual(self.pick("lookup")[0], ["claude:work"])
+
+    def test_a_review_goes_to_it_only_when_nothing_else_has_room(self):
+        self.spent = {"claude:work"}
+        self.assertEqual(self.pick("review")[0], ["codex:work"])
+        self.readings([row("claude:work", r=1.0)])
+        self.assertEqual(self.pick("review")[0], ["claude:work"])
+
+    def test_an_audit_never_goes_to_it_while_a_better_model_exists(self):
+        self.spent = {"claude:work"}
+        got, notes = self.pick("audit")
+        self.assertEqual(got, ["codex:work"])
+        self.assertTrue(any("claude:work" in n and "quota" in n for n in notes), notes)
+        self.readings([row("claude:work", r=1.0)])
+        self.assertEqual(self.pick("audit")[0], [], "no better model anywhere: nothing, not a cheap audit")
+
+
+class Kinds(unittest.TestCase):
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
+                              capture_output=True, text=True, cwd=tempfile.gettempdir())
+
+    def test_a_run_needs_a_kind_and_the_error_says_what_each_is_for(self):
+        p = self.run_cli("run", "--group", "personal", "--prompt", "x")
+        self.assertEqual(p.returncode, 2)
+        for word in ("--kind", "lookup", "review", "audit", "security review"):
+            self.assertIn(word, p.stderr)
+        self.assertIn("2", str(p.returncode))
+        p = self.run_cli("run", "--group", "personal", "--kind", "chat", "--prompt", "x")
+        self.assertEqual(p.returncode, 2)
+
+    def test_the_kind_sets_the_tier_and_effort_and_an_override_wins(self):
+        for kind, tier, effort in (("lookup", "cheap", "low"), ("review", "balanced", "medium"), ("audit", "top", "high")):
+            self.assertEqual(cli.KINDS[kind][:2], (tier, effort))
+        self.assertNotIn("--effort", subprocess.run(
+            [sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "--help"], capture_output=True, text=True).stdout)
+
+    def test_models_prints_each_kind_on_each_target(self):
+        p = self.run_cli("models", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        data = json.loads(p.stdout)
+        self.assertEqual(data["kinds"]["audit"], {"tier": "top", "effort": "high"})
+        for target, row_ in data["targets"].items():
+            self.assertEqual(sorted(row_), ["audit", "lookup", "review"], target)
+        text = self.run_cli("models").stdout
+        self.assertIn("lookup", text)
+        self.assertIn("Target", text)
+
+
 class ModelMix(Pick):
     def test_single_runs_drain_accounts_toward_even_pace(self):
         # Pace here: percent left over the share of the period still to come. Each run spends 2 points of the account
@@ -1781,7 +1852,7 @@ class Used(NudgeFixture, unittest.TestCase):
     def start(self, *targets, diverse=None, write=False):
         """-> (exit code, stderr) of a `run` that is refused before it starts; "started" when it would start one."""
         a = argparse.Namespace(group="work", target=list(targets) or None, diverse=diverse, chain=False, write=write,
-                               in_place=write, prompt="x", prompt_file=None, effort=None)
+                               in_place=write, prompt="x", prompt_file=None, effort=None, kind="review")
         saved = b.rows, cli.sweep, cli.pick_for_run
         self.addCleanup(lambda: (setattr(b, "rows", saved[0]), setattr(cli, "sweep", saved[1]),
                                  setattr(cli, "pick_for_run", saved[2])))
@@ -1845,7 +1916,9 @@ class ReadOnlySearch(unittest.TestCase):
 
 
 class Refusals(unittest.TestCase):
-    def run_cli(self, *args, env=None, cwd=None):
+    def run_cli(self, *args, env=None, cwd=None, kind="review"):
+        if kind and args[:1] == ("run",) and "--kind" not in args:
+            args = (*args, "--kind", kind)  # the kind is required: a test of something else gives the usual one
         base = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}  # the tests may run inside a delegated run
         return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
                               capture_output=True, text=True, env={**base, **(env or {})},
