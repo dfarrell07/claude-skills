@@ -125,14 +125,61 @@ class AttributionStrip(unittest.TestCase):
 
     def test_a_message_that_is_only_the_trailer_leaves_nothing_of_it(self):
         result = self.commit(f'{TRAILER}\n', '-s', check=False)
-        if result.returncode == 0:
-            self.assertNotIn('Codex', self.body())
-        else:
-            self.assertNotIn('Codex', self.git('log', '-1', '--format=%B', check=False).stdout)
+        # Nothing is left once the line is gone, so git aborts on the empty message and makes no commit.
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('empty commit message', result.stderr)
+        self.assertNotEqual(self.git('rev-parse', '--verify', '-q', 'HEAD', check=False).returncode, 0)
 
     def test_unrelated_messages_are_untouched(self):
         self.commit(f'Docs: note\n\nBody line.\n\n{SIGNOFF}\n')
         self.assertEqual(self.body(), f'Docs: note\n\nBody line.\n\n{SIGNOFF}\n\n')
+
+
+class MakeHooksInstall(unittest.TestCase):
+    """make hooks installs into a scratch repository's hooks, never replaces a different hook without FORCE=1."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.repo = Path(temporary.name) / 'repo'
+        (self.repo / '.githooks').mkdir(parents=True)
+        shutil.copy2(HOOK, self.repo / '.githooks/commit-msg')
+        shutil.copy2(HOOK.parent.parent / 'Makefile', self.repo / 'Makefile')
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null')
+        for name in ('GIT_CONFIG_COUNT', 'GIT_DIR', 'GIT_WORK_TREE', 'MAKEFLAGS', 'MAKELEVEL', 'FORCE'):
+            self.env.pop(name, None)
+        subprocess.run(['git', 'init', '-q', str(self.repo)], env=self.env, check=True, capture_output=True)
+        self.installed = self.repo / '.git/hooks/commit-msg'
+
+    def make(self, *args):
+        return subprocess.run(['make', '-s', 'hooks', *args], cwd=self.repo, env=self.env, text=True, capture_output=True)
+
+    def test_installs_when_absent_and_is_quiet_when_identical(self):
+        first = self.make()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.installed.read_bytes(), HOOK.read_bytes())
+        self.assertTrue(os.access(self.installed, os.X_OK))
+        again = self.make()
+        self.assertEqual((again.returncode, again.stdout, again.stderr), (0, '', ''))
+
+    def test_a_different_hook_is_kept_without_force(self):
+        self.installed.write_text('#!/bin/sh\necho mine\n')
+        result = self.make()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('FORCE=1', result.stderr)
+        self.assertEqual(self.installed.read_text(), '#!/bin/sh\necho mine\n')
+
+    def test_force_replaces_a_different_hook(self):
+        self.installed.write_text('#!/bin/sh\necho mine\n')
+        result = self.make('FORCE=1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.installed.read_bytes(), HOOK.read_bytes())
+
+    def test_force_from_the_environment_does_not_count(self):
+        self.installed.write_text('#!/bin/sh\necho mine\n')
+        self.env['FORCE'] = '1'
+        self.assertNotEqual(self.make().returncode, 0)
+        self.assertEqual(self.installed.read_text(), '#!/bin/sh\necho mine\n')
 
 
 if __name__ == '__main__':

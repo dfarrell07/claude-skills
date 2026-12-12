@@ -41,6 +41,7 @@ interview-test:
 shellcheck:
 	@echo "Running shellcheck..."
 	@find skills -type f -name "*.sh" -exec shellcheck -S warning {} +
+	@shellcheck -S warning .githooks/commit-msg
 
 markdownlint:
 	@echo "Running markdownlint..."
@@ -80,9 +81,17 @@ private-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I private/test_private.py
 
 # Git runs a clone's .git/hooks/commit-msg (a global core.hooksPath hook may chain it); worktrees share that directory.
+# An existing, different commit-msg hook is never replaced unless FORCE=1 is on the command line.
 hooks:
-	@install -m 755 .githooks/commit-msg "$(shell git rev-parse --path-format=absolute --git-common-dir)/hooks/commit-msg"
-	@echo "Installed the commit-msg hook"
+	@dest="$(shell git rev-parse --path-format=absolute --git-common-dir)/hooks/commit-msg"; \
+	if cmp -s .githooks/commit-msg "$$dest"; then \
+	  :; \
+	elif [ -e "$$dest" ] && [ "$(if $(filter 1,$(call cli,FORCE)),1)" != 1 ]; then \
+	  echo "make hooks: $$dest already exists and differs; merge it by hand or run make hooks FORCE=1 to replace it" >&2; \
+	  exit 1; \
+	else \
+	  mkdir -p "$$(dirname "$$dest")" && install -m 755 .githooks/commit-msg "$$dest" && echo "Installed the commit-msg hook"; \
+	fi
 
 hooks-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I .githooks/test_commit_msg.py
