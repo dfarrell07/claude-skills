@@ -69,6 +69,13 @@ class Tokens(unittest.TestCase):
         data = json.loads(self.output("--json"))
         self.assertEqual([[pl["state"] for pl in a["plan"]] for a in data["accounts"]], [["behind"], ["on"]])
 
+    def test_a_metered_row_on_pace_shows_its_recorded_figure_and_no_weeks_line_without_weeks(self):
+        self.rs = [row("codex:work", "metered", None, "budget 20% used as of 12-10, resets in 19d (recorded figure)")]
+        out = self.output()
+        self.assertIn("budget 20% used as of 12-10", out)
+        self.assertNotIn("no figure recorded", out)
+        self.assertNotIn("Weeks:", out)
+
     def test_a_recorded_month_is_shown_and_a_missing_one_says_how_to_record_it(self):
         self.rs = [row("codex:work", "hold", 0.5, "budget 75% used as of 12-10, resets in 19d (recorded figure): behind pace"),
                    row("claude:work", "metered", None, "metered")]
