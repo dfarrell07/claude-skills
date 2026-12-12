@@ -468,13 +468,14 @@ def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None, skip=(
     """pick() for `run`: another person's account never for write runs, nor when the content is not confirmed yours.
     A work Claude account whose monthly quota is spent (Haiku only) goes first for a lookup, after the others for a
     review, and is left out of an audit: it must not take what a better model elsewhere should."""
-    spent = [t for t in b.here(b.group_targets(group)) if t not in skip and mdl.quota_spent(t)]
+    tier = "top" if kind == "audit" else "balanced"
+    spent = [t for t in b.here(b.group_targets(group)) if t not in skip and mdl.quota_spent(t, tier=tier)]
     notes = []
     if spent and kind == "audit":
         skip = set(skip) | set(spent)
         notes = [f"skipped {t}: its quota is spent for the month, so only a cheap model answers" for t in spent]
     got, more = pick(group, n, now, exclude_agy, exclude_shared=write or guessed,
-                     careful=write or effort in ("high", "xhigh"), skip=skip, cheap_first=spent if kind == "lookup" else (),
+                     careful=write or kind == "audit" or effort in ("high", "xhigh"), skip=skip, cheap_first=spent if kind == "lookup" else (),
                      last=spent if kind == "review" else ())
     return got, notes + more
 
@@ -987,6 +988,10 @@ def cmd_run(a):
                 die(f"{r['target']} can't run here: {r['verdict']}. "
                     + no_target(a.group, "named target unusable").split(". ", 1)[1], 3)
         targets = a.target
+        for t in dict.fromkeys(targets):  # a cheap model is no audit: a named account whose quota is spent is refused
+            if a.kind == "audit" and mdl.quota_spent(t, tier="top"):
+                die(f"{t} not started: its quota is spent for the month, so only a cheap model answers; an audit needs a better one. "
+                    + no_target(a.group, "named target unusable").split(". ", 1)[1], 3)
         if sum(1 for t in targets if t in METERED_TARGETS) > METERED_MAX:
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
@@ -1203,7 +1208,7 @@ def subagent_steer(hook, now):
             OFFLINE = False
     pointer = (f"While your own pool is tight, hand self-contained work to other models: write the prompt to a file, "
                f"`delegate run --group auto --kind review --prompt-file F` (`--diverse 2` for a panel, `--write --in-place` for an "
-               f"implementation chunk), then `delegate wait DIR`. Room: {'; '.join(room)}.") if room else ""
+               f"implementation chunk; `--kind lookup|review|audit` by what it is), then `delegate wait DIR`. Room: {'; '.join(room)}.") if room else ""
     pick = None
     if not named and not fork and not (env_model and kind in ENV_FOLLOWS):
         pick = STEER_ALWAYS.get(kind) or (STEER_BEHIND.get(kind) if got else None)
@@ -1838,7 +1843,7 @@ def cmd_models(argv):
     print("Kind     Tier      Effort  Use")
     for k, (tier, effort, use) in KINDS.items():
         print(f"{k:<8} {tier:<9} {effort:<7} {use}")
-    width = max(len(t) for t, _ in rows) + 2
+    width = max([len(t) for t, _ in rows] + [6]) + 2
     print("\n" + f"{'Target':<{width}}" + "".join(f"{k:<22}" for k in KINDS))
     for t, row in rows:
         print(f"{t:<{width}}" + "".join(f"{(row[k][0] or '-'):<22}" for k in KINDS))

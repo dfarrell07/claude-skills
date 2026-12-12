@@ -285,10 +285,13 @@ stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; done; [ "
 out=$(bash "$root/skills/delegate/scripts/delegate.sh" claude:personal "$tmp/prompt" "$tmp/out-dup" 2>/dev/null) || true
 if [[ $(cat "$tmp/out-dup" 2>/dev/null) == 1 ]]; then echo "ok   the fallback model's prompt has one preamble"
 else echo "FAIL fallback prompt: $(cat "$tmp/out-dup" 2>/dev/null) $out"; fail=1; fi
-# claude:work's monthly quota: the kind's model is tried first; a quota refusal of Sonnet or Opus is remembered (until the
-# month resets) and the run falls through to Haiku; a rate limit or an overload is not remembered.
+# claude:work's monthly quota. A review tries Sonnet, then Haiku: a quota refusal of Sonnet is remembered (until the month
+# resets) and the run falls through to Haiku; a rate limit or an overload is not remembered. An audit never runs Haiku.
 state=$tmp/home/.cache/delegate/models.json
 rm -f "$state"
+QUOTA="API Error: 403 the organization's monthly quota is exhausted"
+denied_has() { jq -e --arg m "$1" '.denied["claude:work"] | has($m)' "$state" >/dev/null 2>&1; }
+no_denied() { ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1; }
 work_models() {  # <tier> <stub reply for sonnet and opus> -> the models tried, in order
   : >"$STUB_LOG.w"
   stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; done; echo "$m" >>"$STUB_LOG.w"
@@ -296,37 +299,41 @@ work_models() {  # <tier> <stub reply for sonnet and opus> -> the models tried, 
   DELEGATE_TIER=$1 timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>&1 || true
   tr '\n' ' ' <"$STUB_LOG.w"
 }
-got=$(work_models top "API Error: 429 rate limit exceeded, overloaded")
-if [[ $got == "opus sonnet haiku " ]] && ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1
-then echo "ok   claude:work: an audit tries opus, sonnet, haiku (no probe for a rate limit); a rate limit is not remembered"
-else echo "FAIL claude:work tiers: $got $(cat "$state" 2>/dev/null)"; fail=1; fi
-got=$(work_models top "API Error: 403 the organization's monthly quota is exhausted")
-if [[ $got == "opus opus sonnet sonnet haiku " ]] && jq -e '.denied["claude:work"] | has("opus") and has("sonnet") and (has("haiku") | not)' "$state" >/dev/null
-then echo "ok   claude:work: a quota refusal of opus and sonnet is remembered"
-else echo "FAIL claude:work quota: $got $(cat "$state" 2>/dev/null)"; fail=1; fi
-got=$(work_models top "API Error: 403 the organization's monthly quota is exhausted")
-if [[ $got == "haiku " ]]; then echo "ok   claude:work: after the refusal, straight to haiku"
-else echo "FAIL claude:work after refusal: $got"; fail=1; fi
+check() {  # <name> <ok: 0|1>
+  if [[ $2 == 0 ]]; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi
+}
+got=$(work_models balanced "API Error: 429 rate limit exceeded, overloaded")
+rc=0; [[ $got == "sonnet haiku " ]] && no_denied || rc=1; check "claude:work: a rate limit is not probed and not remembered ($got)" $rc
+got=$(work_models balanced "$QUOTA")
+rc=0; [[ $got == "sonnet sonnet haiku " ]] && denied_has sonnet && ! denied_has haiku || rc=1; check "claude:work: a quota refusal is probed, remembered, and haiku answers ($got)" $rc
+got=$(work_models balanced "$QUOTA")
+rc=0; [[ $got == "haiku " ]] || rc=1; check "claude:work: after the refusal, straight to haiku ($got)" $rc
 # A reply that merely reads like a refusal (text a prompt steered the model to write) is not remembered: the fixed
-# one-word probe is answered, so there is no refusal; likewise an IAM fault that haiku cannot get past either.
+# probe is answered, so there is no refusal.
 rm -f "$state"
-: >"$STUB_LOG.w"
-stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; last=$a; done; echo "$m" >>"$STUB_LOG.w"
+stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; last=$a; done
 [ "$last" = "Reply with exactly: ok" ] && { echo ok; exit 0; }
 [ "$m" = haiku ] && { echo "the answer"; exit 0; }; echo "API Error: 403 the monthly quota is exhausted"; exit 1'
-DELEGATE_TIER=top timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>&1 || true
-if ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1; then echo "ok   claude:work: a refusal the one-word probe does not repeat is not remembered"
-else echo "FAIL claude:work spoof: $(cat "$state")"; fail=1; fi
+DELEGATE_TIER=balanced timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>&1 || true
+rc=0; no_denied || rc=1; check "claude:work: a refusal the probe does not repeat is not remembered" $rc
+# An IAM or account-wide fault that haiku cannot get past either remembers nothing.
 rm -f "$state"
-stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; done; echo "API Error: 403 the monthly quota is exhausted"; exit 1'
-DELEGATE_TIER=top timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>&1 || true
-if ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1; then echo "ok   claude:work: nothing is remembered when haiku fails too"
-else echo "FAIL claude:work all fail: $(cat "$state")"; fail=1; fi
+stub claude 'echo "API Error: 403 the monthly quota is exhausted"; exit 1'
+DELEGATE_TIER=balanced timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>&1 || true
+rc=0; no_denied || rc=1; check "claude:work: nothing is remembered when haiku fails too" $rc
 rm -f "$state"
-got=$(work_models top "API Error: 429 Quota exceeded for online_prediction_input_tokens_per_minute (RESOURCE_EXHAUSTED)")
-if [[ $got == "opus sonnet haiku " ]] && ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1
-then echo "ok   claude:work: a per-minute quota is not the monthly one"
-else echo "FAIL claude:work per-minute: $got $(cat "$state" 2>/dev/null)"; fail=1; fi
+got=$(work_models balanced "API Error: 429 Quota exceeded for online_prediction_input_tokens_per_minute (RESOURCE_EXHAUSTED)")
+rc=0; [[ $got == "sonnet haiku " ]] && no_denied || rc=1; check "claude:work: a per-minute quota is not the monthly one ($got)" $rc
+# An audit never falls to haiku: with the better models refused it fails, and a haiku probe shows the account works.
+rm -f "$state" "$tmp/out-w"
+got=$(work_models top "$QUOTA")
+rc=0; [[ $got == "opus opus sonnet sonnet haiku " && ! -s $tmp/out-w ]] && denied_has opus && denied_has sonnet || rc=1; check "claude:work: an audit fails rather than run haiku, and remembers ($got)" $rc
+got=$(work_models top "$QUOTA")
+rc=0; [[ -z $got && ! -s $tmp/out-w ]] || rc=1; check "claude:work: after the refusal an audit tries nothing ($got)" $rc
+rm -f "$state"
+stub claude 'echo "API Error: 403 the monthly quota is exhausted"; exit 1'
+DELEGATE_TIER=top timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>&1 || true
+rc=0; no_denied || rc=1; check "claude:work: an audit remembers nothing when the haiku probe fails too" $rc
 got=$(work_models cheap "x")
-if [[ $got == "haiku " ]]; then echo "ok   claude:work: a lookup runs haiku"; else echo "FAIL claude:work lookup: $got"; fail=1; fi
+rc=0; [[ $got == "haiku " ]] || rc=1; check "claude:work: a lookup runs haiku ($got)" $rc
 exit $fail

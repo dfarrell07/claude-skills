@@ -2,7 +2,7 @@
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
 version: 0.36.0
-argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
+argument-hint: "budget | [--kind lookup|review|audit] [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
 ---
@@ -196,7 +196,7 @@ and reconciliations as leads to verify; reviewers invent defects too. Always ope
 ## Settings
 
 Each run uses the account's newest models (Claude aliases, Codex's own ranking, the newest Gemini generation),
-skips a refused one for a week, and `budget` names models released this week; see
+skips a refused one for a week (claude:work: until the 1st), and `budget` names models released this week; see
 [references/models.md](references/models.md). The kind sets the effort (a work account behind
 pace stays at medium). Env
 passed through to the run: `DELEGATE_MODEL` (only this model),
