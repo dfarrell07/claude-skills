@@ -17,8 +17,9 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   the session sets it.
 - **The shared account** (`claude:personal2`) is read and used only when a run is about to start. Its week is paced
   on a **front-loaded line**: use is spread over the week from the first hour, the rate falling off roughly
-  logarithmically as the reset nears (about 40% of the week by day two, 65% by mid-week, 90% by day six, 100% at the
-  reset). Personal content is within that line plus 10 points (at least 25%, at most 95%). Its 5h window must be at most
+  logarithmically as the reset nears (about 28% of the week after day one, 47% after day two, 68% by mid-week, 92%
+  after day six, 100% at the reset). Personal content is within that line, scaled to end at 90%, plus 10 points (at
+  least 25%, at most 90%). Its 5h window must be at most
   20% used, or 60% while the week is behind the work line (below), so no run starts on a nearly whole window. Its runs
   are Sonnet at medium effort at most (ignoring `DELEGATE_MODEL`), at most 15 minutes and $1. Each of another
   person's accounts runs read-only (never `--write`), one run at a time, re-read just before it starts (a reading a run
@@ -26,12 +27,12 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   it.
 - **Work content** goes second: personal projects get a shared account first, and work may use what they leave. It may
   start only while every weekly window's use, whoever spent it, is under the **work line**. The line is the work share
-  of the front-loaded line (capped at 95%): the share is zero at the start and rises roughly exponentially to all of it
-  at the reset, so it is a few percent on day two, about a third mid-week and most of it by day six. A catch-up floor
-  raises it when the 5h windows left could not otherwise spend the rest of the week (a 5h window can use only about 15%
-  of the week, at most 60% of each for a spare run): the week left may be at most half of what they can add. A week
-  personal use keeps on its line stays above the work line and work never touches it; a quiet one is used from early
-  on. Never on a work machine, never `agy:personal2`.
+  of the front-loaded line: the share is zero at the start and rises roughly exponentially to all of it at the reset.
+  A catch-up floor raises it when the working hours left (weekdays 08-18 local) could not otherwise spend what work
+  may have (a working hour spends about 1.5% of the week: a spare run takes at most 60% of a 5h window, and a 5h
+  window is about 15% of the week), so a quiet week is opened early enough to be used, and sooner when a weekend
+  falls before its reset. It never passes 75%: the owner keeps the rest. A week personal use keeps on its
+  line stays above the work line and work never touches it. Never on a work machine, never `agy:personal2`.
 - **Spare**: `spare` means tried first, for a single run ahead of the work accounts too, and in the Claude slot of a
   panel: while the week is behind the work line, or, for personal content, behind the front-loaded line. `--write`
   never goes there; a high-effort run gives it no priority, though it may fill a slot nothing else can, at its own

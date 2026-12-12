@@ -114,11 +114,14 @@ def here(targets):
 TOTAL_FRONT = 4.0  # a: the line is ln(1 + a x) / ln(1 + a); its rate at the start is (1 + a) times the rate at the reset
 SHARED_5H_MAX_USED = 20  # percent; above this the owner is probably working
 SHARED_5H_SPARE_USED = 60  # behind the work line: runs start up to this, so no 5h window is ever taken whole
-SHARED_BASE, SHARED_TOP = 25, 95  # percent of the week: a personal share open from the start, and the line's end
+SHARED_BASE, SHARED_TOP = 25, 90  # percent of the week: a personal share open from the start, and the line's end
+SHARED_WORK_MAX = 75  # percent of the week work content may use at most: the owner keeps the rest
 SHARED_MARGIN = 10  # points above the line that personal content may still run, "ok" rather than "spare"
 WORK_SHARE_RISE = 3.0  # c: work's share of the line is (e^(c x) - 1) / (e^c - 1): 18% half way, 39% at 5/7, 100% at the end
 WINDOW_WEEK_PCT = 15  # percent of the week one whole 5h window can spend: the most any window can add
-SHARED_FEASIBLE = 0.5  # the catch-up line keeps what is left within this share of what the windows left can spend
+WORK_HOURS = (8, 18)  # local weekday hours work content runs in: the catch-up line counts only these
+WORK_PCT_PER_HOUR = 1.5  # percent of the week a working hour can spend: a 5h window's 60% of 15% is 1.8 per hour
+SHARED_FEASIBLE = 1.0  # the catch-up line keeps what is left within this share of what the working hours can spend
 SHARED_PROBE_MAX_AGE = 120  # seconds: a shared account's reading is reused this long, and older ones read as stale
 SHARED_RUN_REUSE = 30  # seconds: right before a run starts, a reading this fresh is not taken again
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
@@ -307,19 +310,27 @@ def work_share(x):
     return math.expm1(WORK_SHARE_RISE * x) / math.expm1(WORK_SHARE_RISE)
 
 
-def catch_up_line(x):
-    """Percent used below which the windows left could not spend the rest of the week at the 60% a spare run may take
-    of each: the week left may be at most SHARED_FEASIBLE of what its remaining 5h windows can add."""
-    can = (1 - x) * (WEEK / H5) * WINDOW_WEEK_PCT * SHARED_5H_SPARE_USED / 100
-    return max(SHARED_TOP - SHARED_FEASIBLE * can, 0)
+def work_hours_left(w, now):
+    """Whole working hours (WORK_HOURS, weekdays, local time) between now and the week's reset."""
+    n = max(math.ceil((w.reset - now).total_seconds() / 3600), 0)
+    return sum(WORK_HOURS[0] <= t.hour < WORK_HOURS[1] and t.weekday() < 5
+               for t in ((now + timedelta(hours=h)).astimezone() for h in range(n)))
+
+
+def catch_up_line(w, now):
+    """Percent used below which work content, in the working hours left before the reset, could not spend what it may
+    have of the week (SHARED_WORK_MAX): what it may still add is at most SHARED_FEASIBLE of what those hours can spend.
+    A week ending on a Monday, with a weekend in its last days, therefore opens sooner than one ending on a Friday."""
+    return max(SHARED_WORK_MAX - SHARED_FEASIBLE * WORK_PCT_PER_HOUR * work_hours_left(w, now), 0)
 
 
 def work_line(w, now):
     """Percent used of a shared account's week below which work content may use it: the line's work share, or the
-    catch-up line when that is higher, never above the line itself. Zero at the start: personal use gets the first go."""
+    catch-up line when that is higher, never above the work maximum or the line itself. Zero at the start: personal use
+    gets the first go."""
     x = week_x(w, now)
     top = total_line(x, SHARED_TOP)
-    return min(max(top * work_share(x), catch_up_line(x)), top)
+    return min(max(top * work_share(x), catch_up_line(w, now)), SHARED_WORK_MAX, top)
 
 
 def shared_assess(pools, now, work=False):
@@ -1041,8 +1052,9 @@ first-choice model, notes].
            such an account's month so far: used faster than the month passes it is on hold, used up blocked.
   stale    another person's shared account, read too long ago: read afresh right before a run would use it.
   -        not usable here, or not read yet; the reason follows (not set up, logged out, unread, an error).
-  pace     how fast the account may spend: 1.00 uses what is left exactly by its reset, above 1 there is spare that
-           lapses unused at the reset, below 1 spending now would run out early. "-": no quota to pace.
+  pace     how fast the account may spend: 1.00 is on its line (a week's is front-loaded, most of it early; the
+           others even), above 1 there is spare that lapses unused at the reset, below 1 spending now would run
+           out early. "-": no quota to pace.
   Indented lines: each pool, the percent of it still left, and when it resets (and how long until then);
   "unstarted": its window starts with the next use; "(model only)": a limit on one model, not the account."""
 
