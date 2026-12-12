@@ -365,6 +365,7 @@ def shared_assess(pools, now, work=False):
     "spare" is "ok" while the week is behind the work line, or its share still opening: tried first then. `work`: the
     content is work's, which may have it only behind the work line."""
     # The account-wide windows, plus the weekly window of the one model shared runs use (`seven_day_sonnet`).
+    opus = [fresh(p, now) for p in pools if p.model == "opus" and p.window > H5]  # a lapsing run may use Opus
     pools = [fresh(p, now) for p in pools if p.model in (None, SHARED_MODEL)]
     weeks = [p for p in pools if not is_short(p, pools) and p.window > H5]
     if not any(p.model is None for p in weeks) or any(p.reset is None for p in weeks):
@@ -376,6 +377,10 @@ def shared_assess(pools, now, work=False):
         for p in pools:
             if is_short(p, pools) and (p.reset is None or p.left < SHARED_LAPSE_KEEP_5H):
                 return "blocked", None, f"shared lapse: {p.name} {100 - p.left:.0f}% used, keeping {SHARED_LAPSE_KEEP_5H}% left"
+        for w in [*opus, *(w for w in weeks if w.model is not None)]:  # a model's own week that does not lapse keeps its caps
+            if w.reset is not None and w.reset - now > timedelta(hours=SHARED_LAPSE_HOURS) and (
+                    w.model == "opus" or 100 - w.left > min(max(total_line(week_x(w, now), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)):
+                return "blocked", None, f"shared lapse: {w.name} does not lapse and is {100 - w.left:.0f}% used"
         return "spare", pace(acct, now), (f"shared lapse: {acct.name} {100 - acct.left:.0f}% used, resets in "
                                          f"{until(acct.reset, now)}: use each 5h window down to {SHARED_LAPSE_KEEP_5H}% left")
     behind = all(100 - w.left < work_line(w, now) for w in weeks)

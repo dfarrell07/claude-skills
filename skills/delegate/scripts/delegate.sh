@@ -146,6 +146,7 @@ if [[ -z $model && ( -z $shared || ( $tool == claude && -n $tier ) ) && ( $tool 
   else found=$(python3 -I "$here/models.py" "$target" $dmodels 2>/dev/null) || found=''; fi
   [[ -z $found ]] || dmodels=$found
 fi
+unset DELEGATE_SHARED_LAPSE  # (taken into $lapse above; the model CLI is not told)
 if [[ -n $model ]]; then models=("$model"); else read -ra models <<<"$dmodels"; effort=${effort:-${deffort:-}}; fi
 # An audit on claude:work (monthly quota) never falls to Haiku, spent or not: a cheap model is no audit. Without a
 # better model left, the run fails and says why, and `delegate run` keeps the account out of audits (models.py).
