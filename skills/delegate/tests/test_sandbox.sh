@@ -41,6 +41,9 @@ check "claude snapshot: sandbox on and required" "$log" '"enabled": true, "failI
 check "claude snapshot: no unsandboxed retries" "$log" '"allowUnsandboxedCommands": false'
 check "claude snapshot: ssh dir unreadable" "$log" "denyRead.*$tmp/home/.ssh"
 check "claude snapshot: gh config unreadable" "$log" 'home/.config/gh'
+check "claude snapshot: network limited to registries" "$log" '"allowedDomains": \[.*"pypi.org"'
+if grep -q '"github.com"' "$log"; then echo "FAIL claude snapshot: github.com is reachable (it takes pushes)"; fail=1
+else echo "ok   claude snapshot: github.com is not reachable"; fi
 check "claude snapshot: git push denied" "$log" '^Bash\(git push:\*\)$'
 check "claude snapshot: all Bash allowed" "$log" '^Read Grep Glob WebFetch WebSearch Bash$'
 tr '\n' '|' <"$log" >"$log.flat"

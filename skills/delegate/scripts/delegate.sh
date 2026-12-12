@@ -121,7 +121,7 @@ unset DELEGATE_GH_CWD
 # either (nor git's gh credential helper): children never push or comment. The claude branch sets what its own
 # account needs.
 vertex_project=${ANTHROPIC_VERTEX_PROJECT_ID:-} vertex_region=${CLOUD_ML_REGION:-} vertex_adc=${GOOGLE_APPLICATION_CREDENTIALS:-}
-while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GITHUB_PERSONAL_ACCESS_TOKEN$|GITLAB_TOKEN$|GL_TOKEN$)' || true)
+while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GITHUB_PERSONAL_ACCESS_TOKEN$|GITLAB_TOKEN$|GL_TOKEN$|NPM_TOKEN$|NODE_AUTH_TOKEN$|YARN_NPM_AUTH_TOKEN$|CARGO_REGISTRY_TOKEN$|GEM_HOST_API_KEY$|TWINE_|PYPI_TOKEN$|HF_TOKEN$)' || true)
 nogh=$HOME/.cache/delegate/no-gh
 mkdir -p "$nogh" && chmod 700 "$nogh"
 export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
@@ -195,8 +195,8 @@ sandbox_usable() {
 }
 
 # What a child in a throwaway snapshot may do, told to it (the sandboxes enforce it; this saves it trying what fails).
-snapnote() {  # $1 scratch dir, $2 what to say about gh
-  printf '%s' "You work in a throwaway copy of the repository: run any shell command you need (git log, diff, show, blame, fetch, branch, commit with -s; builds, tests, rg, find). Keep your writes to the copy and \`$1\` (also \$TMPDIR, for scratch files): the owner's checkout is not yours to touch. The shell reaches only package registries and download hosts (pypi, npm, Go, crates, Maven, GitHub's raw and archive hosts): any other host fails, so say so rather than skip it. If \`git worktree add\` is refused, use \`git clone -q . \$TMPDIR/co\` for a second checkout (it shares the objects). $2 Nothing leaves this machine: no pushes, no comments or posts, no credentials. Nobody can answer a question or grant permission: do not ask, do what you can and say what you could not check."
+snapnote() {  # $1 scratch dir, $2 what to say about gh, $3 what to say about the network
+  printf '%s' "You work in a throwaway copy of the repository: run any shell command you need (git log, diff, show, blame, fetch, branch, commit with -s; builds, tests, rg, find). Keep your writes to the copy and \`$1\` (also \$TMPDIR, for scratch files): the owner's checkout is not yours to touch. $3 If \`git worktree add\` is refused, use \`git clone -q . \$TMPDIR/co\` for a second checkout (it shares the objects). $2 Nothing is sent out: no pushes, no comments or posts, no credentials. Nobody can answer a question or grant permission: do not ask, do what you can and say what you could not check."
 }
 
 launch() {
@@ -226,10 +226,10 @@ case $tool in
     export WAYLAND_DISPLAY='' BROWSER=$nobrowser/xdg-open PATH=$nobrowser:$PATH
     ctmp=${TMPDIR:-/tmp}
     [[ -z $snap || -n $write ]] || { ctmp=$out.tmp; mkdir -p "$ctmp"; }
-    [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET).")
+    [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)." "The network is yours to read from (dependencies, public pages), never to send anything out with.")
 
 $prompt"
-    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
+    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build GOFLAGS="-modcacherw ${GOFLAGS:-}" run agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
   codex)
     # No connectors, plugins, browser, memory or analytics (web search stays on).
     opts=(--ephemeral --skip-git-repo-check -c analytics.enabled=false -c feedback.enabled=false)
@@ -237,7 +237,8 @@ $prompt"
     # Writes stay inside the working directory (Codex's own sandbox): a throwaway snapshot lets git, builds and tests
     # write there; an in-place run is read-only unless --write.
     [[ -n $write || -n $snap ]] && opts+=(--sandbox=workspace-write) || opts+=(--sandbox=read-only)
-    # Codex keeps .git read-only inside its workspace; the snapshot's own git directory is the child's to write.
+    # Codex keeps .git read-only inside its workspace; the snapshot's own git directory is the child's to write, and so is
+    # the snapshot root when the run started in a subdirectory of it.
     if [[ -n $snap && -z $write && -d $snap/.git ]]; then
       opts+=(-c "sandbox_workspace_write.writable_roots=[\"$snap\",\"$snap/.git\"]")
     fi
@@ -253,10 +254,10 @@ $prompt"
     # Its write sandbox puts empty .git, .codex and the like in $TMPDIR and leaves them when killed: not a shared one.
     ctmp=${TMPDIR:-/tmp}
     [[ -z $write && -z $snap ]] || { ctmp=$out.tmp; mkdir -p "$ctmp"; }
-    [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET).")
+    [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)." "The shell has no network: a build that needs to download something fails, so say so rather than skip it.")
 
 $prompt"
-    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build CODEX_HOME=$dir run codex exec "${opts[@]}" -o "$out" -- "$lp" </dev/null >/dev/null 2>"$err" ;;
+    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build GOFLAGS="-modcacherw ${GOFLAGS:-}" CODEX_HOME=$dir run codex exec "${opts[@]}" -o "$out" -- "$lp" </dev/null >/dev/null 2>"$err" ;;
   claude)
     # No MCP servers/connectors, user skills, memory writes or telemetry (web tools stay on).
     opts=(--no-session-persistence --strict-mcp-config --disable-slash-commands)
@@ -270,7 +271,9 @@ $prompt"
             "$HOME/.config/claude" "$HOME/.local/share/keyrings" "$HOME/.git-credentials" "$HOME/.config/git/credentials"
             "$HOME/.docker" "$HOME/.kube" "$HOME/.config/containers" "$HOME/.npmrc" "$HOME/.pypirc" "$HOME/.cargo/credentials"
             "$HOME/.cargo/credentials.toml" "$HOME/.password-store" "$HOME/.mozilla" "$HOME/.config/google-chrome"
-            "$HOME/.config/chromium")
+            "$HOME/.config/chromium" "$HOME/.gem/credentials" "$HOME/.local/share/gem/credentials" "$HOME/.yarnrc.yml"
+            "$HOME/.m2/settings.xml" "$HOME/.config/pip" "$HOME/.azure" "$HOME/.vault-token" "$HOME/.terraform.d"
+            "$HOME/.config/hub" "${XDG_RUNTIME_DIR:-/run/user/$UID}/containers")
       for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
       top=$snap
       rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d)" "Read(/$d/**)"); done  # the Read tool too, not only the shell
@@ -292,9 +295,9 @@ print(json.dumps({"disableAllHooks": True, "sandbox": {"enabled": True, "failIfU
              --disallowedTools "Bash(git push:*)"
              "${rdeny[@]}")
       # Package managers cache under $HOME, which is read-only here: point their caches at the run's scratch directory.
-      cenv=(TMPDIR="$ctmp" XDG_CACHE_HOME="$ctmp/cache" GOCACHE="$ctmp/go-build" GOTMPDIR="$ctmp" GOPATH="$ctmp/go"
+      cenv=(TMPDIR="$ctmp" XDG_CACHE_HOME="$ctmp/cache" GOCACHE="$ctmp/go-build" GOTMPDIR="$ctmp" GOPATH="$ctmp/go" GOFLAGS="-modcacherw ${GOFLAGS:-}"
             npm_config_cache="$ctmp/npm" YARN_CACHE_FOLDER="$ctmp/yarn" CARGO_HOME="$ctmp/cargo")
-      cprompt="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET).")
+      cprompt="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)." "The shell reaches only package registries and download hosts (pypi, npm, Go, crates, Maven, GitHub's raw and archive hosts): any other host fails, so say so rather than skip it.")
 
 $prompt"
     else  # read-only: Glob and Grep can come back empty, so rgs (ripgrep without its program-running flags) and ls too
