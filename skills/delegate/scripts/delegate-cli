@@ -850,7 +850,7 @@ def own_instead(target, named, now, group):
                      "implementation); do not retry on another target")
 
 
-def behind_note(now, group=None, floor=None):
+def behind_note(now, group=None, floor=None, alone=True):
     """One line when a work account is behind pace and the calling Claude session's own pool has the most headroom:
     close to pace or better (`floor`, default NUDGE_PACE; no window near its floor), ahead of that account, and no personal target
     delegate could take has more. Built-in Opus subagents then take the work, and the own pool does not count as tight
@@ -874,6 +874,8 @@ def behind_note(now, group=None, floor=None):
         return None
     if any((other or 0) > r for other in personal_paces(own, now)):
         return None
+    if not alone:  # another line already says where the work goes: this one only names what to avoid
+        return f"{t} {why}: leave it out of picks and side work"
     return (f"{t} {why}. Your own {own} pool is at pace {r:.2f}: for reviews and side work, use built-in subagents "
             f"with model opus instead of {t}")
 
@@ -1074,12 +1076,12 @@ NUDGE_MAX_AGE = 6 * 3600  # an older reading of the caller's own pool says nothi
 NUDGE_PACE = 0.8  # the caller's own pool counts as tight below this pace ratio, or on hold or blocked
 
 
-def nudge_line(now):
+def nudge_line(now, alone=True):
     """-> one line when the calling Claude session's own pool is behind pace, naming where delegate has room; None
     otherwise. Cached readings only: no reading, no request."""
     got = nudge_parts(now)
     if not got:
-        note = behind_note(now)
+        note = behind_note(now, alone=alone)
         return note and f"delegate: {note}."
     tight, verdict, r, room = got
     where = "; ".join(room) if room else "nothing usable read recently (`delegate where` shows more)"
@@ -1278,7 +1280,10 @@ def cmd_nudge():
     try:
         if not nested():
             now = datetime.now(timezone.utc)
-            for line in (surge_line(now), spare_line(now), own_lapse_line(now), nudge_line(now)):
+            lines = [surge_line(now), spare_line(now), own_lapse_line(now)]
+            # a spare or surging account is the advice; the behind-pace line then only says what to avoid
+            lines.append(nudge_line(now, alone=not any(lines)))
+            for line in lines:
                 if line:
                     print(line)
     except Exception:  # a hook must never fail or print a traceback into a session

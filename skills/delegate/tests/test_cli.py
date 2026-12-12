@@ -1726,6 +1726,22 @@ class Used(NudgeFixture, unittest.TestCase):
                 self.used(*bad)
         self.assertEqual(b.load_used(), {})
 
+    def test_with_another_line_giving_the_advice_the_behind_note_only_says_what_to_avoid(self):
+        self.behind()
+        self.idle_others()
+        note = cli.behind_note(self.now, alone=False)
+        self.assertIn("codex:work", note)
+        self.assertNotIn("subagent", note)
+        self.assertNotIn("opus", note)
+        self.assertEqual(cli.nudge_line(self.now, alone=False), f"delegate: {note}.")
+        with unittest.mock.patch.object(cli, "spare_line", lambda now: "delegate: spare account"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                cli.cmd_nudge()
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[0], "delegate: spare account")
+        self.assertTrue(any("codex:work" in ln and "subagent" not in ln for ln in lines[1:]), lines)
+
     def test_a_session_with_more_room_is_told_to_use_opus_subagents(self):
         self.assertIsNone(cli.behind_note(self.now), "no figure")
         self.behind()
