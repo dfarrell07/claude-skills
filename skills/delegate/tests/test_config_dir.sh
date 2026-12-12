@@ -297,8 +297,8 @@ work_models() {  # <tier> <stub reply for sonnet and opus> -> the models tried, 
   tr '\n' ' ' <"$STUB_LOG.w"
 }
 got=$(work_models top "API Error: 429 rate limit exceeded, overloaded")
-if [[ $got == "opus opus sonnet sonnet haiku " ]] && ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1
-then echo "ok   claude:work: an audit tries opus, sonnet, haiku (each refusal probed once); a rate limit is not remembered"
+if [[ $got == "opus sonnet haiku " ]] && ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1
+then echo "ok   claude:work: an audit tries opus, sonnet, haiku (no probe for a rate limit); a rate limit is not remembered"
 else echo "FAIL claude:work tiers: $got $(cat "$state" 2>/dev/null)"; fail=1; fi
 got=$(work_models top "API Error: 403 the organization's monthly quota is exhausted")
 if [[ $got == "opus opus sonnet sonnet haiku " ]] && jq -e '.denied["claude:work"] | has("opus") and has("sonnet") and (has("haiku") | not)' "$state" >/dev/null
@@ -324,7 +324,7 @@ if ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1; then echo "ok   cl
 else echo "FAIL claude:work all fail: $(cat "$state")"; fail=1; fi
 rm -f "$state"
 got=$(work_models top "API Error: 429 Quota exceeded for online_prediction_input_tokens_per_minute (RESOURCE_EXHAUSTED)")
-if [[ $got == "opus opus sonnet sonnet haiku " ]] && ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1
+if [[ $got == "opus sonnet haiku " ]] && ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1
 then echo "ok   claude:work: a per-minute quota is not the monthly one"
 else echo "FAIL claude:work per-minute: $got $(cat "$state" 2>/dev/null)"; fail=1; fi
 got=$(work_models cheap "x")
