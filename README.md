@@ -11,7 +11,9 @@ other agent CLIs, and finding other Claude sessions.
 ```
 
 Each skill's `SKILL.md` is the full reference. `make test` runs the linters and
-every offline test.
+every offline test. `make hooks` installs a commit-msg hook that drops AI
+attribution lines (tool `Co-authored-by`, `Assisted-by`, "Generated with")
+from commit messages.
 
 Personal data a skill keeps is never committed in plain text: it travels
 between computers only as YubiKey ciphertext, through `make private-sync`; see

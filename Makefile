@@ -1,4 +1,4 @@
-.PHONY: help lint test unit-test triage-test interview-test shellcheck markdownlint yamllint gitlint work-summary work-summary-test peers-test delegate-test private-test
+.PHONY: help lint test unit-test triage-test interview-test shellcheck markdownlint yamllint gitlint work-summary work-summary-test peers-test delegate-test private-test hooks hooks-test
 
 help:
 	@echo "Available targets:"
@@ -16,6 +16,8 @@ help:
 	@echo "  peers-test    - Run offline peers tests"
 	@echo "  delegate-test - Budget rules, target choice, snapshots, child env and config dirs (offline)"
 	@echo "  private-test  - Private data lifecycle with throwaway keys and a scratch remote (offline)"
+	@echo "  hooks         - Install .githooks/commit-msg (drops AI attribution lines) into this clone's hooks"
+	@echo "  hooks-test    - Test the commit-msg hook in a scratch repository (offline)"
 	@echo "  private-sync NAME=x [DIR=]  - Open a newer archive or seal local changes (private/README.md)"
 	@echo "  private-status              - What sync would do for every archive"
 	@echo "  private-seal|open NAME=x [DIR=] [FORCE=1], private-verify NAME=x, private-rekey,"
@@ -28,7 +30,7 @@ test: lint unit-test
 unit-test:
 	@echo "Running cve-agent unit tests..."
 	@bash skills/cve-agent/scripts/test.sh --level 1
-	@$(MAKE) triage-test work-summary-test interview-test peers-test delegate-test private-test private-check
+	@$(MAKE) triage-test work-summary-test interview-test peers-test delegate-test private-test hooks-test private-check
 
 triage-test:
 	@python3 skills/personal-jira-triage/tests/test_triage.py
@@ -76,6 +78,14 @@ delegate-test:
 
 private-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I private/test_private.py
+
+# Git runs a clone's .git/hooks/commit-msg (a global core.hooksPath hook may chain it); worktrees share that directory.
+hooks:
+	@install -m 755 .githooks/commit-msg "$(shell git rev-parse --path-format=absolute --git-common-dir)/hooks/commit-msg"
+	@echo "Installed the commit-msg hook"
+
+hooks-test:
+	@PYTHONDONTWRITEBYTECODE=1 python3 -I .githooks/test_commit_msg.py
 
 # make private-<command> [NAME=x] [DIR=y] [FORCE=1] [IDENTITY=file] runs private/private.py <command>; see
 # private/README.md. Variables count only on the command line, never from the environment.

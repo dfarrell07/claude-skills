@@ -1,0 +1,13 @@
+#!/bin/bash
+# commit-msg: drop lines that only attribute an AI tool (Co-authored-by with a tool's noreply address, Assisted-by,
+# Claude-Session, a claude.ai session link, "Generated with/by <tool>"), then any blank lines left at the end.
+# Human co-authors, Signed-off-by and sentences that merely mention a tool stay. Install with `make hooks`.
+_ai_trailer='^(Co-authored-by:[[:space:]]*[^<]*<(noreply@(anthropic|openai)\.com|[0-9]+\+Copilot@users\.noreply\.github\.com)>|Assisted-by:[[:space:]]*(Claude|Codex|Copilot|Gemini|Antigravity|ChatGPT|GPT|Cursor|Aider)([^[:alnum:]<][^<]*)?|Claude-Session:.*|https://claude\.ai/code/session_[[:alnum:]_-]+|(🤖[[:space:]]*)?Generated (with|by) \[?(Claude Code|Claude|Codex|Gemini CLI|Gemini|Copilot|Antigravity|ChatGPT|Cursor)\]?(\([^)]*\))?\.?)[[:space:]]*$'
+if grep -qiE "$_ai_trailer" "$1" 2>/dev/null; then
+  _stripped=$(mktemp "$1.XXXXXX") &&
+    grep -viE "$_ai_trailer" "$1" |
+    awk '/^[[:space:]]*$/ { blank++; next } { for (; blank > 0; blank--) print ""; print }' >"$_stripped" &&
+    cat "$_stripped" >"$1"
+  rm -f "$_stripped"
+fi
+exit 0
