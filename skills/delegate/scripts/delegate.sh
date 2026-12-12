@@ -233,13 +233,19 @@ $prompt"
       command -v bwrap >/dev/null && bwrap --ro-bind / / --unshare-user true 2>/dev/null ||
         unsupported "agy in a snapshot needs bubblewrap (it has no sandbox of its own)"
       credential_denies
-      box=(bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc --die-with-parent --bind "$snap" "$snap" --bind "$ctmp" "$ctmp"
-           --bind "$dir" "$dir")
+      # Runtime sockets (D-Bus and the keyring behind it, ssh and gpg agents, tmux, container engines) and /tmp are hidden: a
+      # read-only bind does not stop connect(). Hidden first, then what the run needs is bound back over them.
+      xrd=${XDG_RUNTIME_DIR:-/run/user/$UID}
+      box=(bwrap --ro-bind / / --dev /dev --proc /proc --die-with-parent --new-session --tmpfs /tmp --tmpfs "$xrd")
+      deny+=("$HOME/.Xauthority")
       for d in "${deny[@]}"; do
-        [[ -e $d && $d != "$dir" && $d != "$dir"/* ]] || continue
+        [[ -e $d && $d != "$xrd"/* ]] || continue  # (the runtime dir is hidden whole)
+        d=$(realpath -- "$d")  # bwrap cannot mount on a symlink
         if [[ -d $d ]]; then box+=(--tmpfs "$d"); else box+=(--ro-bind /dev/null "$d"); fi
       done
-      box+=(--ro-bind "$nobrowser" "$nobrowser")  # the shims may live under a hidden config dir (the plugin's)
+      # Its own login dir, the snapshot and scratch (any of which may sit under a hidden dir), and delegate's own shims
+      # (gh, nobrowser), which may live under a hidden config dir (the plugin's).
+      box+=(--bind "$snap" "$snap" --bind "$ctmp" "$ctmp" --bind "$dir" "$dir" --ro-bind "$here" "$here")
     fi
     TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run ${box[@]+"${box[@]}"} agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
   codex)

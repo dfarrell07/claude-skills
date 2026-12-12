@@ -111,7 +111,7 @@ log=$STUB_LOG.bwrap
 check "agy snapshot: inside bwrap, system read-only" "$log" '^--ro-bind$'
 check "agy snapshot: credential dir hidden" "$log" "^$tmp/home/.ssh$"
 check "agy snapshot: snapshot writable" "$log" "^$repo$"
-check "agy snapshot: own login dir writable, not hidden" "$log" "^--bind$" "^--tmpfs$.*home/.gemini"
+check "agy snapshot: own login dir bound back" "$log" "^$tmp/home/.gemini$"
 if [[ $(uname -s) != Darwin ]]; then  # without bwrap agy is refused, not run open
   printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/bwrap"
   run DELEGATE_SNAPSHOT="$repo" -- agy:personal
@@ -125,11 +125,13 @@ if [[ $(uname -s) != Darwin ]] && /usr/bin/bwrap --ro-bind / / --unshare-user tr
     'touch "$HOME/escape" 2>/dev/null && echo home=writable || echo home=readonly' \
     'touch "$PWD/mine" 2>/dev/null && echo snapshot=writable || echo snapshot=readonly' \
     'touch "$HOME/.gemini/login" 2>/dev/null && echo login=writable || echo login=readonly' \
+    '[ -z "$(ls -A "${XDG_RUNTIME_DIR:-/run/user/$UID}" 2>/dev/null)" ] && echo runtime=hidden || echo runtime=reachable' \
     'echo "VERDICT: ok"' >"$tmp/bin/agy"
   (cd "$repo" && DELEGATE_TIMEOUT=30 DELEGATE_SNAPSHOT="$repo" bash "$root/skills/delegate/scripts/delegate.sh" agy:personal \
     "$tmp/prompt" "$tmp/out-real" >/dev/null 2>&1) || true
   check "agy in real bwrap: credentials hidden, system read-only, snapshot and login writable" "$tmp/out-real" \
-    '^ssh=hidden$' 'reachable|home=writable|snapshot=readonly|login=readonly'
+    '^runtime=hidden$' 'reachable|home=writable|snapshot=readonly|login=readonly'
+  check "agy in real bwrap: credential dir empty" "$tmp/out-real" '^ssh=hidden$'
   [[ ! -e $tmp/home/escape ]] || { echo "FAIL agy escaped to the home dir"; fail=1; }
 fi
 exit "$fail"
