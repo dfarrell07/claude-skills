@@ -120,23 +120,29 @@ if [[ $(uname -s) != Darwin ]]; then  # without bwrap agy is refused, not run op
 fi
 # With a real bwrap: what the confined agy can and cannot reach
 if [[ $(uname -s) != Darwin ]] && /usr/bin/bwrap --ro-bind / / --unshare-user true 2>/dev/null; then
-  rm -f "$tmp/bin/bwrap"; touch "$tmp/home/.ssh/key"
+  # (the box hides /tmp, so this runs in a checkout-local dir: a home or repo under /tmp would vanish with it)
+  rt=$(mktemp -d "$root/.sbx.XXXXXX"); trap 'rm -rf "$tmp" "$rt"' EXIT
+  mkdir -p "$rt/bin" "$rt/home/.local/share/laptop-setup" "$rt/home/.ssh" "$rt/home/.gemini" "$rt/repo"
+  cp "$tmp/home/.local/share/laptop-setup/machine.json" "$rt/home/.local/share/laptop-setup/"; echo hi >"$rt/prompt"
+  git -C "$rt/repo" init -q; git -C "$rt/repo" -c user.name=t -c user.email=t@e commit -q --allow-empty -m x
+  repo=$rt/repo; export HOME=$rt/home PATH=$rt/bin:${PATH#"$tmp"/bin:}
+  touch "$rt/home/.ssh/key"
   printf '%s\n' '#!/usr/bin/env bash' '[ -z "$(ls -A "$HOME/.ssh")" ] && echo ssh=hidden || echo ssh=reachable' \
     'touch "$HOME/escape" 2>/dev/null && echo home=writable || echo home=readonly' \
     'touch "$PWD/mine" 2>/dev/null && echo snapshot=writable || echo snapshot=readonly' \
     'touch "$HOME/.gemini/login" 2>/dev/null && echo login=writable || echo login=readonly' \
     '[ -z "$(ls -A "${XDG_RUNTIME_DIR:-/run/user/$UID}" 2>/dev/null)" ] && echo runtime=hidden || echo runtime=reachable' \
-    'echo "VERDICT: ok"' >"$tmp/bin/agy"
+    'echo "VERDICT: ok"' >"$rt/bin/agy"
+  chmod +x "$rt/bin/agy"
   (cd "$repo" && DELEGATE_TIMEOUT=30 DELEGATE_SNAPSHOT="$repo" bash "$root/skills/delegate/scripts/delegate.sh" agy:personal \
-    "$tmp/prompt" "$tmp/out-real" >/dev/null 2>&1) || true
-  check "agy in real bwrap: credentials hidden, system read-only, snapshot and login writable" "$tmp/out-real" \
+    "$rt/prompt" "$rt/out-real" >/dev/null 2>&1) || true
+  check "agy in real bwrap: credentials hidden, system read-only, snapshot and login writable" "$rt/out-real" \
     '^runtime=hidden$' 'reachable|home=writable|snapshot=readonly|login=readonly'
-  check "agy in real bwrap: credential dir empty" "$tmp/out-real" '^ssh=hidden$'
-  [[ ! -e $tmp/home/escape ]] || { echo "FAIL agy escaped to the home dir"; fail=1; }
+  check "agy in real bwrap: credential dir empty" "$rt/out-real" '^ssh=hidden$'
   # a login dir that is a symlink: bound at its target, still writable through the link
-  rm -rf "$tmp/home/.gemini"; mkdir "$tmp/gemini-real"; ln -s "$tmp/gemini-real" "$tmp/home/.gemini"
+  rm -rf "$rt/home/.gemini"; mkdir "$rt/gemini-real"; ln -s "$rt/gemini-real" "$rt/home/.gemini"
   (cd "$repo" && DELEGATE_TIMEOUT=30 DELEGATE_SNAPSHOT="$repo" bash "$root/skills/delegate/scripts/delegate.sh" agy:personal \
-    "$tmp/prompt" "$tmp/out-link" >/dev/null 2>&1) || true
-  check "agy in real bwrap: symlinked login dir stays writable" "$tmp/out-link" '^login=writable$' 'login=readonly'
+    "$rt/prompt" "$rt/out-link" >/dev/null 2>&1) || true
+  check "agy in real bwrap: symlinked login dir stays writable" "$rt/out-link" '^login=writable$' 'login=readonly'
 fi
 exit "$fail"
