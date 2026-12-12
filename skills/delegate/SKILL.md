@@ -136,7 +136,9 @@ loaded, neither yours nor the repository's), Codex writes the snapshot, and both
 checkouts) except credential directories (Claude, shell and Read tool: `~/.ssh`, `~/.config/gh`, the Claude, Codex and
 Gemini config dirs and the like; Codex's own sandbox cannot hide them). agy has no sandbox of its own, so in a snapshot it runs
 inside bubblewrap (read-only system, writes only the snapshot, scratch and its own login dir; credential dirs, `/tmp` and the
-runtime dir with its D-Bus, agent and container sockets are hidden) and is refused where there is none, as on macOS. So git (log, diff, show, blame, fetch, branch, commit with `-s`), builds and tests all run.
+runtime dir with its D-Bus, agent, tmux and container sockets are hidden; the network and X11 stay) and is refused where there is
+none, as on macOS. So git (log,
+diff, show, blame, fetch, branch, commit with `-s`), builds and tests all run.
 `git worktree add` is refused inside Claude's sandbox: a second checkout is `git clone -q . $TMPDIR/co` (shared objects). `gh`
 reads (`pr view/diff/list/checks`, `issue view/list`,
 `run view/list`, `api` GET, `search`) work through `scripts/ghshim/gh`, a read-only broker that keeps your login out of the

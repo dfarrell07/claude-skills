@@ -186,7 +186,8 @@ credential_denies() {
         "$HOME/.cargo/credentials.toml" "$HOME/.password-store" "$HOME/.mozilla" "$HOME/.config/google-chrome"
         "$HOME/.config/chromium" "$HOME/.gem/credentials" "$HOME/.local/share/gem/credentials" "$HOME/.yarnrc.yml"
         "$HOME/.m2/settings.xml" "$HOME/.config/pip" "$HOME/.azure" "$HOME/.vault-token" "$HOME/.terraform.d"
-        "$HOME/.config/hub" "${XDG_RUNTIME_DIR:-/run/user/$UID}/containers")
+        "$HOME/.config/hub" "${XDG_RUNTIME_DIR:-/run/user/$UID}/containers"
+        "$HOME/.local/state/agent-start")  # the tmux server that drives the owner's own agent sessions
   for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
 }
 
@@ -236,7 +237,12 @@ $prompt"
       # Runtime sockets (D-Bus and the keyring behind it, ssh and gpg agents, tmux, container engines) and /tmp are hidden: a
       # read-only bind does not stop connect(). Hidden first, then what the run needs is bound back over them.
       xrd=${XDG_RUNTIME_DIR:-/run/user/$UID}
-      box=(bwrap --ro-bind / / --dev /dev --proc /proc --die-with-parent --new-session --tmpfs /tmp --tmpfs "$xrd")
+      box=(bwrap --ro-bind / / --dev /dev --proc /proc --die-with-parent --new-session --tmpfs /tmp)
+      [[ ! -d $xrd ]] || box+=(--tmpfs "$xrd")
+      # System sockets that hand out tickets, smartcard access or the VPN: hidden too (abstract sockets, X11 among them, stay)
+      for d in /run/.heim_org.h5l.kcm-socket /run/pcscd/pcscd.comm /run/tailscale/tailscaled.sock /run/netbird/sock; do
+        [[ ! -S $d ]] || box+=(--ro-bind /dev/null "$d")
+      done
       deny+=("$HOME/.Xauthority")
       for d in "${deny[@]}"; do
         [[ -e $d && $d != "$xrd"/* ]] || continue  # (the runtime dir is hidden whole)
@@ -245,7 +251,8 @@ $prompt"
       done
       # Its own login dir, the snapshot and scratch (any of which may sit under a hidden dir), and delegate's own shims
       # (gh, nobrowser), which may live under a hidden config dir (the plugin's).
-      box+=(--bind "$snap" "$snap" --bind "$ctmp" "$ctmp" --bind "$dir" "$dir" --ro-bind "$here" "$here")
+      rdir=$(realpath -- "$dir"); rhere=$(realpath -- "$here")
+      box+=(--bind "$snap" "$snap" --bind "$ctmp" "$ctmp" --bind "$rdir" "$dir" --ro-bind "$rhere" "$here")
     fi
     TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run ${box[@]+"${box[@]}"} agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
   codex)

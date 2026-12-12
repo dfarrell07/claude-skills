@@ -5,7 +5,7 @@
 set -Eeuo pipefail
 unset DELEGATE_DEPTH DELEGATE_SNAPSHOT DELEGATE_WRITE
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-tmp=$(mktemp -d)
+tmp=$(cd "$(mktemp -d)" && pwd -P)  # (macOS: /var is a link to /private/var)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home/.local/share/laptop-setup" "$tmp/home/.codex" "$tmp/home/.claude-per2" "$tmp/home/.ssh" "$tmp/home/.gemini"
 echo '{"profile": "personal"}' >"$tmp/home/.local/share/laptop-setup/machine.json"
