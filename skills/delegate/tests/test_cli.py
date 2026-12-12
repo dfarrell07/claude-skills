@@ -2203,6 +2203,7 @@ case "$FAKE_MODE" in
   ok) printf 'VERDICT: fine\\n' > "$out"; echo "delegate-model: m1" ;;
   scratch) mkdir -p "$out.tmp/clone"; printf 'VERDICT: fine\\n' > "$out" ;;
   shared) printf "VERDICT: shared=$DELEGATE_SHARED_OK\\n" > "$out" ;;
+  snap) printf "VERDICT: snapshot=${DELEGATE_SNAPSHOT-unset}\\n" > "$out" ;;
   quota) echo "FAIL $1: You have hit your limit delegate: codex x exited 1" >&2; exit 1 ;;
   timeout) echo "FAIL $1: delegate: codex x exited 124" >&2; exit 1 ;;
   signin) echo "signin failed: $1 (ERROR: 401 Unauthorized)" >&2; exit 1 ;;
@@ -2239,6 +2240,16 @@ esac
         self.assertEqual(res["model"], "m1")
         self.assertEqual(res["line"], f"{self.rundir}/1.md 14B VERDICT: fine")
         self.assertEqual(os.listdir(self.rundir), ["1.md"], "no pid file is left")
+
+    def test_only_a_snapshot_run_is_marked_as_one(self):
+        """delegate.sh lets a child write (and run any command) only where the copy is thrown away."""
+        os.makedirs(f"{self.rundir}/src")
+        self.plan["workdir"] = f"{self.rundir}/src"
+        self.assertIn("snapshot=1", self.run_one("snap")["line"])
+        self.plan["workdir"] = self.tmp  # in place: the caller's own directory
+        self.assertIn("snapshot=unset", self.run_one("snap")["line"])
+        with unittest.mock.patch.dict(os.environ, {"DELEGATE_SNAPSHOT": "1"}):  # never inherited from the caller
+            self.assertIn("snapshot=unset", self.run_one("snap")["line"])
 
     def test_a_codex_write_runs_scratch_is_removed(self):
         self.assertTrue(self.run_one("scratch")["ok"])
