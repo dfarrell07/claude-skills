@@ -50,7 +50,7 @@ class Ranking(Base):
 
     def test_claude_uses_aliases_that_track_releases(self):
         self.assertEqual(m.candidates("claude:personal", (), T), ["sonnet"])
-        self.assertEqual(m.candidates("claude:work", (), T), ["haiku"])
+        self.assertEqual(m.candidates("claude:work", (), T), ["sonnet", "haiku"])
 
     def test_agy_claude_takes_the_newest_opus_first(self):
         text = ("gemini-4-neon-high\tGemini 4 Neon (High)\nclaude-sonnet-5-5-low\tx\nclaude-opus-5-5-low\tx\n"
@@ -176,6 +176,105 @@ class Memory(Base):
         with open(m.STATE, "w") as f:
             f.write("[")
         self.assertEqual(m.candidates("codex:work", (), T), ["gpt-7-sol", "gpt-6.2-sol"])
+
+
+TODAY_CODEX_WORK = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra",
+                    "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"]
+TODAY_CODEX_PERSONAL = ["gpt-6-luna", "gpt-5.6-luna"]
+AGY_CLAUDE_TEXT = "claude-opus-5-5-low\tx\nclaude-opus-5-5-high\tx\nclaude-sonnet-5-5-low\tx\n"
+
+
+class Kinds(Base):
+    """What each kind of run gets on each target, from the live lists."""
+
+    def setUp(self):
+        super().setUp()
+        self.lists = {"work": list(TODAY_CODEX_WORK), "personal": list(TODAY_CODEX_PERSONAL)}
+        m.codex_list = lambda account: list(self.lists[account])
+        self.saved_claude_list = m.agy_claude_list
+        m.agy_claude_list = lambda: m.agy_claude_ids(AGY_CLAUDE_TEXT)
+
+    def tearDown(self):
+        m.agy_claude_list = self.saved_claude_list
+        super().tearDown()
+
+    def models(self, target, kind, now=T):
+        return m.tier_chain(target, m.KINDS[kind][0], (), now)
+
+    def test_the_kinds_name_a_tier_and_an_effort(self):
+        self.assertEqual({k: v[:2] for k, v in m.KINDS.items()},
+                         {"lookup": ("cheap", "low"), "review": ("balanced", "medium"), "audit": ("top", "high")})
+
+    def test_the_matrix_of_todays_lists(self):
+        want = {
+            "claude:personal": ("haiku", "sonnet", "opus"),
+            "claude:work": ("haiku", "sonnet", "opus"),
+            "codex:work": ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"),
+            "codex:personal": ("gpt-6-luna", "gpt-6-luna", "gpt-6-luna"),  # a free account never takes the top
+            "agy:personal": ("gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"),
+            "agy-claude:personal": ("claude-sonnet-5-5", "claude-sonnet-5-5", "claude-opus-5-5"),
+            "claude:personal2": ("haiku", "sonnet", "sonnet"),  # shared: balanced at most
+        }
+        for target, models in want.items():
+            self.assertEqual([self.models(target, k)[0] for k in ("lookup", "review", "audit")], list(models), target)
+        self.assertEqual(dict(m.matrix(["codex:work"], T))["codex:work"],
+                         {"lookup": ("gpt-6-luna", "low"), "review": ("gpt-6.2-sol", "medium"),
+                          "audit": ("gpt-6.3-astra", "high")})
+
+    def test_a_refused_model_falls_through_to_the_tiers_below(self):
+        self.assertEqual(self.models("codex:work", "audit"), ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"])
+        m.record("codex:work", "gpt-6.3-astra", "denied", T)
+        self.assertEqual(self.models("codex:work", "audit", T + DAY), ["gpt-6.2-sol", "gpt-6-luna"])
+        self.assertEqual(self.models("codex:work", "lookup", T + DAY), ["gpt-6-luna"])
+
+    def test_a_new_flagship_becomes_top_without_an_edit(self):
+        self.lists["work"] = ["gpt-7-nova"] + TODAY_CODEX_WORK  # the provider's ranking puts the new flagship first
+        got = self.models("codex:work", "audit", T + m.LIST_TTL + 1)
+        self.assertEqual(got[0], "gpt-7-nova")
+        self.assertEqual(self.models("codex:work", "review", T + m.LIST_TTL + 1)[0], "gpt-6.2-sol")
+        self.assertEqual(m.tier_models("agy:personal", T)["top"], "gemini-4-neon")  # agy: measured names lead
+
+    def test_a_missing_tier_takes_the_nearest_lower_then_the_nearest_higher(self):
+        self.lists["work"] = ["gpt-6.3-astra", "gpt-6.2-sol"]  # no cheap model
+        self.assertEqual(m.tier_models("codex:work", T), {"cheap": "gpt-6.2-sol", "balanced": "gpt-6.2-sol",
+                                                           "top": "gpt-6.3-astra"})
+        self.assertEqual(m.fill({"top": "a"}), {"cheap": "a", "balanced": "a", "top": "a"})
+        self.assertEqual(m.fill({"cheap": "c", "top": "a"}), {"cheap": "c", "balanced": "c", "top": "a"})
+
+    def test_no_list_means_the_static_fallbacks(self):
+        m.codex_list = lambda account: None
+        self.assertEqual(m.tier_chain("codex:work", "top", ["a", "b"], T), ["a", "b"])
+
+    def test_claude_work_remembers_a_quota_refusal_until_the_month_resets(self):
+        self.assertFalse(m.quota_spent("claude:work", T))
+        m.record("claude:work", "sonnet", "denied", T)
+        self.assertEqual(self.models("claude:work", "audit", T + DAY), ["opus", "haiku"])  # opus not refused: still tried
+        m.record("claude:work", "opus", "denied", T)
+        self.assertTrue(m.quota_spent("claude:work", T + DAY))
+        for kind in ("lookup", "review", "audit"):
+            self.assertEqual(self.models("claude:work", kind, T + 9 * DAY), ["haiku"], kind)  # past the week: still refused
+        self.assertEqual(self.models("claude:work", "audit", T + 40 * DAY), ["opus", "sonnet", "haiku"])  # next month
+        self.assertFalse(m.quota_spent("claude:work", T + 40 * DAY))
+        self.assertFalse(m.quota_spent("claude:personal", T), "only the monthly-quota account")
+
+    def test_other_accounts_refusals_last_a_week(self):
+        m.record("codex:work", "gpt-6.3-astra", "denied", T)
+        self.assertEqual(self.models("codex:work", "audit", T + 8 * DAY)[0], "gpt-6.3-astra")
+
+    def test_the_first_run_of_a_model_is_recorded_once_and_ends_its_news(self):
+        self.models("codex:work", "audit", T)  # the first listing is the baseline
+        self.lists["work"] = ["gpt-7-nova"] + TODAY_CODEX_WORK
+        self.models("codex:work", "audit", T + m.LIST_TTL + 1)
+        self.assertEqual(m.fresh_news(T + m.LIST_TTL + 2), {"codex:work": ["gpt-7-nova"]})
+        m.record("codex:work", "gpt-7-nova", "denied", T + m.LIST_TTL + 3)
+        m.record("codex:work", "gpt-7-nova", "ok", T + m.LIST_TTL + 9)
+        first = m.load()["first"]["codex:work"]["gpt-7-nova"]
+        self.assertEqual((first["outcome"], first["at"]), ("denied", T + m.LIST_TTL + 3))
+        self.assertEqual(m.fresh_news(T + m.LIST_TTL + 10), {})
+
+    def test_another_persons_account_on_a_work_machine_gets_nothing(self):
+        m.budget.machine_profile = lambda: "work"
+        self.assertEqual(self.models("claude:personal2", "review"), [])
 
 
 class OneAgyListing(unittest.TestCase):

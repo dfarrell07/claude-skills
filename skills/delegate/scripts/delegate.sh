@@ -7,6 +7,7 @@
 # until they choose to read it. On failure prints FAIL, leaves no out-file and
 # keeps the tool's stderr in <out-file>.err.
 # Optional env:
+#   DELEGATE_TIER (cheap|balanced|top), set by `delegate run --kind`: the models.py chain for that tier, best first.
 #   DELEGATE_MODEL, DELEGATE_EFFORT (low|medium|high|xhigh|max). Unset: per-target defaults
 #     below, trying fallback models in order. Setting DELEGATE_MODEL uses only that model.
 #   DELEGATE_SHARED_OK=1   set only by `delegate run` after it checks a shared account's headroom (claude:personal2)
@@ -58,6 +59,8 @@ prompt=$(<"$prompt_file")
 ((${#prompt} < 100000)) || { echo "prompt too large; reference file paths instead" >&2; exit 2; }
 
 model=${DELEGATE_MODEL:-} effort=${DELEGATE_EFFORT:-} write=${DELEGATE_WRITE:-} snap=${DELEGATE_SNAPSHOT:-}
+tier=${DELEGATE_TIER:-}
+[[ -z $tier || $tier =~ ^(cheap|balanced|top)$ ]] || { echo "bad DELEGATE_TIER: $tier" >&2; exit 2; }
 # A throwaway snapshot: DELEGATE_SNAPSHOT is the snapshot's root directory, set by delegate-cli, and the working directory
 # is inside it. Every writable root below comes from this path, never from asking git in a tree the child can change.
 if [[ -n $snap ]]; then
@@ -81,7 +84,7 @@ case $kind:$account in
   agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=3000 ;;  # both draw on the Gemini pools
   codex:work)  dmodels="gpt-6.2-astra gpt-5.6-luna" deffort=medium ;;  # org-billed: --effort high for audits
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
-  claude:work) dmodels="haiku"                    deffort=high ;;
+  claude:work) dmodels="sonnet haiku"             deffort=medium ;;  # monthly quota: haiku alone once it is spent
   claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=900 ;;  # shared: short and capped
   claude:*)    dmodels="sonnet opus"              deffort=medium ;;  # opus: a panel's second Claude slot (DELEGATE_RUNG)
   *)           unsupported "unknown tool" ;;
@@ -128,21 +131,23 @@ here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || install_fault "$here/nodelegate/delegate missing or not executable"
 export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
 [[ -z $ghsock ]] || export DELEGATE_GH_SPOOL=$ghsock PATH=$here/ghshim:$PATH
-unset DELEGATE_SHARED_OK
+unset DELEGATE_SHARED_OK DELEGATE_TIER
 # A CLI that is not installed is not a failed run of it: say so (delegate-cli then tries another target, and the
 # account is not held as logged out).
 command -v "$tool" >/dev/null || { echo "FAIL $target: $tool is not installed (not on PATH)" >&2; exit 127; }
-if [[ -z $model && -z $shared && $tool != claude ]]; then
-  # The newest models the account lists, then the static list; models refused this week left out (models.py).
+if [[ -z $model && -z $shared && ( $tool != claude || -n $tier ) ]]; then
+  # The tier's model and the tiers below it, or the newest models the account lists; then the static list. Models the
+  # account refused are left out (models.py: a week; claude:work, until its monthly quota resets).
   # shellcheck disable=SC2086  # the static list is space-separated words
-  found=$(python3 -I "$here/models.py" "$target" $dmodels 2>/dev/null) || found=''
+  if [[ -n $tier ]]; then found=$(python3 -I "$here/models.py" --tier "$tier" "$target" $dmodels 2>/dev/null) || found=''
+  else found=$(python3 -I "$here/models.py" "$target" $dmodels 2>/dev/null) || found=''; fi
   [[ -z $found ]] || dmodels=$found
 fi
 if [[ -n $model ]]; then models=("$model"); else read -ra models <<<"$dmodels"; effort=${effort:-${deffort:-}}; fi
 # A panel's repeat of a family (DELEGATE_RUNG=n, set by `delegate run`) starts at the list's n-th model, so two slots
 # on one account still give two models' views; the others follow as fallbacks.
 rung=${DELEGATE_RUNG:-0}
-if [[ -z $model && $rung =~ ^[1-9][0-9]*$ && ${#models[@]} -gt 1 ]]; then
+if [[ -z $model && -z $tier && $rung =~ ^[1-9][0-9]*$ && ${#models[@]} -gt 1 ]]; then
   i=$((rung % ${#models[@]}))
   models=("${models[$i]}" "${models[@]:0:$i}" "${models[@]:$((i + 1))}")
 fi
@@ -321,14 +326,25 @@ ok='' loggedout='' timedout=''
 # "ERROR: The 'x' model is not supported when using Codex with a ChatGPT account."). agy gives the same error for an
 # unknown model as for an unsupported effort, so its own model list decides instead (models.py).
 denied_re="model is not supported|model_not_found|does not have access to (the )?model|model .{0,60}does not exist"
+# claude:work has a monthly quota: Sonnet and Opus work until it is spent, then only Haiku answers. A refusal of a
+# better model (the CLI's own "API Error" or "hit your" reply, not a rate limit or an overload) is remembered until the
+# month resets (models.py), and the run falls through to Haiku.
+quota_re="quota|usage limit|monthly|spend|budget|credit|exhaust|hit your|not allowed|not permitted|permission|access|not.found|does not exist"
+transient_re="rate.?limit|overload|temporar|try again|timed? ?out|connection"
 for m in "${models[@]}"; do
   if launch "$m"; then ok=1; break; fi
   [[ -z $loggedout && -z $timedout ]] || break
+  if [[ $target == claude:work && -n $m && $m != haiku && -z $model ]]; then
+    reply=$({ head -n 1 "$out" 2>/dev/null; tail -n 2 "$err" 2>/dev/null; } | grep -iE "API Error|hit your" | head -c 400 || true)
+    if grep -qiE "$quota_re" <<<"$reply" && ! grep -qiE "$transient_re" <<<"$reply"; then
+      python3 -I "$here/models.py" --record "$target" "$m" denied 2>/dev/null || true
+    fi
+  fi
   if [[ $tool == codex && -n $m && -z $model ]] && grep '^ERROR:' "$err" 2>/dev/null | tail -n 1 | grep -qE "$denied_re"; then
     python3 -I "$here/models.py" --record "$target" "$m" denied 2>/dev/null || true
   fi
 done
-[[ -z $ok || -n $model || -n $shared || $tool == claude ]] ||
+[[ -z $ok || -n $model || -n $shared ]] ||
   python3 -I "$here/models.py" --record "$target" "${m:-}" ok 2>/dev/null || true
 if [[ -z $ok ]]; then
   # A sign-in failure, judged only from the CLI's own error line (never the transcript or an echoed prompt), ends with

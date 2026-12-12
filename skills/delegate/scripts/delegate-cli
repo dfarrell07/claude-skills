@@ -17,6 +17,9 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import budget as b  # noqa: E402
+import models as mdl  # noqa: E402
+
+KINDS = mdl.KINDS  # what a run's --kind means: (tier, effort, use)
 
 HELP = """\
 delegate: hand a self-contained task to agents on other models and accounts.
@@ -34,7 +37,8 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate tokens [--json] [--fresh]
       Every account this machine should use: tokens left in each window and when each resets; warns about any that
       should be logged in here and aren't.
-  delegate run --group work|personal|auto [--diverse N | --target T ...] [--chain] [--effort E]
+  delegate models                             (what each kind of run gets on each account: model and effort)
+  delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
                [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
   delegate where                              (what this machine can use per group, from cached readings;
@@ -68,12 +72,15 @@ Exit 3 from run: no usable target: use your built-in subagents, never another gr
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
---effort low|medium|high|xhigh: reasoning effort for every agent (default medium; work Claude,
-  which only has haiku, high; claude:personal2 at most medium). low for lookups and summaries, high
-  for audits and hard reviews. An org-billed account behind pace on its budget runs at medium at most, and a
-  run on it alone exits 3 while the calling Claude session's own pool is not behind pace: use a built-in subagent.
-  Models are each account's newest (Claude aliases, Codex's ranking, measured Gemini variants); a panel's repeat of
-  a family starts at the account's next model. Accounts are picked best pace first, so they drain evenly.
+--kind (required) says what the run is for; it sets the model tier and the reasoning effort (`delegate models` shows
+  the result per account):
+  lookup  find or summarize: where X is, what a file does (cheapest model, low effort)
+  review  a second opinion or a diff review, the usual case (balanced model, medium effort)
+  audit   a security review, hard debugging, release gating (best model, high effort)
+  An org-billed account behind pace on its budget runs at medium effort at most, and a run on it alone exits 3 while the
+  calling Claude session's own pool is not behind pace: use a built-in subagent. claude:personal2 and codex:personal
+  never take the best tier. claude:work's monthly quota: once Sonnet and Opus are refused it runs Haiku until the
+  month resets, so it takes lookups first and no audits. Accounts are picked best pace first, so they drain evenly.
 Targets: agy:personal agy:personal2 agy-claude:personal codex:personal claude:personal claude:personal2 codex:work
   claude:work. A Claude Code session's own personal account is never picked; a Codex or agy
   caller gets another family first. The personal2 accounts are another person's and exist only on personal
@@ -457,10 +464,19 @@ LEFT_OUT = "another person's account is left out"
 PROFILE_GUESS = f"this machine's profile; {LEFT_OUT} of a guessed group"
 
 
-def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None, skip=()):
-    """pick() for `run`: another person's account never for write runs, nor when the content is not confirmed yours."""
-    return pick(group, n, now, exclude_agy, exclude_shared=write or guessed,
-                careful=write or effort in ("high", "xhigh"), skip=skip)
+def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None, skip=(), kind=None):
+    """pick() for `run`: another person's account never for write runs, nor when the content is not confirmed yours.
+    A work Claude account whose monthly quota is spent (Haiku only) goes first for a lookup, after the others for a
+    review, and is left out of an audit: it must not take what a better model elsewhere should."""
+    spent = [t for t in b.here(b.group_targets(group)) if t not in skip and mdl.quota_spent(t)]
+    notes = []
+    if spent and kind == "audit":
+        skip = set(skip) | set(spent)
+        notes = [f"skipped {t}: its quota is spent for the month, so only a cheap model answers" for t in spent]
+    got, more = pick(group, n, now, exclude_agy, exclude_shared=write or guessed,
+                     careful=write or effort in ("high", "xhigh"), skip=skip, cheap_first=spent if kind == "lookup" else (),
+                     last=spent if kind == "review" else ())
+    return got, notes + more
 
 
 def resolve_group(asked, cwd):
@@ -537,24 +553,24 @@ def left_out(target, own, exclude_agy, exclude_shared, skip):
             or (t.other and not t.shared))
 
 
-def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False, skip=()):
+def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False, skip=(), cheap_first=()):
     """Targets of a group to try before its tier order: your own accounts whose last reading says surge, and a shared
     account with spare quota (not for a `careful` run: its runs are at most medium effort)."""
     own = b.caller()[1]
     ts = [t for t in b.here(b.group_targets(group)) if not left_out(t, own, exclude_agy, exclude_shared, skip)]
     cache = b.load_cache() if careful else know_shared(ts, now, group == "work")
-    return [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
+    return [t for t in cheap_first if t in ts] + [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
         t for t in ts if not careful and b.spare_possible(t, cache.get(t), now, group == "work")]
 
 
-def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False, skip=()):
+def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False, skip=(), cheap_first=(), last=()):
     """-> ([targets], [notes]). Tier by tier (b.group_tiers: work accounts before personal ones for work content), a
     later tier only for the slots an earlier one left empty. A first_tier account goes first in its own tier, and for a
     single ordinary run ahead of every tier; `careful` (--write, high effort) keeps the tier order, since a personal
     account's best model may be far below the work account's. `skip`: targets already tried and failed."""
     want = diverse or 1
     picked, notes, held = [], [], {}
-    hot = first_tier(group, now, exclude_agy, exclude_shared, careful, skip)
+    hot = first_tier(group, now, exclude_agy, exclude_shared, careful, skip, cheap_first)
     work = group == "work"
     if work:  # a shared account whose week is on track is left unread (know_shared rereads an old reading)
         cache, own = b.load_cache(), b.caller()[1]
@@ -569,6 +585,9 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
         held = {r["target"]: r["why"] for r in billed if r["verdict"] == "hold"}
         tiers = [[t for t in tiers[0] if t not in held], tiers[1] + list(held)]
         notes += [f"{t}: {why}; used only when nothing else has room" for t, why in held.items()]
+    if last:  # a Haiku-only account (quota spent) waits behind every account with room
+        tiers = [[t for t in tier if t not in last] for tier in tiers]
+        tiers = (tiers or [[]]) + [list(last)]
     if diverse or careful:  # a panel keeps its family order; a first_tier account takes its family's slot first
         tiers = tiers or [[]]
         home = [next((i for i, tier in enumerate(b.group_tiers(group)) if t in tier), len(tiers) - 1) for t in hot]
@@ -908,6 +927,8 @@ def cmd_run(a):
         die("not available inside a delegated run; do the task yourself")
     if a.write and not a.in_place:
         die("--write needs --in-place: a snapshot is thrown away")
+    a.tier, kind_effort = KINDS[a.kind][:2]
+    a.effort = a.effort or kind_effort  # --effort is an undocumented override; the kind decides otherwise
     a.group, auto = resolve_group(a.group, os.getcwd())
     guessed = bool(auto) and LEFT_OUT in auto  # nothing confirmed the content is yours: no other person's account
     if a.chain and not (a.diverse or len(a.target or []) > 1):
@@ -963,7 +984,7 @@ def cmd_run(a):
         if sum(1 for t in targets if t in METERED_TARGETS) > METERED_MAX:
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
-        targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort)
+        targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, kind=a.kind)
         if not targets:
             die(no_target(a.group, why_none(a.group, now, exclude_agy, a.write or guessed)), 3)
     if len(set(targets)) == 1 and (a.diverse or 0) < 2:
@@ -999,6 +1020,7 @@ def cmd_run(a):
         plan = {"targets": targets, "chain": a.chain, "write": a.write, "workdir": workdir, "group": a.group,
                 "caller": b.caller()[0], "started": now.timestamp(), "from": os.getcwd(), "session": caller_session(),
                 "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort,
+                "kind": a.kind, "tier": a.tier,
                 # a lone picked, read-only run may move once to the next candidate when its account has no room
                 **({"repick": {"exclude_agy": exclude_agy, "guessed": guessed}}
                    if not a.target and not a.write and not a.chain and len(targets) == 1 else {})}
@@ -1478,6 +1500,9 @@ def run_one(rundir, i, target, prompt_file, plan):
         env["DELEGATE_SNAPSHOT"] = f"{rundir}/{plan['workdir'][len(rundir) + 1:].split('/')[0]}"
         env["DELEGATE_GH_CWD"] = plan.get("from") or ""
     # also caps an unset effort (some defaults are high); delegate.sh caps it on a shared account
+    env.pop("DELEGATE_TIER", None)  # the caller's environment never picks the tier: the run's kind does
+    if plan.get("tier"):
+        env["DELEGATE_TIER"] = plan["tier"]
     effort = budget_effort(target, plan.get("effort") or env.get("DELEGATE_EFFORT"), datetime.now(timezone.utc))
     if effort:
         env["DELEGATE_EFFORT"] = effort
@@ -1547,7 +1572,8 @@ def run_retrying(rundir, i, target, plan):
         skip = {x for x in b.TARGETS if b.TARGETS[x].tool == b.TARGETS[target].tool}
     try:
         more, _ = pick_for_run(plan["group"], 0, now, again["exclude_agy"], False,
-                               again["guessed"], plan.get("effort"), skip=skip)
+                               again["guessed"], plan.get("effort"), skip=skip,
+                               kind=plan.get("kind"))
     except Exception:  # choosing again must not hide the first failure
         return res
     if not more or own_instead(more[0], False, now, plan["group"]):
@@ -1787,6 +1813,39 @@ def cmd_tokens(argv):
     print(f"Accounts usable now: {usable} of {len(targets)} expected.")
 
 
+def cmd_models(argv):
+    """Print what each kind of run gets on each account here: the model and effort, from the live lists."""
+    p = argparse.ArgumentParser(prog="delegate models", add_help=False)
+    p.add_argument("--json", action="store_true")
+    a = p.parse_args(argv)
+    now = datetime.now(timezone.utc)
+    profile = b.machine_profile()
+    targets = [t for t, x in b.TARGETS.items() if b.available(t) and not (profile == "personal" and x.group == "work")]
+    rows = mdl.matrix(targets, now.timestamp())
+    state = mdl.load()
+    if a.json:
+        print(json.dumps({"kinds": {k: {"tier": v[0], "effort": v[1]} for k, v in KINDS.items()},
+                          "targets": {t: {k: {"model": md, "effort": ef} for k, (md, ef) in row.items()}
+                                      for t, row in rows}}, indent=1))
+        return
+    print("Kind     Tier      Effort  Use")
+    for k, (tier, effort, use) in KINDS.items():
+        print(f"{k:<8} {tier:<9} {effort:<7} {use}")
+    width = max(len(t) for t, _ in rows) + 2
+    print("\n" + f"{'Target':<{width}}" + "".join(f"{k:<22}" for k in KINDS))
+    for t, row in rows:
+        print(f"{t:<{width}}" + "".join(f"{(row[k][0] or '-'):<22}" for k in KINDS))
+    print("A kind's model is tried first, then the tiers below it. Effort is capped at medium on shared accounts and on "
+          "a work account behind pace.")
+    for t, _ in rows:
+        for md, at in sorted(state.get("denied", {}).get(t, {}).items()):
+            if mdl.refused(t, md, now.timestamp()):
+                until = f"the 1st of next month" if t in mdl.MONTHLY else "a week after it was refused"
+                print(f"Refused: {t} {md} (until {until})")
+        for md, f in sorted(state.get("first", {}).get(t, {}).items()):
+            print(f"First run: {t} {md} {datetime.fromtimestamp(f['at']):%Y-%m-%d} {f['outcome']}")
+
+
 def cmd_used(argv):
     """Record, clear or show how much of an org-billed account's monthly budget is used."""
     p = argparse.ArgumentParser(prog="delegate used", add_help=False)
@@ -1841,6 +1900,10 @@ def main():
         if nested():
             die("not available inside a delegated run")
         b.main(rest)
+    elif cmd == "models":
+        if nested():
+            die("not available inside a delegated run")
+        cmd_models(rest)
     elif cmd == "used":
         if nested():
             die("not available inside a delegated run")
@@ -1855,12 +1918,16 @@ def main():
         p.add_argument("--diverse", type=int, default=0)
         p.add_argument("--target", action="append")
         p.add_argument("--chain", action="store_true")
-        p.add_argument("--effort", choices=["low", "medium", "high", "xhigh"])
+        p.add_argument("--kind", choices=list(KINDS), metavar="{lookup,review,audit}")
+        p.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], help=argparse.SUPPRESS)
         p.add_argument("--in-place", action="store_true")
         p.add_argument("--write", action="store_true")
         p.add_argument("--prompt")
         p.add_argument("--prompt-file")
         a = p.parse_args(rest)
+        if not a.kind:
+            die("--kind is required: what is this run for?\n"
+                + "\n".join(f"  {k:<7} {use}" for k, (_, _, use) in KINDS.items()))
         if a.diverse and a.target:
             die("use --diverse or --target, not both")
         if not 0 <= a.diverse <= 6:

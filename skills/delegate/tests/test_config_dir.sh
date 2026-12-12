@@ -141,21 +141,21 @@ mkdir -p "$tmp/repo" && git -C "$tmp/repo" init -q && echo x >"$tmp/repo/f" && g
 # A run that fails before it starts (a repository with no commit) leaves no run directory behind.
 mkdir -p "$tmp/empty" && git -C "$tmp/empty" init -q
 before=$(find "$tmp/home/.cache/delegate/runs" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l || true)
-rc=0; err=$(cd "$tmp/empty" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal \
+rc=0; err=$(cd "$tmp/empty" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal --kind review \
   --target codex:personal --prompt "VERDICT: x" 2>&1) || rc=$?
 after=$(find "$tmp/home/.cache/delegate/runs" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l || true)
 if [[ $rc != 0 && $err == *"no commit yet"* && $before == "$after" ]]; then echo "ok   a failed start leaves no run directory"
 else echo "FAIL failed start: rc=$rc before=$before after=$after $err"; fail=1; fi
 # A codex --write run's own temp dir (delegate.sh) is removed once the child exits, not left for the 7-day sweep.
 printf '#!/usr/bin/env bash\nout=; while (($#)); do [[ $1 == -o ]] && out=$2; shift; done\nmkdir -p "$TMPDIR/clone" && echo x >"$TMPDIR/clone/f"\necho "VERDICT: ok" >"$out"\n' >"$tmp/bin/codex"
-run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal \
+run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal --kind review \
   --target codex:personal --write --in-place --prompt "VERDICT: x" | head -1)
 rc=0; out=$(python3 -I "$root/skills/delegate/scripts/delegate-cli" wait "$run" --timeout 30) || rc=$?
 if [[ $rc == 0 && -s $run/1.md && -z $(ls -d "$run"/*.tmp 2>/dev/null) ]]; then echo "ok   a codex write run's temp dir is removed"
 else echo "FAIL codex temp dir kept: rc=$rc $out $(ls "$run")"; fail=1; fi
 # A killed run finishes: the child is stopped, every target reads FAIL, the snapshot is removed, and wait returns.
 printf '#!/bin/sh\nsleep 60\n' >"$tmp/bin/codex"; chmod +x "$tmp/bin/codex"
-run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal \
+run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal --kind review \
   --target codex:personal --prompt "VERDICT: x" | head -1)
 sleep 2
 pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$run/plan.json")
@@ -164,7 +164,7 @@ rc=0; out=$(python3 -I "$root/skills/delegate/scripts/delegate-cli" wait "$run" 
 if [[ $rc == 1 && $out == *"FAIL codex:personal"* && ! -e $run/src ]] && ! pgrep -f "$tmp/bin/codex" >/dev/null
 then echo "ok   killed run finishes and cleans up"; else echo "FAIL killed run: rc=$rc $out $(ls "$run")"; fail=1; fi
 # A supervisor killed outright (SIGKILL, OOM) leaves its child running: the next `wait` stops it and cleans up.
-run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal \
+run=$(cd "$tmp/repo" && python3 -I "$root/skills/delegate/scripts/delegate-cli" run --group personal --kind review \
   --target codex:personal --prompt "VERDICT: x" | head -1)
 sleep 2
 pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$run/plan.json")
@@ -285,4 +285,28 @@ stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; done; [ "
 out=$(bash "$root/skills/delegate/scripts/delegate.sh" claude:personal "$tmp/prompt" "$tmp/out-dup" 2>/dev/null) || true
 if [[ $(cat "$tmp/out-dup" 2>/dev/null) == 1 ]]; then echo "ok   the fallback model's prompt has one preamble"
 else echo "FAIL fallback prompt: $(cat "$tmp/out-dup" 2>/dev/null) $out"; fail=1; fi
+# claude:work's monthly quota: the kind's model is tried first; a quota refusal of Sonnet or Opus is remembered (until the
+# month resets) and the run falls through to Haiku; a rate limit or an overload is not remembered.
+state=$tmp/home/.cache/delegate/models.json
+rm -f "$state"
+work_models() {  # <tier> <stub reply for sonnet and opus> -> the models tried, in order
+  : >"$STUB_LOG.w"
+  stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; done; echo "$m" >>"$STUB_LOG.w"
+[ "$m" = haiku ] && { echo "the answer"; exit 0; }; echo "'"$2"'"; exit 1'
+  DELEGATE_TIER=$1 timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>&1 || true
+  tr '\n' ' ' <"$STUB_LOG.w"
+}
+got=$(work_models top "API Error: 429 rate limit exceeded, overloaded")
+if [[ $got == "opus sonnet haiku " ]] && ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1
+then echo "ok   claude:work: an audit tries opus, sonnet, haiku; a rate limit is not remembered"
+else echo "FAIL claude:work tiers: $got $(cat "$state" 2>/dev/null)"; fail=1; fi
+got=$(work_models top "API Error: 403 the organization's monthly quota is exhausted")
+if [[ $got == "opus sonnet haiku " ]] && jq -e '.denied["claude:work"] | has("opus") and has("sonnet") and (has("haiku") | not)' "$state" >/dev/null
+then echo "ok   claude:work: a quota refusal of opus and sonnet is remembered"
+else echo "FAIL claude:work quota: $got $(cat "$state" 2>/dev/null)"; fail=1; fi
+got=$(work_models top "API Error: 403 the organization's monthly quota is exhausted")
+if [[ $got == "haiku " ]]; then echo "ok   claude:work: after the refusal, straight to haiku"
+else echo "FAIL claude:work after refusal: $got"; fail=1; fi
+got=$(work_models cheap "x")
+if [[ $got == "haiku " ]]; then echo "ok   claude:work: a lookup runs haiku"; else echo "FAIL claude:work lookup: $got"; fail=1; fi
 exit $fail

@@ -2,8 +2,14 @@
 """Which models a delegated run tries, newest first, so delegation follows new releases without edits here.
 
     models.py <tool>:<account> [FALLBACK...]          models to try, best first, one line
+    models.py --tier <tier> <tool>:<account> [FALLBACK...]   the models a run of that tier tries, best first
     models.py --record <tool>:<account> <model> ok|denied
     models.py --new                                  models first listed in the last NEW_DAYS days
+    models.py --matrix                               kind x target: the model and effort each run gets
+
+A run's kind (`delegate run --kind`, KINDS) names a tier (top, balanced, cheap) and an effort. Each target resolves a
+tier to a model from its live list, so a new flagship becomes `top` without an edit here; a tier a target lacks takes
+the nearest lower one (else the nearest higher), and a refused model falls through to the tiers below it.
 
 - claude: aliases (`sonnet`, `haiku`), which Claude Code resolves to the newest release.
 - codex: the account's own list (`codex debug models`, local and instant), in the provider's priority order.
@@ -38,7 +44,19 @@ DENY_DAYS = 7
 NEW_DAYS = 7
 MAX = 2  # newest listed models per run (each refusal costs up to about 25 s)
 
-CLAUDE = {"personal": ["sonnet"], "personal2": ["sonnet"], "work": ["haiku"]}  # work: the org's Vertex allow-list has haiku only
+CLAUDE = {"personal": ["sonnet"], "personal2": ["sonnet"], "work": ["sonnet", "haiku"]}  # legacy (no kind) order
+TIERS = ["cheap", "balanced", "top"]  # low to high
+KINDS = {  # kind: (tier, effort, what it is for): the one table a run's model and effort come from
+    "lookup": ("cheap", "low", "find or summarize: where X is, what a file does"),
+    "review": ("balanced", "medium", "a second opinion or a diff review (the usual case)"),
+    "audit": ("top", "high", "a security review, hard debugging, release gating"),
+}
+CLAUDE_TIER = {"top": "opus", "balanced": "sonnet", "cheap": "haiku"}  # aliases: Claude Code resolves the newest release
+AGY_TIER = {"top": "neon", "balanced": "hydrogen", "cheap": "carbon"}  # PREFER's order
+AGY_CLAUDE_TIER = {"top": "opus", "balanced": "sonnet", "cheap": "haiku"}
+CODEX_NAME = {"balanced": "sol", "cheap": "luna"}  # tier names; the top is the provider's own flagship
+CAP = {"codex:personal": "balanced", "claude:personal2": "balanced"}  # a free or shared account never takes top
+MONTHLY = ("claude:work",)  # a refused model stays refused until the 1st of next month (its quota is monthly)
 # Gemini variants, best first, from measurement (references/models.md). One not listed here is never put first: a
 # new generation's cheap tier must not displace the measured best.
 PREFER = ["neon", "hydrogen", "carbon"]
@@ -217,6 +235,105 @@ def listed(tool, account, now):
     return got
 
 
+def fill(found):
+    """{tier: model or None} -> every tier with a model: a missing one takes the nearest lower tier's, else the nearest
+    higher one's."""
+    out = {}
+    for i, t in enumerate(TIERS):
+        order = sorted(range(len(TIERS)), key=lambda j: (abs(j - i), j > i))  # nearest first, lower before higher
+        out[t] = next((found[TIERS[j]] for j in order if found.get(TIERS[j])), None)
+    return out
+
+
+def tier_models(target, now=None):
+    """-> {tier: model} for a target, or {} when its list is unknown (the static fallbacks then apply)."""
+    now = now or time.time()
+    tool, account = target.split(":", 1)
+    if tool == "claude":
+        found = dict(CLAUDE_TIER)
+    else:
+        try:
+            got = listed(tool, account, now) or []
+        except OSError:
+            got = []
+        if not got:
+            return {}
+        if tool == "codex":
+            def named(n):
+                return next((m for m in got if (CODEX_TIER.match(m) or [0, 0, ""])[2] == n), None)
+            found = {"top": got[0], "balanced": named(CODEX_NAME["balanced"]), "cheap": named(CODEX_NAME["cheap"])}
+        elif tool == "agy":
+            found = {t: next((m for m in got if GEMINI.match(m) and GEMINI.match(m).group(2) == n), None)
+                     for t, n in AGY_TIER.items()}
+        else:  # agy-claude
+            found = {t: next((m for m in got if (AGY_CLAUDE.match(m) or [0, 0, ""])[2] == n), None)
+                     for t, n in AGY_CLAUDE_TIER.items()}
+    out = fill(found)
+    cap = CAP.get(target)
+    if cap and out.get(cap):
+        out["top"] = out[cap]
+    return out
+
+
+def refused(target, model, now):
+    """Whether the account refused `model` and the refusal still stands: a week for most, to the month's end for a
+    monthly quota."""
+    at = load().get("denied", {}).get(target, {}).get(model)
+    if at is None:
+        return False
+    if target in MONTHLY:
+        from datetime import datetime
+        return now < budget.next_month(datetime.fromtimestamp(at).astimezone()).timestamp()
+    return now - at <= DENY_DAYS * 86400
+
+
+def tier_chain(target, tier, fallbacks=(), now=None):
+    """The models a run of `tier` tries on `target`, best first: the tier's model, then the tiers below it, each only
+    once and not while refused. No list known: the static fallbacks. Never empty."""
+    now = now or time.time()
+    tool, account = target.split(":", 1)
+    if account == "personal2" and budget.machine_profile() != "personal":
+        return []  # another person's account: personal machines only
+    if tier not in TIERS:
+        raise ValueError(f"unknown tier {tier}")
+    by = tier_models(target, now)
+    if not by:
+        return candidates(target, fallbacks, now)
+    top = TIERS.index(tier)
+    cap = CAP.get(target)
+    if cap:
+        top = min(top, TIERS.index(cap))
+    chain = []
+    for t in reversed(TIERS[:top + 1]):
+        if by.get(t) and by[t] not in chain:
+            chain.append(by[t])
+    live = [m for m in chain if not refused(target, m, now)]
+    return live or chain[-1:]  # never nothing to try: the lowest tier is tried even when refused
+
+
+def quota_spent(target, now=None):
+    """True for a monthly-quota account (claude:work) whose better models are refused until the month ends, so only
+    its cheapest still answers: it must not take work that needs more."""
+    now = now or time.time()
+    if target not in MONTHLY:
+        return False
+    by = tier_models(target, now)
+    return bool(by) and by["cheap"] != by["top"] and refused(target, by["balanced"], now)
+
+
+def matrix(targets, now=None):
+    """-> [(target, {kind: (model, effort)})]: what each kind runs as on each target, as a run would pick it now."""
+    now = now or time.time()
+    out = []
+    for target in targets:
+        row = {}
+        for kind, (tier, effort, _) in KINDS.items():
+            chain = tier_chain(target, tier, (), now)
+            row[kind] = (chain[0] if chain else None, effort)
+        out.append((target, row))
+    return out
+
+
 def candidates(target, fallbacks=(), now=None):
     now = now or time.time()
     tool, account = target.split(":", 1)
@@ -244,6 +361,9 @@ def candidates(target, fallbacks=(), now=None):
 
 def record(target, model, outcome, now=None):
     with updating() as s:
+        first = s.setdefault("first", {}).setdefault(target, {})
+        if model and model not in first:  # the first run of a model, kept once: when and whether it answered
+            first[model] = {"at": now or time.time(), "outcome": outcome}
         if outcome == "ok":
             s.setdefault("good", {})[target] = model
             s.get("denied", {}).get(target, {}).pop(model, None)
@@ -256,7 +376,8 @@ def fresh_news(now=None):
     now = now or time.time()
     out = {}
     for target, ms in load().get("new", {}).items():
-        recent = [m for m, at in ms.items() if now - at < NEW_DAYS * 86400]
+        seen = load().get("first", {}).get(target, {})  # a model that has run once is no longer news
+        recent = [m for m, at in ms.items() if now - at < NEW_DAYS * 86400 and m not in seen]
         if recent:
             out[target] = recent
     return out
@@ -265,6 +386,11 @@ def fresh_news(now=None):
 def main(argv):
     if argv[:1] == ["--record"] and len(argv) == 4 and argv[3] in ("ok", "denied"):
         record(*argv[1:])
+    elif argv[:1] == ["--tier"] and len(argv) >= 3 and ":" in argv[2]:
+        try:
+            print(" ".join(tier_chain(argv[2], argv[1], argv[3:])))
+        except (OSError, ValueError):
+            print(" ".join(argv[3:]))
     elif argv == ["--new"]:
         for target, ms in fresh_news().items():
             print(f"{target}: {' '.join(ms)}")
