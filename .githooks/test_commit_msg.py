@@ -175,6 +175,33 @@ class MakeHooksInstall(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.installed.read_bytes(), HOOK.read_bytes())
 
+    def test_an_identical_hook_that_is_not_executable_is_reinstalled(self):
+        self.installed.write_bytes(HOOK.read_bytes())
+        self.installed.chmod(0o644)
+        result = self.make()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(os.access(self.installed, os.X_OK))
+        self.assertEqual(self.installed.read_bytes(), HOOK.read_bytes())
+
+    def test_a_dangling_symlink_counts_as_a_different_hook(self):
+        self.installed.symlink_to(self.repo / 'missing-target')
+        result = self.make()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('FORCE=1', result.stderr)
+        self.assertTrue(self.installed.is_symlink())
+        self.assertFalse((self.repo / 'missing-target').exists())
+
+    def test_outside_a_git_repository_stops_with_an_error(self):
+        bare = self.repo.parent / 'plain'
+        (bare / '.githooks').mkdir(parents=True)
+        shutil.copy2(HOOK, bare / '.githooks/commit-msg')
+        shutil.copy2(HOOK.parent.parent / 'Makefile', bare / 'Makefile')
+        self.env['GIT_CEILING_DIRECTORIES'] = str(self.repo.parent)
+        result = subprocess.run(['make', '-s', 'hooks'], cwd=bare, env=self.env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('not inside a git repository', result.stderr)
+        self.assertFalse(Path('/hooks/commit-msg').exists())
+
     def test_force_from_the_environment_does_not_count(self):
         self.installed.write_text('#!/bin/sh\necho mine\n')
         self.env['FORCE'] = '1'
