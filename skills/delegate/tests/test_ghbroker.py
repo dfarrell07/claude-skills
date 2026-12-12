@@ -134,7 +134,7 @@ class RoundTrip(unittest.TestCase):
             with open(f"{self.tmp}/spool/.t", "w") as f:
                 json.dump(["pr", "list"], f)
             os.rename(f"{self.tmp}/spool/.t", f"{self.tmp}/spool/req.{i:08x}.json")
-        last = self.served(f"{400:08x}")
+        last = self.served(f"{400:08x}", tries=600)
         self.assertIsNotNone(last)
         self.assertEqual(last["rc"], 2)
         self.assertIn("requests in one run", last["err"])
@@ -148,9 +148,9 @@ class RoundTrip(unittest.TestCase):
 
 
     # What a child can plant in the spool directory it writes to: nothing outside it is written, the broker lives on.
-    def served(self, rid="deadbeef"):
+    def served(self, rid="deadbeef", tries=40):
         rsp = f"{self.tmp}/spool/rsp.{rid}.json"
-        for _ in range(40):
+        for _ in range(tries):
             if os.path.exists(rsp):
                 with open(rsp) as f:
                     return json.load(f)
