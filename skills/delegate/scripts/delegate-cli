@@ -37,7 +37,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate tokens [--json] [--fresh]
       Every account this machine should use: tokens left in each window and when each resets; warns about any that
       should be logged in here and aren't.
-  delegate models                             (what each kind of run gets on each account: model and effort)
+  delegate models [--json]                    (what each kind of run gets on each account: model and effort)
   delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
                [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
@@ -559,7 +559,8 @@ def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=Fals
     own = b.caller()[1]
     ts = [t for t in b.here(b.group_targets(group)) if not left_out(t, own, exclude_agy, exclude_shared, skip)]
     cache = b.load_cache() if careful else know_shared(ts, now, group == "work")
-    return [t for t in cheap_first if t in ts] + [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
+    ready = {r["target"] for r in b.rows([t for t in cheap_first if t in ts], now) if r["verdict"] != "hold"}  # a hold stays held
+    return [t for t in cheap_first if t in ready] + [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
         t for t in ts if not careful and b.spare_possible(t, cache.get(t), now, group == "work")]
 
 
@@ -570,7 +571,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
     account's best model may be far below the work account's. `skip`: targets already tried and failed."""
     want = diverse or 1
     picked, notes, held = [], [], {}
-    hot = first_tier(group, now, exclude_agy, exclude_shared, careful, skip, cheap_first)
+    hot = [t for t in first_tier(group, now, exclude_agy, exclude_shared, careful, skip, cheap_first) if t not in last]
     work = group == "work"
     if work:  # a shared account whose week is on track is left unread (know_shared rereads an old reading)
         cache, own = b.load_cache(), b.caller()[1]
@@ -922,13 +923,18 @@ def own_spare(now, group=None):
             f"Claude model (sonnet if you run on opus, opus if on sonnet)")
 
 
+def kind_settings(kind, effort, env):
+    """-> (tier, effort) of a run. The kind decides; --effort and DELEGATE_EFFORT are undocumented overrides."""
+    tier, kind_effort = KINDS[kind][:2]
+    return tier, effort or env.get("DELEGATE_EFFORT") or kind_effort
+
+
 def cmd_run(a):
     if nested():
         die("not available inside a delegated run; do the task yourself")
     if a.write and not a.in_place:
         die("--write needs --in-place: a snapshot is thrown away")
-    a.tier, kind_effort = KINDS[a.kind][:2]
-    a.effort = a.effort or kind_effort  # --effort is an undocumented override; the kind decides otherwise
+    a.tier, a.effort = kind_settings(a.kind, a.effort, os.environ)
     a.group, auto = resolve_group(a.group, os.getcwd())
     guessed = bool(auto) and LEFT_OUT in auto  # nothing confirmed the content is yours: no other person's account
     if a.chain and not (a.diverse or len(a.target or []) > 1):
@@ -986,7 +992,8 @@ def cmd_run(a):
     else:
         targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, kind=a.kind)
         if not targets:
-            die(no_target(a.group, why_none(a.group, now, exclude_agy, a.write or guessed)), 3)
+            why = why_none(a.group, now, exclude_agy, a.write or guessed)
+            die(no_target(a.group, "; ".join([why] + [n for n in notes if n.startswith("skipped")])), 3)
     if len(set(targets)) == 1 and (a.diverse or 0) < 2:
         instead = own_instead(targets[0], bool(a.target), now, a.group)
         if instead:
@@ -1108,7 +1115,7 @@ def nudge_line(now, alone=True):
     tight, verdict, r, room = got
     where = "; ".join(room) if room else "nothing usable read recently (`delegate where` shows more)"
     return (f"delegate: {tight} ({verdict}, pace {'-' if r is None else f'{r:.2f}'}, 1.00 is on pace). Room: {where}. Send "
-            "panels, reviews, audits and self-contained side tasks through `delegate run --group auto --prompt-file F`"
+            "panels, reviews, audits and self-contained side tasks through `delegate run --group auto --kind review --prompt-file F`"
             " (built-in subagents spend your own pool).")
 
 
@@ -1195,7 +1202,7 @@ def subagent_steer(hook, now):
         finally:
             OFFLINE = False
     pointer = (f"While your own pool is tight, hand self-contained work to other models: write the prompt to a file, "
-               f"`delegate run --group auto --prompt-file F` (`--diverse 2` for a panel, `--write --in-place` for an "
+               f"`delegate run --group auto --kind review --prompt-file F` (`--diverse 2` for a panel, `--write --in-place` for an "
                f"implementation chunk), then `delegate wait DIR`. Room: {'; '.join(room)}.") if room else ""
     pick = None
     if not named and not fork and not (env_model and kind in ENV_FOLLOWS):
@@ -1263,7 +1270,7 @@ def surge_line(now):
         return None
     return (f"delegate SURGE: {', '.join(hot)} will lose most of this week's quota unless used hard before its reset. "
             "Send real work there now: reviews, panels, audits, research and side tasks you would do anyway, through "
-            "`delegate run --group auto --prompt-file F` (it picks a surging account first). "
+            "`delegate run --group auto --kind review --prompt-file F` (it picks a surging account first). "
             "Never invent work to spend it.")
 
 
@@ -1274,7 +1281,7 @@ def spare_line(now):
     if not open_:
         return None
     return (f"delegate: {', '.join(open_)} has quota that would lapse: send reviews, audits, research and other side "
-            "work you would do anyway through `delegate run --group auto --prompt-file F` from a work repository or one of "
+            "work you would do anyway through `delegate run --group auto --kind review --prompt-file F` from a work repository or one of "
             "your own, instead of built-in Opus subagents (those are for a single quick check). Never invent work.")
 
 
