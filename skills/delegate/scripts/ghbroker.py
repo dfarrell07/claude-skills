@@ -12,8 +12,11 @@ Usage: ghbroker.py SPOOL_DIR   (runs until killed; prints nothing)
 import json
 import os
 import re
+import secrets
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 MAX_OUT = 2_000_000
@@ -31,85 +34,155 @@ READ = {
     "label": {"list"},
     "gist": {"view", "list"},
 }
-# Flags that open a browser, post, or take input from the caller's terminal.
-REFUSED_FLAGS = {"--web", "-w", "--comment", "--edit", "--editor"}
-# `gh api` flags that make a request a write, or send a body.
-API_BODY = {"-f", "-F", "--field", "--raw-field", "--input", "-X", "--method"}
+# `gh api` flags that take no value / take a value. Anything else is refused: a flag that sets the method, a body or
+# fields, an input file or another host is how a request becomes a write or sends a file the child cannot read.
+API_PLAIN = {"--paginate", "--slurp", "-i", "--include", "--silent", "--verbose"}
+API_VALUE = {"-q", "--jq", "-t", "--template", "--cache", "-H", "--header"}
+# Flags (of any command) that take a value, so the value is not mistaken for a subcommand.
+REPO_FLAGS = {"-R", "--repo"}
+# Flags that open a browser or edit: `-w`, alone or inside a cluster such as `-cw`.
+REFUSED_FLAGS = {"--web", "--comment", "--edit", "--editor"}
+CLUSTER_W = re.compile(r"-[A-Za-z]*w[A-Za-z]*")
+
+
+def check_api(argv):
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        name, eq, val = tok.partition("=")
+        if tok.startswith("--"):
+            if name in API_PLAIN and not eq:
+                pass
+            elif name in API_VALUE:
+                if not eq:
+                    i += 1
+            elif name == "--method":
+                if not eq:
+                    i += 1
+                    val = argv[i] if i < len(argv) else ""
+                if val.upper() != "GET":
+                    return "gh api is read-only here: GET requests only"
+            else:
+                return f"gh api {name} is not available here (read-only: GET with --jq, --paginate, -i, -H, --cache)"
+        elif tok.startswith("-") and len(tok) > 1:
+            if tok in API_PLAIN:
+                pass
+            elif tok in API_VALUE:
+                i += 1
+            elif tok == "-X":
+                i += 1
+                if i >= len(argv) or argv[i].upper() != "GET":
+                    return "gh api is read-only here: GET requests only"
+            else:
+                return f"gh api {tok} is not available here (read-only: GET with --jq, --paginate, -i, -H, --cache)"
+        else:
+            endpoint = tok.lstrip("/")
+            if "://" in tok or endpoint.split("?")[0].split("/")[0] == "graphql":
+                return "gh api takes a github.com REST path (no URLs, no graphql)"
+        i += 1
+    return None
 
 
 def check(argv):
     """-> None when this gh call only reads, else the reason it is refused."""
-    if not argv or not all(isinstance(a, str) for a in argv):
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) or not argv[0]:
         return "no command"
-    flags = [a.split("=", 1)[0] for a in argv if a.startswith("-")]
-    bad = [f for f in flags if f in REFUSED_FLAGS]
-    if bad:
-        return f"{bad[0]} is not available here"
     cmd = argv[0]
     if cmd.startswith("-"):
         return "start with the gh command (pr, issue, run, api, ...), then its flags"
     if cmd == "api":
-        for i, a in enumerate(argv[1:], 1):
-            flag = a.split("=", 1)[0]
-            if flag in ("-X", "--method"):
-                val = a.split("=", 1)[1] if "=" in a else (argv[i + 1] if i + 1 < len(argv) else "")
-                if val.upper() != "GET":
-                    return "gh api is read-only here: GET requests only"
-            elif flag in API_BODY or re.match(r"^-[fF]\S", a):
-                return "gh api is read-only here: no request bodies or fields"
-        paths = [a for a in argv[1:] if not a.startswith("-")]
-        if any(p.lstrip("/").split("?")[0].split("/")[0] == "graphql" for p in paths):
-            return "gh api graphql is not available here"
-        return None
+        return check_api(argv)
+    for a in argv[1:]:
+        if a.split("=", 1)[0] in REFUSED_FLAGS or CLUSTER_W.fullmatch(a):
+            return f"{a} is not available here"
     if cmd not in READ:
         return f"gh {cmd} is not available here (read-only: {', '.join(sorted(READ) + ['api GET'])})"
     subs = READ[cmd]
     if subs:
-        sub = next((a for a in argv[1:] if not a.startswith("-")), "")
+        sub, i = "", 1
+        while i < len(argv):
+            if argv[i] in REPO_FLAGS:
+                i += 2
+                continue
+            if not argv[i].startswith("-"):
+                sub = argv[i]
+                break
+            i += 1
         if sub not in subs:
             return f"gh {cmd} {sub} is not available here (read-only: {', '.join(sorted(subs))})"
     return None
 
 
-def handle(argv, env):
+def handle(argv, env, cwd):
     why = check(argv)
     if why:
         return {"rc": 2, "out": "", "err": f"gh (delegate): {why}\n"}
     try:
-        p = subprocess.run(["gh", *argv], env=env, capture_output=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+        p = subprocess.run(["gh", *argv], env=env, cwd=cwd, capture_output=True, timeout=TIMEOUT,
+                           stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return {"rc": 124, "out": "", "err": "gh (delegate): timed out\n"}
     return {"rc": p.returncode, "out": p.stdout[:MAX_OUT].decode("utf-8", "replace"),
             "err": p.stderr[:MAX_OUT].decode("utf-8", "replace")}
 
 
+def read_request(path):
+    """The argv in a request file, read without following a link or blocking on a pipe; None when it is not a plain
+    small file."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+            return None
+        with os.fdopen(os.dup(fd)) as f:
+            return json.load(f)
+    finally:
+        os.close(fd)
+
+
+def write_reply(spool, rid, reply):
+    """Write the reply to a fresh file only this process created, then rename it into place: a link or directory the
+    child planted under any name is never written through."""
+    tmp = os.path.join(spool, f".rsp.{secrets.token_hex(8)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(reply, f)
+    try:
+        os.rename(tmp, os.path.join(spool, f"rsp.{rid}.json"))
+    except OSError:
+        os.unlink(tmp)
+
+
 def serve(spool):
     """A request is a file req.ID.json in the spool directory (a directory the child may write: a socket is not
     something every sandbox lets a child connect to); the reply is rsp.ID.json."""
-    env = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}
+    os.closerange(3, 1024)  # nothing inherited from delegate-cli (an account lock, say) stays open here
+    drop = ("DELEGATE_DEPTH", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO", "GH_HOST", "GH_DEBUG")
+    env = {k: v for k, v in os.environ.items() if k not in drop}
     env["GH_PROMPT_DISABLED"] = "1"
     env["GH_NO_UPDATE_NOTIFIER"] = "1"
+    # In the caller's own directory, so `gh pr view 5` finds its repository (gh only reads its git config); else nowhere.
+    cwd = os.environ.get("DELEGATE_GH_CWD", "")
+    cwd = cwd if cwd and os.path.isdir(cwd) else tempfile.gettempdir()
     while True:
-        for name in sorted(os.listdir(spool)):
+        for name in sorted(os.listdir(spool)):  # raises, ending the broker, when the run has removed the spool
             m = re.fullmatch(r"req\.([0-9a-f]{8,32})\.json", name)
             if not m:
                 continue
             req = os.path.join(spool, name)
             try:
-                with open(req) as f:
-                    argv = json.load(f)
-                os.unlink(req)
-                reply = handle(argv, env)
+                argv = read_request(req)
+                reply = handle(argv, env, cwd)
             except Exception as e:  # a bad request never stops the server
                 reply = {"rc": 2, "out": "", "err": f"gh (delegate): {type(e).__name__}\n"}
-                try:
-                    os.unlink(req)
-                except OSError:
-                    pass
-            tmp = os.path.join(spool, f".rsp.{m.group(1)}")
-            with open(tmp, "w") as f:
-                json.dump(reply, f)
-            os.rename(tmp, os.path.join(spool, f"rsp.{m.group(1)}.json"))
+            try:
+                os.unlink(req)
+            except OSError:
+                pass
+            try:
+                write_reply(spool, m.group(1), reply)
+            except OSError:
+                pass
         time.sleep(0.2)
 
 

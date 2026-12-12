@@ -118,14 +118,15 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 Children run in a snapshot of the git repository (tracked and untracked files, no ignored ones; `git diff` shows your
 uncommitted changes), so their edits land there, not in your tree; outside a repository they start in an empty
 directory. A child in a snapshot may work freely there: Claude runs any shell command inside Claude Code's own OS sandbox
-(bubblewrap on Linux, Seatbelt on macOS; without one it keeps a narrow read-only allowlist), Codex writes the snapshot, and
-both can read files anywhere (sibling checkouts) except credential directories (Claude: `~/.ssh`, `~/.config/gh`, the
-Claude, Codex and Gemini config dirs and the like; Codex's own sandbox cannot hide them). So git (log, diff, show, blame,
+(bubblewrap on Linux, Seatbelt on macOS; without one it keeps a narrow read-only allowlist; no settings or hooks file is
+loaded, neither yours nor the repository's), Codex writes the snapshot, and both can read files anywhere (sibling
+checkouts) except credential directories (Claude, shell and Read tool: `~/.ssh`, `~/.config/gh`, the Claude, Codex and
+Gemini config dirs and the like; Codex's own sandbox cannot hide them). So git (log, diff, show, blame,
 fetch, branch, commit with `-s`), builds and tests all run. `git worktree add` is refused inside Claude's sandbox: a
 second checkout is `git clone -q . $TMPDIR/co` (shared objects). `gh` reads (`pr view/diff/list/checks`, `issue view/list`,
 `run view/list`, `api` GET, `search`) work through `scripts/ghshim/gh`, a read-only broker that keeps your login out of the
-child; another person's account gets none. Nothing leaves the machine: `git push` is denied, the snapshot has no remote, Claude's
-sandbox limits the network, no child gets an SSH agent or GitHub token, and nothing a child writes reaches your tree. `--in-place`
+child; another person's account gets none. Nothing leaves the machine: `git push` is denied, the snapshot has no remote, the
+shell has no network (a build that downloads dependencies fails), no child gets an SSH agent or GitHub token, and nothing a child writes reaches your tree. `--in-place`
 runs keep the strict read-only allowlist (git log, diff, show, blame, status, branch; `rgs`, `ls`), and `--write` is unchanged
 (agy always, and `--write` children, can reach other paths; Codex `--write` stays in its working directory). A child with a shell
 could still reach your keyring or Codex/agy's readable config; give them what they need in the prompt or the repository.
