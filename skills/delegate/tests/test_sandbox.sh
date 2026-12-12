@@ -45,6 +45,8 @@ check "claude snapshot: git push denied" "$log" '^Bash\(git push:\*\)$'
 check "claude snapshot: all Bash allowed" "$log" '^Read Grep Glob WebFetch WebSearch Bash$'
 tr '\n' '|' <"$log" >"$log.flat"
 check "claude snapshot: no settings files loaded (the snapshot's own are the repository's)" "$log.flat" '--setting-sources\|\|'
+check "claude snapshot: its own shims stay readable under a denied config dir" "$log" \
+  "\"allowRead\": \\[\"$repo\", \".*/ghshim\", \".*/nodelegate\"\\]"
 check "claude snapshot: no hooks" "$log" '"disableAllHooks": true'
 check "claude snapshot: roots are the checked snapshot" "$log" "\"allowWrite\": \\[\"$repo\", \".*\", \"$repo/.git\"\\]"
 check "claude snapshot: Read tool refused in credential dirs" "$log" "^Read\\(/$tmp/home/.ssh/\\*\\*\\)$"
