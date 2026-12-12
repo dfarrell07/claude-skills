@@ -738,6 +738,8 @@ def snapshot(cwd, rundir):
     os.unlink(env["GIT_INDEX_FILE"])
     wt = f"{rundir}/src"
     git("init", "-q", "--template=", wt, cwd=rundir)  # no template: no hooks
+    for key in ("commit.gpgsign", "tag.gpgsign"):  # no one is there to touch a signing key: commits just work
+        git("config", key, "false", cwd=wt)
     with open(f"{wt}/.git/objects/info/alternates", "w") as f:
         f.write(objects + "\n")
     if os.path.exists(f"{common}/shallow"):  # a shallow clone's history ends where the caller's does

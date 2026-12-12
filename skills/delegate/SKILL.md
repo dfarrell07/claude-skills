@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.36.0
+version: 0.37.0
 argument-hint: "budget | [--kind lookup|review|audit] [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -138,9 +138,11 @@ Gemini config dirs and the like; Codex's own sandbox cannot hide them). So git (
 fetch, branch, commit with `-s`), builds and tests all run. `git worktree add` is refused inside Claude's sandbox: a
 second checkout is `git clone -q . $TMPDIR/co` (shared objects). `gh` reads (`pr view/diff/list/checks`, `issue view/list`,
 `run view/list`, `api` GET, `search`) work through `scripts/ghshim/gh`, a read-only broker that keeps your login out of the
-child; another person's account gets none. Nothing leaves the machine: `git push` is denied, the snapshot has no remote, the
-shell has no network (a build that downloads dependencies fails), no child gets an SSH agent or GitHub token, and nothing a
-child writes reaches your tree. `--in-place` runs keep the strict read-only allowlist (git log, diff, show, blame, status,
+child; another person's account gets none. Nothing is pushed or posted: `git push` is denied, the snapshot starts with no remote, no child
+gets an SSH agent or GitHub token, and nothing a child writes reaches your tree. A Claude child's shell reaches only package
+registries and download hosts (pypi, npm, Go, crates, Maven, GitHub's raw and archive hosts; not github.com itself), so a build can
+fetch its dependencies; package caches go to the run's scratch directory. Commits there are unsigned. A glob that walks `.claude/`
+can hit a placeholder Claude's sandbox leaves there. `--in-place` runs keep the strict read-only allowlist (git log, diff, show, blame, status,
 branch; `rgs`, `ls`), and `--write` is unchanged (agy always, and `--write` children, can reach other paths; Codex `--write`
 stays in its working directory). A child with a shell could still reach your keyring or Codex/agy's readable config; give
 them what they need in the prompt or the repository. agy has no read-only mode, so `--in-place` without `--write` skips it.

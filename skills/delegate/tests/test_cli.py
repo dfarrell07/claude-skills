@@ -473,6 +473,14 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(log.returncode, 0, log.stderr)
         self.assertEqual(len(log.stdout.splitlines()), 1)
 
+    def test_commits_in_the_snapshot_are_unsigned(self):
+        rundir = f"{self.tmp}/run5"
+        os.makedirs(rundir)
+        workdir, _, _ = cli.snapshot(self.repo, rundir)
+        for key in ("commit.gpgsign", "tag.gpgsign"):
+            got = subprocess.run(["git", "-C", workdir, "config", "--local", "--get", key], capture_output=True, text=True)
+            self.assertEqual(got.stdout.strip(), "false", key)
+
     def test_cwd_missing_from_the_snapshot(self):
         os.makedirs(f"{self.repo}/build")  # empty: not in the snapshot
         rundir = f"{self.tmp}/run3"
