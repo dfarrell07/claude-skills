@@ -601,7 +601,7 @@ def parse_agy(out, account="personal", now=None):
             elif left >= 100:  # agy leaves the time blank until the window's first use: a full, unstarted pool
                 reset = (now or datetime.now(timezone.utc)) + window
             else:
-                continue  # no reset time and not full: nothing to pace on
+                reset = None  # shown as unknown; assess() leaves a pool with no reset time out of the pacing
             pools.append(Pool(f"{group} {label}", left, window, reset))
     return pools or no_figures(out)
 
