@@ -337,9 +337,10 @@ quota_re="quota|usage limit|monthly|spend limit|exhaust|hit your|not allowed|not
 transient_re="rate.?limit|overload|temporar|try again|timed? ?out|connection|per.?minute|per.?second"
 refused_models=()
 confirm_refusal() {  # <model>: does the CLI refuse this model for a fixed prompt, in the CLI's own words?
-  local pout=$out.probe perr=$err.probe reply=''
-  run claude -p --no-session-persistence --strict-mcp-config --disable-slash-commands --permission-mode dontAsk \
-    --model "$1" --effort low -- "Reply with exactly: ok" </dev/null >"$pout" 2>"$perr" || true
+  local pout=$out.probe perr=$err.probe reply='' timeout_s=120  # bounded, and capped in money like the run
+  local -a cap=(); [[ -z $max_usd ]] || cap=(--max-budget-usd "$max_usd")
+  run claude -p --no-session-persistence --strict-mcp-config --disable-slash-commands --permission-mode dontAsk --tools "" \
+    ${cap[@]+"${cap[@]}"} --model "$1" --effort low -- "Reply with exactly: ok" </dev/null >"$pout" 2>"$perr" || true
   reply=$({ head -n 1 "$pout" 2>/dev/null; tail -n 2 "$perr" 2>/dev/null; } | grep -iE "^API Error|hit your" | head -c 400 || true)
   rm -f "$pout" "$perr"
   grep -qiE "$quota_re" <<<"$reply" && ! grep -qiE "$transient_re" <<<"$reply"
@@ -350,7 +351,8 @@ for m in "${models[@]}"; do
   if [[ $target == claude:work && -n $m && $m != haiku && -z $model ]]; then
     # Only a reply that looks like the CLI's own error is worth a probe; the probe decides.
     reply=$({ head -n 1 "$out" 2>/dev/null; tail -n 2 "$err" 2>/dev/null; } | grep -iE "^API Error|hit your" | head -c 400 || true)
-    if [[ -n $reply ]] && confirm_refusal "$m"; then
+    # a rate limit or an overload is not worth a probe; neither is an error that does not speak of a quota
+    if grep -qiE "$quota_re" <<<"$reply" && ! grep -qiE "$transient_re" <<<"$reply" && confirm_refusal "$m"; then
       refused_models+=("$m")
     fi
   fi

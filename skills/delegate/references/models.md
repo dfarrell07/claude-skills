@@ -55,8 +55,8 @@ medium effort at most. `--effort` and the caller's `DELEGATE_EFFORT` still overr
 **claude:work** has a monthly quota (a calendar month): while it lasts, Opus and Sonnet may work (Opus answered
 on 2026-12-12; Sonnet was refused on 2026-12-04); once it is used up only Haiku is expected to answer. A refusal of Opus
 or Sonnet is remembered until the 1st of next month (local time) when all three hold: the same model, given a fixed
-one-word prompt (never the task's text), is refused again in the CLI's own words with quota wording; that is not a rate
-limit, an overload or a per-minute quota; and Haiku then answers the task. The run falls through to Haiku. Meanwhile
+short prompt with no tools (never the task's text), is refused again in the CLI's own words with quota wording; that is
+not a rate limit, an overload or a per-minute quota; and Haiku then answers the task. The run falls through to Haiku. Meanwhile
 the account takes lookups first, takes reviews only when nothing else has room, and never takes an audit (the run says
 so when that leaves no target). The refusal is per machine.
 

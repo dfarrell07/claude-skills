@@ -1648,6 +1648,24 @@ class KindPick(unittest.TestCase):
         self.readings([row("claude:work", r=1.0)])
         self.assertEqual(self.pick("audit")[0], [], "no better model anywhere: nothing, not a cheap audit")
 
+    def test_a_held_account_does_not_jump_the_queue_for_a_lookup(self):
+        self.spent = {"claude:work"}
+        self.readings([row("claude:work", "hold", r=0.2, why="behind pace"), row("codex:work", r=1.4),
+                       row("agy:personal", r=1.0)])
+        self.assertNotEqual(self.pick("lookup")[0][:1], ["claude:work"])
+
+    def test_a_surging_account_cannot_bring_it_back_ahead_of_the_others_for_a_review(self):
+        self.spent = {"claude:work"}
+        self.readings([row("claude:work", "surge", r=9), row("codex:work", r=1.4), row("agy:personal", r=1.0)])
+        self.assertEqual(self.pick("review")[0], ["codex:work"])
+
+    def test_an_audit_with_nothing_else_says_why(self):
+        self.spent = {"claude:work"}
+        self.readings([row("claude:work", r=1.0)])
+        got, notes = self.pick("audit")
+        self.assertEqual(got, [])
+        self.assertTrue(any(n.startswith("skipped claude:work") for n in notes), notes)
+
 
 class Kinds(unittest.TestCase):
     def run_cli(self, *args):
