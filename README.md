@@ -71,9 +71,9 @@ quota that would otherwise lapse).
 
 ```text
 delegate budget                       # who has room now and when each pool resets
-delegate run --group personal --diverse 3 --prompt "Review plans/x.md ..."
+delegate run --group personal --kind review --diverse 3 --prompt "Review plans/x.md ..."
 delegate wait <run dir>
-/delegate [--diverse N | --target T ...] [--chain] <task>    # in Claude Code
+/delegate [--kind lookup|review|audit] [--diverse N | --target T ...] [--chain] <task>    # in Claude Code
 ```
 
 ## /peers

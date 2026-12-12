@@ -1478,7 +1478,7 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
             got = self.steer(model=model)
             self.assertEqual(got[0], "note", model)
             self.assertIsNone(got[1], "the input is not rewritten")
-            self.assertIn("delegate run --group auto --prompt-file F", got[2])
+            self.assertIn("delegate run --group auto --kind review --prompt-file F", got[2])
         self.on_pace()
         self.assertIsNone(self.steer(model="opus"), "on pace: nothing to add")
 
@@ -1518,7 +1518,7 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
         self.verdicts["claude:personal"] = ("blocked", None, "week at 2%, under the 5% floor")
         decision, new, why = self.steer(model="opus")
         self.assertEqual((decision, new), ("deny", None))
-        self.assertIn("delegate run --group auto --prompt-file F", why)
+        self.assertIn("delegate run --group auto --kind review --prompt-file F", why)
         self.assertIn("DELEGATE_ALLOW_SUBAGENTS=1", why)
         self.assertEqual(cli.subagent_gate(self.HOOK, NOW), why)
         self.assertIsNone(self.steer(model="haiku"), "a haiku subagent is never refused")
@@ -1666,14 +1666,23 @@ class Kinds(unittest.TestCase):
     def test_the_kind_sets_the_tier_and_effort_and_an_override_wins(self):
         for kind, tier, effort in (("lookup", "cheap", "low"), ("review", "balanced", "medium"), ("audit", "top", "high")):
             self.assertEqual(cli.KINDS[kind][:2], (tier, effort))
+        self.assertEqual(cli.kind_settings("audit", None, {}), ("top", "high"))
+        self.assertEqual(cli.kind_settings("audit", "low", {"DELEGATE_EFFORT": "xhigh"}), ("top", "low"), "the flag wins")
+        self.assertEqual(cli.kind_settings("lookup", None, {"DELEGATE_EFFORT": "high"}), ("cheap", "high"), "then the env")
         self.assertNotIn("--effort", subprocess.run(
             [sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "--help"], capture_output=True, text=True).stdout)
 
     def test_models_prints_each_kind_on_each_target(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.run_cli = lambda *args: subprocess.run(  # no real CLI lists or cache: a bare home
+            [sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args], capture_output=True, text=True,
+            cwd=tempfile.gettempdir(), env={"HOME": home, "PATH": "/usr/bin:/bin"})
         p = self.run_cli("models", "--json")
         self.assertEqual(p.returncode, 0, p.stderr)
         data = json.loads(p.stdout)
         self.assertEqual(data["kinds"]["audit"], {"tier": "top", "effort": "high"})
+        self.assertTrue(data["targets"], "some target is listed")
         for target, row_ in data["targets"].items():
             self.assertEqual(sorted(row_), ["audit", "lookup", "review"], target)
         text = self.run_cli("models").stdout
@@ -2322,6 +2331,7 @@ case "$FAKE_MODE" in
   quota) echo "FAIL $1: You have hit your limit delegate: codex x exited 1" >&2; exit 1 ;;
   timeout) echo "FAIL $1: delegate: codex x exited 124" >&2; exit 1 ;;
   signin) echo "signin failed: $1 (ERROR: 401 Unauthorized)" >&2; exit 1 ;;
+  kind) printf "VERDICT: tier=${DELEGATE_TIER-unset} effort=${DELEGATE_EFFORT-unset}\\n" > "$out" ;;
   question) printf 'Shall I go ahead?\\n' > "$out" ;;
   silent) exit 3 ;;
 esac
@@ -2367,6 +2377,14 @@ esac
         self.assertIn("snapshot=unset", self.run_one("snap")["line"])
         with unittest.mock.patch.dict(os.environ, {"DELEGATE_SNAPSHOT": "1"}):  # never inherited from the caller
             self.assertIn("snapshot=unset", self.run_one("snap")["line"])
+
+    def test_the_runs_tier_and_effort_reach_delegate_sh(self):
+        self.plan.update(tier="top", effort="high")
+        self.assertIn("tier=top effort=high", self.run_one("kind")["line"])
+        with unittest.mock.patch.dict(os.environ, {"DELEGATE_TIER": "cheap"}):  # the caller's own tier is never used
+            self.assertIn("tier=top effort=high", self.run_one("kind")["line"])
+            del self.plan["tier"]
+            self.assertIn("tier=unset", self.run_one("kind")["line"])
 
     def test_a_codex_write_runs_scratch_is_removed(self):
         self.assertTrue(self.run_one("scratch")["ok"])

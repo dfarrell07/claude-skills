@@ -19,10 +19,11 @@ Models are picked at run time, newest first, so delegation follows new releases 
   hours, a failed listing 10 minutes, in `~/.cache/delegate/models.json`.
 - `delegate budget` names models first listed this week. Compare a new Gemini variant against the default on one real
   task before adding it to `PREFER`; Codex and Claude rank their own.
-- A panel slot that repeats a family (`delegate run` sets `DELEGATE_RUNG` to the number of earlier slots in its
-  family) starts at the list's next model, wrapping around, so two Gemini slots run neon and hydrogen. A model whose
-  own limit (a pool for that model only) reads as on hold or blocked goes last (`DELEGATE_AVOID_MODELS`). The model
-  that answered is recorded in the run's status and `runs.jsonl`; `delegate report` counts runs per account and model.
+- A panel slot that repeats a family gets the same tier's model again (`delegate run` always sets a tier, so the old
+  `DELEGATE_RUNG` rotation applies only to a bare `delegate.sh` call): `--diverse` takes different families, which is
+  the second opinion a panel is for. A model whose own limit (a pool for that model only) reads as on hold or blocked
+  goes last (`DELEGATE_AVOID_MODELS`). The model that answered is recorded
+  in the run's status and `runs.jsonl`; `delegate report` counts runs per account and model.
 - If listing fails, delegate.sh uses the static lists in its `case $tool:$account` block. `DELEGATE_MODEL` bypasses
   all of this and uses only that model. Shared accounts always get their fixed cheap defaults.
 
@@ -49,13 +50,15 @@ Per tool, a tier is:
 A tier a target lacks takes the nearest lower tier's model (else the nearest higher). A model the account refuses falls
 through to the tiers below it (an audit that cannot have the top model runs the balanced one, and says which in the run's
 status). The shared `claude:personal2` is capped at balanced and medium. A work account behind pace on its budget runs at
-medium effort at most. `--effort` and `DELEGATE_EFFORT` still override the effort (undocumented, kept for one release).
+medium effort at most. `--effort` and the caller's `DELEGATE_EFFORT` still override the effort (undocumented, kept for one release).
 
-**claude:work** has a monthly quota (a calendar month): while it lasts, Opus and Sonnet work (measured 2026-12-12);
-once it is used up only Haiku is allowed, and Haiku is then effectively unlimited. A refusal of Opus or Sonnet (a quota
-or access error from the CLI, not a rate limit or an overload) is remembered until the 1st of next month and the run
-falls through to Haiku. Meanwhile the account takes lookups first, takes reviews only when nothing else has room, and
-never takes an audit that a better model elsewhere could. The refusal is per machine.
+**claude:work** has a monthly quota (a calendar month): while it lasts, Opus and Sonnet may work (Opus answered
+on 2026-12-12; Sonnet was refused on 2026-12-04); once it is used up only Haiku is expected to answer. A refusal of Opus
+or Sonnet is remembered until the 1st of next month (local time) when all three hold: the same model, given a fixed
+one-word prompt (never the task's text), is refused again in the CLI's own words with quota wording; that is not a rate
+limit, an overload or a per-minute quota; and Haiku then answers the task. The run falls through to Haiku. Meanwhile
+the account takes lookups first, takes reviews only when nothing else has room, and never takes an audit (the run says
+so when that leaves no target). The refusal is per machine.
 
 Effort, not a bigger model, is the other knob; on a trivial prompt high effort changed nothing measurable (codex:work,
 2026-10-27).

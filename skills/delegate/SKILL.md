@@ -16,7 +16,7 @@ path under `~/.claude/plugins/cache` (a session keeps the cached copy it started
 Only without `delegate` on PATH use `"$SKILL_DIR/scripts/delegate-cli"` (`SKILL_DIR` is the directory containing
 this file). `delegate --help` is the full usage.
 
-If invoked with `budget`: run `delegate budget` and show its output. If invoked with a task: choose `--group`, write
+If invoked with `budget`: run `delegate budget` and show its output. If invoked with a task: choose `--group` and `--kind`, write
 the prompt, `delegate run`, then `delegate wait`, and report the verdicts and result paths, not the answers. Otherwise
 use this as reference while working.
 
@@ -94,7 +94,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   falls through to the tier below. `claude:personal2` and `codex:personal` never take the top tier.
 - **claude:work has a monthly quota**: Opus and Sonnet work until it is used up, then only Haiku. A refusal is remembered
   until the 1st of next month and the run falls back to Haiku. In that state it takes lookups first, reviews last, and
-  no audit while a better model exists elsewhere.
+  no audit.
 - **A work account behind pace** runs at medium effort at most, whatever the kind says (`low` stays). A run on it
   alone (named, or a picked org-billed account) exits 3 while your own Claude pool is not behind pace: spawn a
   built-in subagent (opus for review, sonnet for implementation) instead. A `--diverse` panel still includes it.
@@ -122,7 +122,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   personal use is leaving to lapse (`spare`). Details: [references/accounts.md](references/accounts.md).
 - **Surge** (verdict `surge`, a `SURGE` line in `budget`): one of your own accounts whose week would lapse unused at
   normal pace. It is picked first and used hard (each 5h window down to 5%). When you see it, send the real reviews,
-  panels, audits and side tasks you would do anyway through `delegate run --group auto` now, instead of built-in
+  panels, audits and side tasks you would do anyway through `delegate run --group auto --kind ...` now, instead of built-in
   subagents; never invent work to spend it. Details:
   [references/accounts.md](references/accounts.md#surge-use-it-or-lose-it).
 - `--target` names targets explicitly (at most 6; repeat one to run it twice); a named target is tried even when

@@ -82,7 +82,7 @@ case $kind:$account in
 # These lists are fallbacks: models.py picks the newest models each account lists (Claude: aliases that track releases).
   agy-claude:*) dmodels="claude-opus-5-5 claude-sonnet-5-5" deffort=medium; dtimeout=3000 ;;  # agy's Claude/GPT pools
   agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=3000 ;;  # both draw on the Gemini pools
-  codex:work)  dmodels="gpt-6.2-astra gpt-5.6-luna" deffort=medium ;;  # org-billed: --effort high for audits
+  codex:work)  dmodels="gpt-6.2-astra gpt-5.6-luna" deffort=medium ;;  # org-billed
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="sonnet haiku"             deffort=medium ;;  # monthly quota: haiku alone once it is spent
   claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=900 ;;  # shared: short and capped
@@ -135,7 +135,8 @@ unset DELEGATE_SHARED_OK DELEGATE_TIER
 # A CLI that is not installed is not a failed run of it: say so (delegate-cli then tries another target, and the
 # account is not held as logged out).
 command -v "$tool" >/dev/null || { echo "FAIL $target: $tool is not installed (not on PATH)" >&2; exit 127; }
-if [[ -z $model && -z $shared && ( $tool != claude || -n $tier ) ]]; then
+# A shared account's own lists are never read; Claude's are static aliases, so a tier resolves there (capped by models.py).
+if [[ -z $model && ( -z $shared || ( $tool == claude && -n $tier ) ) && ( $tool != claude || -n $tier ) ]]; then
   # The tier's model and the tiers below it, or the newest models the account lists; then the static list. Models the
   # account refused are left out (models.py: a week; claude:work, until its monthly quota resets).
   # shellcheck disable=SC2086  # the static list is space-separated words
@@ -327,23 +328,39 @@ ok='' loggedout='' timedout=''
 # unknown model as for an unsupported effort, so its own model list decides instead (models.py).
 denied_re="model is not supported|model_not_found|does not have access to (the )?model|model .{0,60}does not exist"
 # claude:work has a monthly quota: Sonnet and Opus work until it is spent, then only Haiku answers. A refusal of a
-# better model (the CLI's own "API Error" or "hit your" reply, not a rate limit or an overload) is remembered until the
-# month resets (models.py), and the run falls through to Haiku.
-quota_re="quota|usage limit|monthly|spend|budget|credit|exhaust|hit your|not allowed|not permitted|permission|access|not.found|does not exist"
-transient_re="rate.?limit|overload|temporar|try again|timed? ?out|connection"
+# better model is remembered until the month resets (models.py) and the run falls through to Haiku. It is remembered
+# only when all three hold, so a transient fault, an IAM problem or text a model wrote cannot lock a model out:
+#  1. the same model, asked a fixed one-word prompt (never the task's text), is refused again with quota wording;
+#  2. that reply is not a rate limit, an overload or a per-minute quota;
+#  3. Haiku then answers the task, so the account itself works.
+quota_re="quota|usage limit|monthly|spend limit|exhaust|hit your|not allowed|not permitted|does not have access|not available"
+transient_re="rate.?limit|overload|temporar|try again|timed? ?out|connection|per.?minute|per.?second"
+refused_models=()
+confirm_refusal() {  # <model>: does the CLI refuse this model for a fixed prompt, in the CLI's own words?
+  local pout=$out.probe perr=$err.probe reply=''
+  run claude -p --no-session-persistence --strict-mcp-config --disable-slash-commands --permission-mode dontAsk \
+    --model "$1" --effort low -- "Reply with exactly: ok" </dev/null >"$pout" 2>"$perr" || true
+  reply=$({ head -n 1 "$pout" 2>/dev/null; tail -n 2 "$perr" 2>/dev/null; } | grep -iE "^API Error|hit your" | head -c 400 || true)
+  rm -f "$pout" "$perr"
+  grep -qiE "$quota_re" <<<"$reply" && ! grep -qiE "$transient_re" <<<"$reply"
+}
 for m in "${models[@]}"; do
   if launch "$m"; then ok=1; break; fi
   [[ -z $loggedout && -z $timedout ]] || break
   if [[ $target == claude:work && -n $m && $m != haiku && -z $model ]]; then
-    reply=$({ head -n 1 "$out" 2>/dev/null; tail -n 2 "$err" 2>/dev/null; } | grep -iE "API Error|hit your" | head -c 400 || true)
-    if grep -qiE "$quota_re" <<<"$reply" && ! grep -qiE "$transient_re" <<<"$reply"; then
-      python3 -I "$here/models.py" --record "$target" "$m" denied 2>/dev/null || true
+    # Only a reply that looks like the CLI's own error is worth a probe; the probe decides.
+    reply=$({ head -n 1 "$out" 2>/dev/null; tail -n 2 "$err" 2>/dev/null; } | grep -iE "^API Error|hit your" | head -c 400 || true)
+    if [[ -n $reply ]] && confirm_refusal "$m"; then
+      refused_models+=("$m")
     fi
   fi
   if [[ $tool == codex && -n $m && -z $model ]] && grep '^ERROR:' "$err" 2>/dev/null | tail -n 1 | grep -qE "$denied_re"; then
     python3 -I "$here/models.py" --record "$target" "$m" denied 2>/dev/null || true
   fi
 done
+if [[ -n $ok && ${m:-} == haiku && ${#refused_models[@]} -gt 0 ]]; then
+  for r in "${refused_models[@]}"; do python3 -I "$here/models.py" --record "$target" "$r" denied 2>/dev/null || true; done
+fi
 [[ -z $ok || -n $model || -n $shared ]] ||
   python3 -I "$here/models.py" --record "$target" "${m:-}" ok 2>/dev/null || true
 if [[ -z $ok ]]; then
