@@ -70,7 +70,8 @@ if [[ -n $snap ]]; then
 fi
 unset DELEGATE_SNAPSHOT
 [[ -z $shared ]] || model=''  # a shared account always runs its default model
-[[ -z $shared || ! $effort =~ ^(high|xhigh|max)$ ]] || effort=medium  # and no more than medium effort
+lapse=''; [[ -z $shared || ${DELEGATE_SHARED_LAPSE:-} != 1 ]] || lapse=1  # set by delegate run when its week lapses
+[[ -z $shared || -n $lapse || ! $effort =~ ^(high|xhigh|max)$ ]] || effort=medium  # and no more than medium effort
 [[ -z $effort || $effort =~ ^(low|medium|high|xhigh|max)$ ]] || { echo "bad DELEGATE_EFFORT: $effort" >&2; exit 2; }
 unsupported() { echo "unsupported: $target ($1)" >&2; exit 2; }
 # The install itself is broken (not this account): delegate-cli must not move to another account or hold this one.
@@ -96,8 +97,9 @@ kill_grace=${DELEGATE_KILL_GRACE:-30}
 max_usd=''
 if [[ -n $shared || $target == claude:work ]]; then
   # The cap can only go down: at most $1 on another person's account, $3 on the org's.
-  [[ -n $shared ]] && cap=1 || cap=3
-  [[ -z $shared ]] || ((timeout_s <= ${dtimeout})) || timeout_s=$dtimeout
+  cap=3; [[ -z $shared ]] || cap=1  # the cap can only go down; a shared week that lapses: $5 and the long timeout
+  [[ -z $lapse ]] || cap=5
+  if [[ -n $shared ]]; then limit_s=$dtimeout; [[ -z $lapse ]] || limit_s=1800; ((timeout_s <= limit_s)) || timeout_s=$limit_s; fi
   max_usd=$cap usd=${DELEGATE_MAX_USD:-$cap}
   [[ $usd =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$usd" -v c="$cap" 'BEGIN { exit !(v > 0 && v <= c) }' && max_usd=$usd
 fi

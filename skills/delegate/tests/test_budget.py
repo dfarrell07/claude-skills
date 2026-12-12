@@ -139,8 +139,7 @@ class Shared(unittest.TestCase):
         self.assertEqual(b.shared_assess([week(45, b.WEEK / 2)], NOW)[0], "spare")    # 55% used: behind the 65% line
         self.assertEqual(b.shared_assess([week(30, b.WEEK / 2)], NOW)[0], "ok")       # 70%: up to 10 points over the line
         self.assertEqual(b.shared_assess([week(24, b.WEEK / 2)], NOW)[0], "blocked")  # 76% > the 75% share
-        for left in (timedelta(days=1), H):
-            self.assertEqual(b.shared_assess([week(4, left)], NOW)[0], "blocked")     # the owner keeps 5%
+        self.assertEqual(b.shared_assess([week(4, timedelta(days=3))], NOW)[0], "blocked")  # the owner keeps 5%
 
     def test_fails_closed_without_a_weekly_reading(self):
         self.assertEqual(b.shared_assess([], NOW)[0], "blocked")
@@ -159,7 +158,7 @@ class Shared(unittest.TestCase):
         self.assertEqual(b.shared_assess([sonnet], NOW)[0], "blocked")  # an account-wide week is still required
 
     def test_each_weekly_window_against_its_own_week(self):
-        late = week(60, timedelta(days=1))  # 40% used, 6 days in: cap 85%
+        late = week(60, timedelta(days=3))  # 40% used, 4 days in: well under its cap
         sonnet = b.Pool("week sonnet", 65, b.WEEK, NOW + b.WEEK - H, "sonnet")  # just reset: 35% > its 25% cap
         self.assertEqual(b.shared_assess([late, sonnet], NOW)[0], "blocked")
         unreset = b.Pool("week sonnet", 99, b.WEEK, None, "sonnet")
@@ -270,11 +269,28 @@ class Shared(unittest.TestCase):
 
     def test_a_quiet_week_is_spare_for_work_and_one_on_the_line_never(self):
         self.assertEqual(b.shared_assess([self.used(2)], self.MON + H, work=True)[0], "blocked", "start: personal first")
-        for day in range(1, 7):
+        for day in range(1, 6):  # (the last 36 hours lapse: test_the_last_day_is_burned_down_to_the_owners_margin)
             when, x = self.at(day, 12), (self.at(day, 12) - self.MON) / b.WEEK
             self.assertEqual(b.shared_assess([self.used(2)], when, work=True)[0], "spare", day)
             busy = b.total_line(x, b.SHARED_TOP) + 1  # personal projects keep it on the plan
             self.assertEqual(b.shared_assess([self.used(busy)], when, work=True)[0], "blocked", day)
+
+    def test_the_last_day_is_burned_down_to_the_owners_margin(self):
+        """A week resetting within 36 hours lapses: work or personal content may use each 5h window down to 5% left,
+        whatever the week's own caps and the owner's activity, and is picked first ("spare")."""
+        wk = lambda used, hours: b.Pool("week", 100 - used, b.WEEK, self.at(6, 12) + timedelta(hours=hours))
+        for work in (False, True):
+            verdict, _, why = b.shared_assess([wk(5, 20)], self.at(6, 12), work=work)
+            self.assertEqual(verdict, "spare")
+            self.assertTrue(why.startswith("shared lapse"), why)
+            self.assertEqual(b.shared_assess([wk(96, 20)], self.at(6, 12), work=work)[0], "spare", "past every cap")
+            five_ = lambda left: b.Pool("5h", left, b.H5, self.at(6, 12) + 3 * H)
+            self.assertEqual(b.shared_assess([five_(40), wk(5, 20)], self.at(6, 12), work=work)[0], "spare", "owner busy")
+            verdict, _, why = b.shared_assess([five_(4), wk(5, 20)], self.at(6, 12), work=work)
+            self.assertEqual(verdict, "blocked")
+            self.assertIn("keeping 5%", why)
+        self.assertEqual(b.shared_assess([wk(96, 40)], self.at(6, 12))[0], "blocked", "40 hours out: the caps hold")
+        self.assertEqual(b.shared_assess([wk(100, 20)], self.at(6, 12))[0], "blocked", "nothing left")
 
     def test_a_shared_week_about_to_reset_takes_no_run(self):
         week_ = b.Pool("week", 98, b.WEEK, self.at(5) + timedelta(minutes=10))
