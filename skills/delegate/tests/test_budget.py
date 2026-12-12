@@ -792,6 +792,8 @@ class Parsers(unittest.TestCase):
         self.assertEqual([p.name for p in pools], ["Gemini week", "Claude/GPT week", "Claude/GPT 5h"])
         self.assertEqual([p.name for p in pools if b.unstarted(p, NOW)], ["Claude/GPT week", "Claude/GPT 5h"])
         self.assertTrue(b.kicks("agy", pools, NOW, family="claude"))
+        part = b.parse_agy("A models\tWeekly Limit Remaining\t40%\t\n", now=NOW)  # partly used, no time: kept, unknown reset
+        self.assertEqual([(p.name, p.left, p.reset) for p in part], [("A models week", 40.0, None)])
 
     def test_agy_logged_out(self):
         hint = b.parse_agy(fixture("agy-loggedout.txt"), "personal2")
