@@ -217,7 +217,7 @@ class Shared(unittest.TestCase):
         fri_week = b.Pool("week", 100, b.WEEK, friday_start + b.WEEK)
         mon_week = self.used(0)
         x_day4 = lambda w, now: b.catch_up_line(w, now)
-        self.assertGreater(x_day4(mon_week, self.MON + 4 * timedelta(days=1)), 40)
+        self.assertGreater(x_day4(mon_week, self.MON + 4 * timedelta(days=1)), 50)
         self.assertEqual(b.catch_up_line(fri_week, friday_start), 0)
 
     def test_a_week_left_this_late_is_work_content_from_before_it_cannot_be_spent(self):
@@ -239,6 +239,22 @@ class Shared(unittest.TestCase):
                     used += 6
             self.assertGreater(used, 60, start_day)
 
+    def test_a_quiet_week_work_spends_at_full_rate_still_ends_high_and_opens_late(self):
+        """The catch-up line trades how early work may start against how much of a quiet week it uses: work spending a
+        working hour's 1.5% whenever it is behind the line must end at 55% or more, and stay under 20% on Tuesday."""
+        start = self.MON + timedelta(hours=0)
+        reset = start + b.WEEK
+        used, tuesday = 0.0, None
+        for h in range(168):
+            now = start + timedelta(hours=h)
+            line = b.work_line(b.Pool("week", 100 - used, b.WEEK, reset), now)
+            if now.weekday() == 1 and now.hour == 12:
+                tuesday = line
+            if now.weekday() < 5 and 8 <= now.hour < 18 and used < line:
+                used = min(used + b.WORK_PCT_PER_HOUR, line + b.WORK_PCT_PER_HOUR)
+        self.assertGreaterEqual(used, 55)
+        self.assertLess(tuesday, 20)
+
     def test_work_gets_only_what_is_behind_the_line(self):
         when = self.at(5)
         line = round(b.work_line(self.used(0), when))
@@ -254,9 +270,7 @@ class Shared(unittest.TestCase):
 
     def test_a_quiet_week_is_spare_for_work_and_one_on_the_line_never(self):
         self.assertEqual(b.shared_assess([self.used(2)], self.MON + H, work=True)[0], "blocked", "start: personal first")
-        # Tuesday: the share is still small and the working hours left could spend the week, so personal use goes first
-        self.assertEqual(b.shared_assess([self.used(2)], self.at(1, 12), work=True)[0], "blocked", "Tuesday")
-        for day in range(2, 7):
+        for day in range(1, 7):
             when, x = self.at(day, 12), (self.at(day, 12) - self.MON) / b.WEEK
             self.assertEqual(b.shared_assess([self.used(2)], when, work=True)[0], "spare", day)
             busy = b.total_line(x, b.SHARED_TOP) + 1  # personal projects keep it on the plan
@@ -942,7 +956,12 @@ class Parsers(unittest.TestCase):
         self.assertTrue(b.parse_claude_probe('{"type":"result","is_error":true,"result":"API Error: 529"}')
                         .startswith("error: API Error"))
         # personal2 is optional: with no home here it is not set up, and no probe runs
-        self.assertEqual(b.claude("personal2", NOW), "not set up (~/.claude-per2 missing)")
+        home, b.HOME = b.HOME, tempfile.mkdtemp()  # a machine that has a real ~/.claude-per2 must not probe it here
+        try:
+            self.assertEqual(b.claude("personal2", NOW), "not set up (~/.claude-per2 missing)")
+        finally:
+            shutil.rmtree(b.HOME)
+            b.HOME = home
 
 
 class AgyClaude(unittest.TestCase):

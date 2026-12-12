@@ -1469,7 +1469,7 @@ MODEL_MARK = "delegate-model: "  # delegate.sh's line naming the model that answ
 
 def run_one(rundir, i, target, prompt_file, plan):
     env = {k: v for k, v in os.environ.items()
-           if k not in ("DELEGATE_SHARED_OK", "DELEGATE_WRITE", "DELEGATE_SNAPSHOT", "DELEGATE_GH_CWD")
+           if k not in ("DELEGATE_SHARED_OK", "DELEGATE_WRITE", "DELEGATE_SNAPSHOT", "DELEGATE_GH_CWD", "DELEGATE_EFFORT")
            and not (k == "DELEGATE_MODEL" and not plan.get("keep_model"))}
     if plan["write"]:
         env["DELEGATE_WRITE"] = "1"

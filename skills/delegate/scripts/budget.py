@@ -123,8 +123,9 @@ WORK_SHARE_RISE = 3.0  # c: work's share of the line is (e^(c x) - 1) / (e^c - 1
 WINDOW_WEEK_PCT = 15  # percent of the week one whole 5h window can spend: the most any window can add
 WORK_HOURS = (8, 18)  # local weekday hours work content runs in: the catch-up line counts only these
 WORK_PCT_PER_HOUR = 1.5  # percent of the week a working hour can spend: a 5h window's 60% of 15% over its 5h is 1.8, less the idle hours: 1.5
-SHARED_FEASIBLE = 2.0  # the catch-up line keeps what is left within this many times what the working hours can spend (the
-# owner's own use and the 5h cap mean they rarely spend it all: at 1.0 work held about 98% of the spare by Thursday)
+SHARED_FEASIBLE = 1.25  # the catch-up line keeps what is left within this many times what the working hours can spend.
+# Quiet week, work spending at full rate: at 1.0 the line is 25% on Tuesday and 55% on Thursday and the week ends at 73%;
+# at 1.25, 13% and 51%, ending at 60%; at 2.0, 2% and 36%, ending at 39-54%. A tuning choice: later opening, less used.
 SHARED_PROBE_MAX_AGE = 120  # seconds: a shared account's reading is reused this long, and older ones read as stale
 SHARED_RUN_REUSE = 30  # seconds: right before a run starts, a reading this fresh is not taken again
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
@@ -1027,13 +1028,14 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
                         **({"last": last} if keep else {}),
                         **({"by_run": True} if TARGETS[t].shared else {}),  # only a run probes a shared one
                         **({"probe": PROBE_STATS[key]} if key in PROBE_STATS else {})}  # cost and time of the request
-        latest = load_cache()  # another process may have written while these were being read
-        for t in want:
-            hold = (latest.get(t) or {}).get("hold_until")
-            if not hold or hold == holds[t]:  # a new hold means a run failed to sign in meanwhile: keep that
-                latest[t] = cache[t]
-        cache = latest
-        save_cache(cache)
+        with cache_locked():
+            latest = load_cache()  # another process may have written while these were being read
+            for t in want:
+                hold = (latest.get(t) or {}).get("hold_until")
+                if not hold or hold == holds[t]:  # a new hold means a run failed to sign in meanwhile: keep that
+                    latest[t] = cache[t]
+            cache = latest
+            save_cache(cache)
         for t in want:
             got = from_json(cache[t]["pools"])
             family = TARGETS[t].family
