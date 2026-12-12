@@ -289,6 +289,14 @@ class Shared(unittest.TestCase):
             verdict, _, why = b.shared_assess([five_(4), wk(5, 20)], self.at(6, 12), work=work)
             self.assertEqual(verdict, "blocked")
             self.assertIn("keeping 5%", why)
+        later = b.Pool("week sonnet", 5, b.WEEK, self.at(6, 12) + 3 * 24 * H, "sonnet")  # its own week does not lapse
+        verdict, _, why = b.shared_assess([wk(5, 20), later], self.at(6, 12))
+        self.assertEqual(verdict, "blocked")
+        self.assertIn("does not lapse", why)
+        opus_ = b.Pool("week opus", 50, b.WEEK, self.at(6, 12) + 3 * 24 * H, "opus")
+        self.assertIn("does not lapse", b.shared_assess([wk(5, 20), opus_], self.at(6, 12))[2])
+        sonnet_ = b.Pool("week sonnet", 50, b.WEEK, self.at(6, 12) + 20 * H, "sonnet")  # lapsing too
+        self.assertEqual(b.shared_assess([wk(5, 20), sonnet_], self.at(6, 12))[0], "spare")
         self.assertEqual(b.shared_assess([wk(96, 40)], self.at(6, 12))[0], "blocked", "40 hours out: the caps hold")
         self.assertEqual(b.shared_assess([wk(100, 20)], self.at(6, 12))[0], "blocked", "nothing left")
 

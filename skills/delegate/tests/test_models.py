@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
@@ -220,6 +221,14 @@ class Kinds(Base):
         self.assertEqual(dict(m.matrix(["codex:work"], T))["codex:work"],
                          {"lookup": ("gpt-6-luna", "low"), "review": ("gpt-6.2-sol", "medium"),
                           "audit": ("gpt-6.3-astra", "high")})
+
+    def test_a_lapsing_shared_week_lifts_the_cap_only_with_the_flag(self):
+        self.assertEqual(self.models("claude:personal2", "audit")[0], "sonnet")
+        with mock.patch.dict(os.environ, {"DELEGATE_SHARED_LAPSE": "1"}):
+            self.assertEqual(self.models("claude:personal2", "audit")[0], "opus")
+            self.assertEqual(self.models("codex:personal", "audit")[0], "gpt-6-luna")  # nothing else is lifted
+        with mock.patch.dict(os.environ, {"DELEGATE_SHARED_LAPSE": "0"}):
+            self.assertEqual(self.models("claude:personal2", "audit")[0], "sonnet")
 
     def test_a_refused_model_falls_through_to_the_tiers_below(self):
         self.assertEqual(self.models("codex:work", "audit"), ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"])
