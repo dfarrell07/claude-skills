@@ -126,12 +126,12 @@ fetch, branch, commit with `-s`), builds and tests all run. `git worktree add` i
 second checkout is `git clone -q . $TMPDIR/co` (shared objects). `gh` reads (`pr view/diff/list/checks`, `issue view/list`,
 `run view/list`, `api` GET, `search`) work through `scripts/ghshim/gh`, a read-only broker that keeps your login out of the
 child; another person's account gets none. Nothing leaves the machine: `git push` is denied, the snapshot has no remote, the
-shell has no network (a build that downloads dependencies fails), no child gets an SSH agent or GitHub token, and nothing a child writes reaches your tree. `--in-place`
-runs keep the strict read-only allowlist (git log, diff, show, blame, status, branch; `rgs`, `ls`), and `--write` is unchanged
-(agy always, and `--write` children, can reach other paths; Codex `--write` stays in its working directory). A child with a shell
-could still reach your keyring or Codex/agy's readable config; give them what they need in the prompt or the repository.
-agy has no read-only mode, so `--in-place` without `--write` skips it. Children cannot delegate again. Runs are logged
-without prompts to `~/.cache/delegate/runs.jsonl`.
+shell has no network (a build that downloads dependencies fails), no child gets an SSH agent or GitHub token, and nothing a
+child writes reaches your tree. `--in-place` runs keep the strict read-only allowlist (git log, diff, show, blame, status,
+branch; `rgs`, `ls`), and `--write` is unchanged (agy always, and `--write` children, can reach other paths; Codex `--write`
+stays in its working directory). A child with a shell could still reach your keyring or Codex/agy's readable config; give
+them what they need in the prompt or the repository. agy has no read-only mode, so `--in-place` without `--write` skips it.
+Children cannot delegate again. Runs are logged without prompts to `~/.cache/delegate/runs.jsonl`.
 
 ## When delegating pays
 
