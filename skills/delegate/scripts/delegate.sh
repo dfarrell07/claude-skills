@@ -252,7 +252,7 @@ $prompt"
       # Its own login dir, the snapshot and scratch (any of which may sit under a hidden dir), and delegate's own shims
       # (gh, nobrowser), which may live under a hidden config dir (the plugin's).
       rdir=$(realpath -- "$dir"); rhere=$(realpath -- "$here")
-      box+=(--bind "$snap" "$snap" --bind "$ctmp" "$ctmp" --bind "$rdir" "$dir" --ro-bind "$rhere" "$here")
+      box+=(--bind "$snap" "$snap" --bind "$ctmp" "$ctmp" --bind "$rdir" "$rdir" --ro-bind "$rhere" "$rhere")
     fi
     TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run ${box[@]+"${box[@]}"} agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
   codex)

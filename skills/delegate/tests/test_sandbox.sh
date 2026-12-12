@@ -133,5 +133,10 @@ if [[ $(uname -s) != Darwin ]] && /usr/bin/bwrap --ro-bind / / --unshare-user tr
     '^runtime=hidden$' 'reachable|home=writable|snapshot=readonly|login=readonly'
   check "agy in real bwrap: credential dir empty" "$tmp/out-real" '^ssh=hidden$'
   [[ ! -e $tmp/home/escape ]] || { echo "FAIL agy escaped to the home dir"; fail=1; }
+  # a login dir that is a symlink: bound at its target, still writable through the link
+  rm -rf "$tmp/home/.gemini"; mkdir "$tmp/gemini-real"; ln -s "$tmp/gemini-real" "$tmp/home/.gemini"
+  (cd "$repo" && DELEGATE_TIMEOUT=30 DELEGATE_SNAPSHOT="$repo" bash "$root/skills/delegate/scripts/delegate.sh" agy:personal \
+    "$tmp/prompt" "$tmp/out-link" >/dev/null 2>&1) || true
+  check "agy in real bwrap: symlinked login dir stays writable" "$tmp/out-link" '^login=writable$' 'login=readonly'
 fi
 exit "$fail"
