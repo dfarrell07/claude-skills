@@ -75,11 +75,13 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   (percent used; `--resets` if the month does not end on the 1st). Used faster than the month passes, the account is
   on `hold`: work content goes to your own personal accounts first (a `--write` or high-effort run keeps work accounts
   first). While a Claude session's own pool has the most headroom (pace 0.8 or better), `nudge` and the panel note
-  tell it to use built-in Opus subagents, and it does not count as tight. A figure is judged as of when it was taken
-  and nothing refreshes it: record a newer one to release the account.
+  tell it to use built-in Opus subagents (beside a spare-account line, only to leave the account out), and it does
+  not count as tight. A figure is judged as of when it was taken and nothing refreshes it: record a newer one to
+  release the account.
 - **Machine token report**: `delegate tokens` shows every account expected here (each window's percent left and
   reset, a recorded work month, and for each week where it stands against the front-loaded plan: on plan, ahead, or
-  behind and lapsing unless used, with the percent a day that finishes it) and warns about missing logins;
+  under-used and lapsing unless used, with the percent a day that finishes it; a `Weeks:` line totals them) and warns about
+  missing logins;
   laptop-setup installs `token-stats` as an alias for it.
 - **Work content** goes to the work accounts first, then to personal accounts (on a personal machine, which has no
   work accounts, only those): your own and, on a personal machine, the shared `claude:personal2` while it has spare

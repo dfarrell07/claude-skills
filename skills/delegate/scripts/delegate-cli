@@ -1705,19 +1705,19 @@ def plan_note(pl):
     """-> the tail of a weekly pool's line: where it stands against the front-loaded line, or ''."""
     if not pl or pl["state"] == "unstarted":
         return ""
-    gap = {"on": "on plan", "ahead": "ahead", "behind": "behind, lapses unless used"}[pl["state"]]
-    return f"  {pl['used']}% used, plan {pl['line']}%: {gap} ({pl['per_day']}%/day)"
+    gap = {"on": "on plan", "ahead": "ahead", "behind": f"under-used, lapses unless used ({pl['per_day']}%/day finishes it)"}
+    return f"  {pl['used']}% used, plan {pl['line']}%: {gap[pl['state']]}"
 
 
 def plan_summary(accounts, now):
-    """-> one line: how many accounts' weeks are on plan, ahead of it, or behind it (naming the ones behind)."""
+    """-> one line: how many accounts' weeks are on plan, ahead of it, or under-used against it (naming those)."""
     got = {"on": [], "ahead": [], "behind": []}
     for x in accounts:
         states = [pl for pl in (b.plan(p, now) for p in x["pools"]) if pl and pl["state"] in got]
         if states:  # the week with the most left decides
             got[max(states, key=lambda pl: pl["line"] - pl["used"])["state"]].append(x["target"])
     behind = got["behind"]
-    return (f"Weeks: {len(got['on'])} on plan, {len(got['ahead'])} ahead of it, {len(behind)} behind"
+    return (f"Weeks: {len(got['on'])} on plan, {len(got['ahead'])} ahead of it, {len(behind)} under-used"
             + (f" and lapsing unless used ({', '.join(behind)})" if behind else "") + ".")
 
 
