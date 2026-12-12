@@ -54,6 +54,11 @@ CLAUDE_TIER = {"top": "opus", "balanced": "sonnet", "cheap": "haiku"}  # aliases
 AGY_TIER = {"top": "neon", "balanced": "hydrogen", "cheap": "carbon"}  # PREFER's order
 AGY_CLAUDE_TIER = {"top": "opus", "balanced": "sonnet", "cheap": "haiku"}
 CODEX_NAME = {"balanced": "sol", "cheap": "luna"}  # tier names; the top is the provider's own flagship
+def lapsing(target):
+    """delegate-cli sets this only for a shared account whose week lapses (budget.shared_assess): no cap on its tier."""
+    return target == "claude:personal2" and os.environ.get("DELEGATE_SHARED_LAPSE") == "1"
+
+
 CAP = {"codex:personal": "balanced", "claude:personal2": "balanced"}  # a free or shared account never takes top
 MONTHLY = ("claude:work",)  # a refused model stays refused until the 1st of next month (its quota is monthly)
 # Gemini variants, best first, from measurement (references/models.md). One not listed here is never put first: a
@@ -268,7 +273,7 @@ def tier_models(target, now=None):
             found = {t: next((m for m in got if (AGY_CLAUDE.match(m) or [0, 0, ""])[2] == n), None)
                      for t, n in AGY_CLAUDE_TIER.items()}
     out = fill(found)
-    cap = CAP.get(target)
+    cap = None if lapsing(target) else CAP.get(target)
     if cap and out.get(cap):
         out["top"] = out[cap]
     return out
@@ -301,7 +306,7 @@ def tier_chain(target, tier, fallbacks=(), now=None):
     if not by:
         return candidates(target, fallbacks, now)
     top = TIERS.index(tier)
-    cap = CAP.get(target)
+    cap = None if lapsing(target) else CAP.get(target)
     if cap:
         top = min(top, TIERS.index(cap))
     chain = []

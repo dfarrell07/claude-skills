@@ -82,6 +82,10 @@ check "claude in place: no gh" "$STUB_LOG.claude.spool" '^nospool$'
 run DELEGATE_SNAPSHOT="$repo" DELEGATE_SHARED_OK=1 -- claude:personal2
 check "shared claude snapshot: sandboxed" "$STUB_LOG.claude" '"enabled": true'
 check "shared claude snapshot: no gh" "$STUB_LOG.claude.spool" '^nospool$'
+check "shared claude: capped at 1 dollar" "$STUB_LOG.claude" '^1$'
+# its week lapses (delegate run says so after its own check): a higher cap; a caller cannot set it
+run DELEGATE_SNAPSHOT="$repo" DELEGATE_SHARED_OK=1 DELEGATE_SHARED_LAPSE=1 -- claude:personal2
+check "shared claude, week lapsing: capped at 5 dollars" "$STUB_LOG.claude" '^5$'
 # write mode keeps its own flag, no sandbox settings
 run DELEGATE_SNAPSHOT="$repo" DELEGATE_WRITE=1 -- claude:personal
 check "claude --write: skip-permissions as before" "$STUB_LOG.claude" '^--dangerously-skip-permissions$' 'sandbox'

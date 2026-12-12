@@ -25,6 +25,12 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   person's accounts runs read-only (never `--write`), one run at a time, re-read just before it starts (a reading a run
   took under 30 seconds earlier is used again, so a pick and its run make one request, not two). Any failed read blocks
   it.
+- **A week that lapses**: from 36 hours before the shared account's week resets, what is left is lost whoever it
+  belongs to, so the caps below stop. Any content may use each 5h window down to 5% left (the owner's own use counts
+  too), the owner-active test and the work maximum no longer apply, the account is picked first (`spare`, reason
+  `shared lapse`), and a run may use the best model for its kind (Opus for reviews and audits), high effort, 30 minutes
+  and $5. A reading within 15 minutes of the reset still takes no run. Still read-only, one run at a time, and only on a
+  personal machine. Constants: `SHARED_LAPSE_HOURS`, `SHARED_LAPSE_KEEP_5H` (budget.py).
 - **Work content** goes second: personal projects get a shared account first, and work may use what they leave. It may
   start only while every weekly window's use, whoever spent it, is under the **work line**. The line is the work share
   of the front-loaded line: the share is zero at the start and rises roughly exponentially to all of it at the reset.

@@ -126,6 +126,11 @@ WORK_PCT_PER_HOUR = 1.5  # percent of the week a working hour can spend: a 5h wi
 SHARED_FEASIBLE = 1.25  # the catch-up line keeps what is left within this many times what the working hours can spend.
 # Quiet week, work spending at full rate: at 1.0 the line is 25% on Tuesday and 55% on Thursday and the week ends at 73%;
 # at 1.25, 13% and 51%, ending at 60%; at 2.0, 2% and 36%, ending at 39-54%. A tuning choice: later opening, less used.
+# Lapse: in the last SHARED_LAPSE_HOURS before a shared account's week resets, what is left lapses whoever it belongs to,
+# so the caps above (the work maximum, the line, the owner-active test) stop: any content may use each 5h window down to
+# SHARED_LAPSE_KEEP_5H percent left, and the account is picked first. delegate-cli then lets the run use the best model.
+SHARED_LAPSE_HOURS = 36
+SHARED_LAPSE_KEEP_5H = 5  # percent of each 5h window kept for the owner
 SHARED_PROBE_MAX_AGE = 120  # seconds: a shared account's reading is reused this long, and older ones read as stale
 SHARED_RUN_REUSE = 30  # seconds: right before a run starts, a reading this fresh is not taken again
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
@@ -366,6 +371,13 @@ def shared_assess(pools, now, work=False):
         return "blocked", None, "shared: no complete weekly reading"
     if any(w.reset - now < SURGE_RESET_MARGIN for w in weeks):  # a reading from before the reset: a run would spend the next week
         return "blocked", None, "shared: a weekly window is about to reset"
+    acct = next(w for w in weeks if w.model is None)
+    if acct.reset - now <= timedelta(hours=SHARED_LAPSE_HOURS) and acct.left > 0:  # this week lapses: use it, keep a margin
+        for p in pools:
+            if is_short(p, pools) and (p.reset is None or p.left < SHARED_LAPSE_KEEP_5H):
+                return "blocked", None, f"shared lapse: {p.name} {100 - p.left:.0f}% used, keeping {SHARED_LAPSE_KEEP_5H}% left"
+        return "spare", pace(acct, now), (f"shared lapse: {acct.name} {100 - acct.left:.0f}% used, resets in "
+                                         f"{until(acct.reset, now)}: use each 5h window down to {SHARED_LAPSE_KEEP_5H}% left")
     behind = all(100 - w.left < work_line(w, now) for w in weeks)
     limit = SHARED_5H_SPARE_USED if behind else SHARED_5H_MAX_USED
     for p in pools:

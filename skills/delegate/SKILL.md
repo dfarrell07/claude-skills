@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.37.0
+version: 0.38.0
 argument-hint: "budget | [--kind lookup|review|audit] [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -118,7 +118,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   yours, read-only, one run at a time and within caps that leave their owner room; their owner has given standing
   consent, so don't ask, and never set `AGENT_DATA_GROUP` yourself. Delegate paces the shared one by itself, so don't
   ask about it or work it out: personal content uses it within its share of the week, and work content gets only what
-  personal use is leaving to lapse (`spare`). Details: [references/accounts.md](references/accounts.md).
+  personal use is leaving to lapse (`spare`); in the last 36 hours before its week resets everything left lapses, so it
+  is picked first and used down to 5% of each 5h window, Opus included. Details: [references/accounts.md](references/accounts.md).
 - **Surge** (verdict `surge`, a `SURGE` line in `budget`): one of your own accounts whose week would lapse unused at
   normal pace. It is picked first and used hard (each 5h window down to 5%). When you see it, send the real reviews,
   panels, audits and side tasks you would do anyway through `delegate run --group auto --kind ...` now, instead of built-in
