@@ -249,8 +249,10 @@ class Kinds(Base):
         self.assertFalse(m.quota_spent("claude:work", T))
         m.record("claude:work", "sonnet", "denied", T)
         self.assertEqual(self.models("claude:work", "audit", T + DAY), ["opus", "haiku"])  # opus not refused: still tried
+        self.assertTrue(m.quota_spent("claude:work", T + DAY), "sonnet refused: reviews see it as spent")
+        self.assertFalse(m.quota_spent("claude:work", T + DAY, tier="top"), "but opus may still answer an audit")
         m.record("claude:work", "opus", "denied", T)
-        self.assertTrue(m.quota_spent("claude:work", T + DAY))
+        self.assertTrue(m.quota_spent("claude:work", T + DAY, tier="top"))
         for kind in ("lookup", "review", "audit"):
             self.assertEqual(self.models("claude:work", kind, T + 9 * DAY), ["haiku"], kind)  # past the week: still refused
         self.assertEqual(self.models("claude:work", "audit", T + 40 * DAY), ["opus", "sonnet", "haiku"])  # next month

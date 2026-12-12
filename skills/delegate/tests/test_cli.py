@@ -1619,7 +1619,7 @@ class KindPick(unittest.TestCase):
         b.machine_profile = lambda: "work"
         self.addCleanup(setattr, cli.mdl, "quota_spent", cli.mdl.quota_spent)
         self.spent = set()
-        cli.mdl.quota_spent = lambda t, now=None: t in self.spent
+        cli.mdl.quota_spent = lambda t, now=None, tier="balanced": t in self.spent
         self.readings([row("claude:work", r=1.0), row("codex:work", r=1.4), row("agy:personal", r=1.0),
                        row("codex:personal", r=1.0)])
 
@@ -1658,6 +1658,17 @@ class KindPick(unittest.TestCase):
         self.spent = {"claude:work"}
         self.readings([row("claude:work", "surge", r=9), row("codex:work", r=1.4), row("agy:personal", r=1.0)])
         self.assertEqual(self.pick("review")[0], ["codex:work"])
+
+    def test_a_named_account_whose_quota_is_spent_is_refused_for_an_audit(self):
+        self.spent = {"claude:work"}
+        saved = cli.b.available
+        cli.b.available = lambda t: True
+        self.addCleanup(setattr, cli.b, "available", saved)
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()) as err:
+            cli.cmd_run(argparse.Namespace(kind="audit", effort=None, group="work", target=["claude:work"], diverse=None,
+                                           write=False, in_place=False, chain=False, prompt="x", prompt_file=None))
+        self.assertEqual(e.exception.code, 3)
+        self.assertIn("an audit needs a better one", err.getvalue())
 
     def test_an_audit_with_nothing_else_says_why(self):
         self.spent = {"claude:work"}

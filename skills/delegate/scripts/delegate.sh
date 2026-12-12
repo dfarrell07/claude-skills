@@ -145,6 +145,13 @@ if [[ -z $model && ( -z $shared || ( $tool == claude && -n $tier ) ) && ( $tool 
   [[ -z $found ]] || dmodels=$found
 fi
 if [[ -n $model ]]; then models=("$model"); else read -ra models <<<"$dmodels"; effort=${effort:-${deffort:-}}; fi
+# An audit on claude:work (monthly quota) never falls to Haiku, spent or not: a cheap model is no audit. Without a
+# better model left, the run fails and says why, and `delegate run` keeps the account out of audits (models.py).
+if [[ $target == claude:work && $tier == top && -z $model ]]; then
+  better=(); for m in "${models[@]}"; do [[ $m == haiku ]] || better+=("$m"); done
+  [[ ${#better[@]} -gt 0 ]] || { echo "FAIL $target: its monthly quota is spent: no model fit for an audit is left" >&2; exit 1; }
+  models=("${better[@]}")
+fi
 # A panel's repeat of a family (DELEGATE_RUNG=n, set by `delegate run`) starts at the list's n-th model, so two slots
 # on one account still give two models' views; the others follow as fallbacks.
 rung=${DELEGATE_RUNG:-0}
@@ -328,22 +335,27 @@ ok='' loggedout='' timedout=''
 # unknown model as for an unsupported effort, so its own model list decides instead (models.py).
 denied_re="model is not supported|model_not_found|does not have access to (the )?model|model .{0,60}does not exist"
 # claude:work has a monthly quota: Sonnet and Opus work until it is spent, then only Haiku answers. A refusal of a
-# better model is remembered until the month resets (models.py) and the run falls through to Haiku. It is remembered
-# only when all three hold, so a transient fault, an IAM problem or text a model wrote cannot lock a model out:
-#  1. the same model, asked a fixed one-word prompt (never the task's text), is refused again with quota wording;
+# better model (a quota or an allow-list answer) is remembered until the month resets (models.py) and a review or lookup
+# falls through to Haiku; an audit does not (above). It is remembered only when all three hold, so a transient fault, an
+# IAM problem or text a model wrote cannot lock a model out:
+#  1. the same model, asked a fixed short prompt (never the task's text), is refused again with quota wording;
 #  2. that reply is not a rate limit, an overload or a per-minute quota;
-#  3. Haiku then answers the task, so the account itself works.
+#  3. Haiku then answers (the task, or for an audit a probe), so the account itself works.
 quota_re="quota|usage limit|monthly|spend limit|exhaust|hit your|not allowed|not permitted|does not have access|not available"
 transient_re="rate.?limit|overload|temporar|try again|timed? ?out|connection|per.?minute|per.?second"
 refused_models=()
-confirm_refusal() {  # <model>: does the CLI refuse this model for a fixed prompt, in the CLI's own words?
-  local pout=$out.probe perr=$err.probe reply='' timeout_s=120  # bounded, and capped in money like the run
+probe() {  # <model>: ask a fixed short question with no tools; sets probe_out (its answer) and probe_err (the CLI's error)
+  local pout=$out.probe perr=$err.probe timeout_s=120  # bounded, and capped in money like the run
   local -a cap=(); [[ -z $max_usd ]] || cap=(--max-budget-usd "$max_usd")
   run claude -p --no-session-persistence --strict-mcp-config --disable-slash-commands --permission-mode dontAsk --tools "" \
     ${cap[@]+"${cap[@]}"} --model "$1" --effort low -- "Reply with exactly: ok" </dev/null >"$pout" 2>"$perr" || true
-  reply=$({ head -n 1 "$pout" 2>/dev/null; tail -n 2 "$perr" 2>/dev/null; } | grep -iE "^API Error|hit your" | head -c 400 || true)
+  probe_out=$(head -n 1 "$pout" 2>/dev/null | head -c 400 || true)
+  probe_err=$({ head -n 1 "$pout" 2>/dev/null; tail -n 2 "$perr" 2>/dev/null; } | grep -iE "^API Error|hit your" | head -c 400 || true)
   rm -f "$pout" "$perr"
-  grep -qiE "$quota_re" <<<"$reply" && ! grep -qiE "$transient_re" <<<"$reply"
+}
+confirm_refusal() {  # <model>: does the CLI refuse this model for a fixed prompt, in the CLI's own words?
+  probe "$1"
+  grep -qiE "$quota_re" <<<"$probe_err" && ! grep -qiE "$transient_re" <<<"$probe_err"
 }
 for m in "${models[@]}"; do
   if launch "$m"; then ok=1; break; fi
@@ -360,7 +372,13 @@ for m in "${models[@]}"; do
     python3 -I "$here/models.py" --record "$target" "$m" denied 2>/dev/null || true
   fi
 done
-if [[ -n $ok && ${m:-} == haiku && ${#refused_models[@]} -gt 0 ]]; then
+# Haiku answering shows the account works; an audit never runs it, so a probe stands in.
+works=''
+[[ -n $ok && ${m:-} == haiku ]] && works=1
+if [[ -z $ok && -z $works && $tier == top && ${#refused_models[@]} -gt 0 ]]; then
+  probe haiku; [[ -n $probe_out && -z $probe_err ]] && works=1
+fi
+if [[ -n $works && ${#refused_models[@]} -gt 0 ]]; then
   for r in "${refused_models[@]}"; do python3 -I "$here/models.py" --record "$target" "$r" denied 2>/dev/null || true; done
 fi
 [[ -z $ok || -n $model || -n $shared ]] ||

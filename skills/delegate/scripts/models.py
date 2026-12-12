@@ -289,7 +289,9 @@ def refused(target, model, now):
 
 def tier_chain(target, tier, fallbacks=(), now=None):
     """The models a run of `tier` tries on `target`, best first: the tier's model, then the tiers below it, each only
-    once and not while refused. No list known: the static fallbacks. Never empty."""
+    once and not while refused. No list known: the static fallbacks. Not empty unless the account is not usable here
+    (another person's, on a work machine); a list with no recognised model names gives [], and delegate.sh then uses
+    its static list."""
     now = now or time.time()
     tool, account = target.split(":", 1)
     if account == "personal2" and budget.machine_profile() != "personal":
@@ -311,14 +313,15 @@ def tier_chain(target, tier, fallbacks=(), now=None):
     return live or chain[-1:]  # never nothing to try: the lowest tier is tried even when refused
 
 
-def quota_spent(target, now=None):
-    """True for a monthly-quota account (claude:work) whose better models are refused until the month ends, so only
-    its cheapest still answers: it must not take work that needs more."""
+def quota_spent(target, now=None, tier="balanced"):
+    """True for a monthly-quota account (claude:work) whose `tier` model is refused until the month ends, so only
+    its cheapest still answers: it must not take work that needs more. Reviews ask for the balanced model, audits
+    the top one (refused Sonnet alone does not spend an Opus that may still answer)."""
     now = now or time.time()
     if target not in MONTHLY:
         return False
     by = tier_models(target, now)
-    return bool(by) and by["cheap"] != by["top"] and refused(target, by["balanced"], now)
+    return bool(by) and by["cheap"] != by["top"] and refused(target, by[tier], now)
 
 
 def matrix(targets, now=None):

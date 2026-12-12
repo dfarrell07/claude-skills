@@ -25,7 +25,8 @@ Models are picked at run time, newest first, so delegation follows new releases 
   goes last (`DELEGATE_AVOID_MODELS`). The model that answered is recorded
   in the run's status and `runs.jsonl`; `delegate report` counts runs per account and model.
 - If listing fails, delegate.sh uses the static lists in its `case $tool:$account` block. `DELEGATE_MODEL` bypasses
-  all of this and uses only that model. Shared accounts always get their fixed cheap defaults.
+  all of this and uses only that model. A shared account resolves its tier like any other, capped at balanced, and its
+  effort stays at medium at most.
 
 ## What a run gets: kind, tier, model
 
