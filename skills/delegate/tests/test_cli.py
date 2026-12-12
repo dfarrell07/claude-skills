@@ -1619,7 +1619,8 @@ class KindPick(unittest.TestCase):
         b.machine_profile = lambda: "work"
         self.addCleanup(setattr, cli.mdl, "quota_spent", cli.mdl.quota_spent)
         self.spent = set()
-        cli.mdl.quota_spent = lambda t, now=None, tier="balanced": t in self.spent
+        self.asked = []
+        cli.mdl.quota_spent = lambda t, now=None, tier="balanced": self.asked.append(tier) or t in self.spent
         self.readings([row("claude:work", r=1.0), row("codex:work", r=1.4), row("agy:personal", r=1.0),
                        row("codex:personal", r=1.0)])
 
@@ -1643,6 +1644,7 @@ class KindPick(unittest.TestCase):
     def test_an_audit_never_goes_to_it_while_a_better_model_exists(self):
         self.spent = {"claude:work"}
         got, notes = self.pick("audit")
+        self.assertEqual(set(self.asked), {"top"}, "an audit asks whether the top model is refused")
         self.assertEqual(got, ["codex:work"])
         self.assertTrue(any("claude:work" in n and "quota" in n for n in notes), notes)
         self.readings([row("claude:work", r=1.0)])
@@ -1669,6 +1671,7 @@ class KindPick(unittest.TestCase):
                                            write=False, in_place=False, chain=False, prompt="x", prompt_file=None))
         self.assertEqual(e.exception.code, 3)
         self.assertIn("an audit needs a better one", err.getvalue())
+        self.assertIn("top", self.asked)
 
     def test_an_audit_with_nothing_else_says_why(self):
         self.spent = {"claude:work"}
