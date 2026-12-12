@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""`gh` for a delegated run: forwards the call to delegate's read-only broker (ghbroker.py), which holds the login.
+Reading pull requests, issues, runs and `gh api` GET requests works; anything else is refused."""
+import json
+import os
+import sys
+import time
+import uuid
+
+spool = os.environ.get("DELEGATE_GH_SPOOL", "")
+if not spool or not os.path.isdir(spool):
+    sys.exit("gh: not available in this run")
+rid = uuid.uuid4().hex
+tmp = os.path.join(spool, f".req.{rid}")
+try:
+    with open(tmp, "w") as f:
+        json.dump(sys.argv[1:], f)
+    os.rename(tmp, os.path.join(spool, f"req.{rid}.json"))
+    rsp = os.path.join(spool, f"rsp.{rid}.json")
+    end = time.time() + 90
+    while not os.path.exists(rsp):
+        if time.time() > end:
+            sys.exit("gh: the read-only gh service did not answer")
+        time.sleep(0.1)
+    with open(rsp) as f:
+        reply = json.load(f)
+    os.unlink(rsp)
+except (OSError, ValueError) as e:
+    sys.exit(f"gh: the read-only gh service is not reachable ({type(e).__name__})")
+sys.stdout.write(reply["out"])
+sys.stderr.write(reply["err"])
+sys.exit(reply["rc"])

@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.33.0
+version: 0.34.0
 argument-hint: "budget | [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -117,12 +117,20 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 
 Children run in a snapshot of the git repository (tracked and untracked files, no ignored ones; `git diff` shows your
 uncommitted changes), so their edits land there, not in your tree; outside a repository they start in an empty
-directory. That is not a sandbox: agy (always) and `--write` children can reach other paths (Codex `--write` stays in
-its working directory and cannot commit). Children commit and tag unsigned and get no SSH agent, GitHub token or gh config, so pushing or
-commenting is not ordinary for them (a child with a shell could still reach your keyring); give them what they need in
-the prompt or the repository. agy has no read-only mode, so `--in-place` without `--write` skips
-it. Children cannot delegate again. Runs are logged without
-prompts to `~/.cache/delegate/runs.jsonl`.
+directory. A child in a snapshot may work freely there: Claude runs any shell command inside Claude Code's own OS sandbox
+(bubblewrap on Linux, Seatbelt on macOS; without one it keeps a narrow read-only allowlist), Codex writes the snapshot, and
+both can read files anywhere (sibling checkouts) except credential directories (Claude: `~/.ssh`, `~/.config/gh`, the
+Claude, Codex and Gemini config dirs and the like; Codex's own sandbox cannot hide them). So git (log, diff, show, blame,
+fetch, branch, commit with `-s`), builds and tests all run. `git worktree add` is refused inside Claude's sandbox: a
+second checkout is `git clone -q . $TMPDIR/co` (shared objects). `gh` reads (`pr view/diff/list/checks`, `issue view/list`,
+`run view/list`, `api` GET, `search`) work through `scripts/ghshim/gh`, a read-only broker that keeps your login out of the
+child; another person's account gets none. Nothing leaves the machine: `git push` is denied, the snapshot has no remote, Claude's
+sandbox limits the network, no child gets an SSH agent or GitHub token, and nothing a child writes reaches your tree. `--in-place`
+runs keep the strict read-only allowlist (git log, diff, show, blame, status, branch; `rgs`, `ls`), and `--write` is unchanged
+(agy always, and `--write` children, can reach other paths; Codex `--write` stays in its working directory). A child with a shell
+could still reach your keyring or Codex/agy's readable config; give them what they need in the prompt or the repository.
+agy has no read-only mode, so `--in-place` without `--write` skips it. Children cannot delegate again. Runs are logged
+without prompts to `~/.cache/delegate/runs.jsonl`.
 
 ## When delegating pays
 

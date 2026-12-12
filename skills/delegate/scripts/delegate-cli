@@ -1453,7 +1453,7 @@ def tight_models(target, now):
 def run_one(rundir, i, target, prompt_file, plan):
     env = {k: v for k, v in os.environ.items()
            if k not in ("DELEGATE_SHARED_OK", "DELEGATE_WRITE", "DELEGATE_RUNG",
-                        "DELEGATE_AVOID_MODELS")
+                        "DELEGATE_AVOID_MODELS", "DELEGATE_SNAPSHOT")
            and not (k == "DELEGATE_MODEL" and not plan.get("keep_model"))}
     if not plan["chain"]:
         rung = rung_of(plan["targets"], i)
@@ -1467,6 +1467,8 @@ def run_one(rundir, i, target, prompt_file, plan):
         env["DELEGATE_AVOID_MODELS"] = "\n".join(avoid)
     if plan["write"]:
         env["DELEGATE_WRITE"] = "1"
+    if plan["workdir"].startswith(rundir + "/"):  # a throwaway snapshot: the child may write there (delegate.sh)
+        env["DELEGATE_SNAPSHOT"] = "1"
     # also caps an unset effort (some defaults are high); delegate.sh caps it on a shared account
     effort = budget_effort(target, plan.get("effort") or env.get("DELEGATE_EFFORT"), datetime.now(timezone.utc))
     if effort:
