@@ -56,6 +56,18 @@ mkdir -p "$tmp/other"
 run DELEGATE_SNAPSHOT="$tmp/other" -- claude:personal
 if [[ -e $STUB_LOG.claude ]]; then echo "FAIL snapshot marker outside the working directory: child started"; fail=1
 else echo "ok   snapshot marker outside the working directory: refused, no child"; fi
+# a failed try that leaves .git as a link to elsewhere: the next try is refused, not given that as a writable root
+mkdir -p "$tmp/bin2" "$tmp/elsewhere"
+printf '%s\n' '#!/usr/bin/env bash' 'echo started >>"$STUB_LOG.tries"' 'rm -rf .git && ln -s "$ELSEWHERE" .git' \
+  'echo "API Error: x"' >"$tmp/bin2/claude"
+chmod +x "$tmp/bin2/claude"
+rm -f "$STUB_LOG".*
+(cd "$repo" && PATH=$tmp/bin2:$PATH ELSEWHERE=$tmp/elsewhere DELEGATE_TIMEOUT=30 DELEGATE_SNAPSHOT="$repo" \
+  bash "$root/skills/delegate/scripts/delegate.sh" claude:personal "$tmp/prompt" "$tmp/out-$$" >/dev/null 2>&1) || true
+rm -f "$tmp/out-$$" "$tmp/out-$$.err"; rm -r -f "$tmp/out-$$.tmp"
+if [[ $(wc -l <"$STUB_LOG.tries") == 1 ]]; then echo "ok   a .git swapped for a link stops the next try"
+else echo "FAIL a .git swapped for a link: next try started"; fail=1; fi
+rm -rf "$repo/.git"; git -C "$repo" init -q; git -C "$repo" -c user.name=t -c user.email=t@e commit -q --allow-empty -m x
 # in place (no snapshot marker): the narrow allowlist stays
 run -- claude:personal
 log=$STUB_LOG.claude

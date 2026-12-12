@@ -44,6 +44,20 @@ class Check(unittest.TestCase):
                      ["api", "https://evil.example/x"], ["api", "x", "--unknown"], ["api", "x", "-fa=b"]):
             self.assertIsNotNone(ghbroker.check(argv), argv)
 
+    def test_jq_cannot_print_the_environment_or_read_files(self):
+        for argv in (["api", "-q", "$ENV.GH_TOKEN", "rate_limit"], ["pr", "view", "1", "--json", "title", "--jq", "$ENV"],
+                     ["api", "x", "--jq", "env"], ["api", "x", "--jq=inputs"], ["issue", "view", "1", "-q", "input_filename"]):
+            self.assertIsNotNone(ghbroker.check(argv), argv)
+        self.assertIsNone(ghbroker.check(["api", "x", "--jq", ".environment.name"]))
+        self.assertIsNone(ghbroker.check(["search", "prs", "env"]))  # only a jq flag makes the word matter
+
+    def test_a_flag_before_the_subcommand_cannot_hide_it(self):
+        for argv in (["pr", "-b", "view", "comment", "5"], ["pr", "-t", "view", "merge", "1", "--squash"],
+                     ["issue", "-r", "view", "close", "3"], ["repo", "--x", "view", "delete", "o/r"],
+                     ["pr", "view", "1", "-w=true"]):
+            self.assertIsNotNone(ghbroker.check(argv), argv)
+        self.assertIsNone(ghbroker.check(["pr", "--repo=o/r", "view", "1"]))
+
     def test_a_flag_value_is_not_taken_for_the_subcommand(self):
         self.assertIsNone(ghbroker.check(["pr", "-R", "o/r", "view", "1"]))
         self.assertIsNotNone(ghbroker.check(["pr", "-R", "o/r", "merge", "1"]))
@@ -67,9 +81,9 @@ class RoundTrip(unittest.TestCase):
         os.makedirs(f"{self.tmp}/bin")
         os.makedirs(f"{self.tmp}/spool")
         with open(f"{self.tmp}/bin/gh", "w") as f:
-            f.write('#!/bin/sh\necho "gh-ran:$*"\necho "token-seen:${GH_TOKEN:-none}" >&2\n[ "$2" = fail ] && exit 7\nexit 0\n')
+            f.write('#!/bin/sh\necho "gh-ran:$*"\necho "token-seen:${GH_TOKEN:-none}" >&2\necho "other-seen:${OTHER_SECRET:-none}" >&2\n[ "$2" = fail ] && exit 7\nexit 0\n')
         os.chmod(f"{self.tmp}/bin/gh", 0o755)
-        env = {**os.environ, "PATH": f"{self.tmp}/bin:{os.environ['PATH']}", "GH_TOKEN": "sekrit"}
+        env = {**os.environ, "PATH": f"{self.tmp}/bin:{os.environ['PATH']}", "GH_TOKEN": "sekrit", "OTHER_SECRET": "x"}
         self.broker = subprocess.Popen([sys.executable, "-I", f"{SCRIPTS}/ghbroker.py", f"{self.tmp}/spool"], env=env)
         self.addCleanup(self.broker.wait)
         self.addCleanup(self.broker.terminate)
@@ -84,10 +98,21 @@ class RoundTrip(unittest.TestCase):
         p = self.shim("pr", "view", "5")
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "gh-ran:pr view 5"))
         self.assertIn("token-seen:sekrit", p.stderr)  # the broker's own login reached gh, not the child
+        self.assertIn("other-seen:none", p.stderr)  # and nothing else of the caller's environment did
         p = self.shim("pr", "merge", "5")
         self.assertEqual(p.returncode, 2)
         self.assertNotIn("gh-ran", p.stdout)
         self.assertIn("not available here", p.stderr)
+
+    def test_a_swapped_spool_directory_is_not_followed(self):
+        self.assertEqual(self.shim("pr", "list").returncode, 0)  # the broker is up, with its directory open
+        os.rename(f"{self.tmp}/spool", f"{self.tmp}/spool.real")
+        os.makedirs(f"{self.tmp}/elsewhere")
+        os.symlink(f"{self.tmp}/elsewhere", f"{self.tmp}/spool")
+        with open(f"{self.tmp}/spool/req.dddddddd.json", "w") as f:
+            json.dump(["pr", "list"], f)
+        time.sleep(0.8)
+        self.assertEqual(os.listdir(f"{self.tmp}/elsewhere"), ["req.dddddddd.json"], "nothing is done through the link")
 
     def test_the_exit_status_comes_back(self):
         self.assertEqual(self.shim("api", "fail").returncode, 7)

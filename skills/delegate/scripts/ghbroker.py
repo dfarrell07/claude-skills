@@ -42,7 +42,10 @@ API_VALUE = {"-q", "--jq", "-t", "--template", "--cache", "-H", "--header"}
 REPO_FLAGS = {"-R", "--repo"}
 # Flags that open a browser or edit: `-w`, alone or inside a cluster such as `-cw`.
 REFUSED_FLAGS = {"--web", "--comment", "--edit", "--editor"}
-CLUSTER_W = re.compile(r"-[A-Za-z]*w[A-Za-z]*")
+CLUSTER_W = re.compile(r"-[A-Za-z]*w[A-Za-z]*(=.*)?")
+# jq (`--jq`, `-q`, alone or in a cluster) can read the broker's environment (`$ENV`, `env`) and its input files.
+JQ_FLAG = re.compile(r"--jq(=.*)?|-[A-Za-z]*q.*")
+JQ_ENV = re.compile(r"\$ENV|(?<![\w-])(env|inputs?|input_filename|\$__prog_args)(?![\w-])")
 
 
 def check_api(argv):
@@ -90,6 +93,8 @@ def check(argv):
     cmd = argv[0]
     if cmd.startswith("-"):
         return "start with the gh command (pr, issue, run, api, ...), then its flags"
+    if any(JQ_FLAG.fullmatch(a) for a in argv[1:] if a.startswith("-")) and any(JQ_ENV.search(a) for a in argv[1:]):
+        return "jq's env and input functions are not available here"
     if cmd == "api":
         return check_api(argv)
     for a in argv[1:]:
@@ -103,11 +108,11 @@ def check(argv):
         while i < len(argv):
             if argv[i] in REPO_FLAGS:
                 i += 2
-                continue
-            if not argv[i].startswith("-"):
-                sub = argv[i]
+            elif argv[i].startswith("--repo="):
+                i += 1
+            else:
+                sub = argv[i] if not argv[i].startswith("-") else ""
                 break
-            i += 1
         if sub not in subs:
             return f"gh {cmd} {sub} is not available here (read-only: {', '.join(sorted(subs))})"
     return None
@@ -126,10 +131,10 @@ def handle(argv, env, cwd):
             "err": p.stderr[:MAX_OUT].decode("utf-8", "replace")}
 
 
-def read_request(path):
+def read_request(dfd, name):
     """The argv in a request file, read without following a link or blocking on a pipe; None when it is not a plain
     small file."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
@@ -140,47 +145,50 @@ def read_request(path):
         os.close(fd)
 
 
-def write_reply(spool, rid, reply):
+def write_reply(dfd, rid, reply):
     """Write the reply to a fresh file only this process created, then rename it into place: a link or directory the
     child planted under any name is never written through."""
-    tmp = os.path.join(spool, f".rsp.{secrets.token_hex(8)}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    tmp = f".rsp.{secrets.token_hex(8)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
     with os.fdopen(fd, "w") as f:
         json.dump(reply, f)
     try:
-        os.rename(tmp, os.path.join(spool, f"rsp.{rid}.json"))
+        os.rename(tmp, f"rsp.{rid}.json", src_dir_fd=dfd, dst_dir_fd=dfd)
     except OSError:
-        os.unlink(tmp)
+        os.unlink(tmp, dir_fd=dfd)
 
 
 def serve(spool):
     """A request is a file req.ID.json in the spool directory (a directory the child may write: a socket is not
     something every sandbox lets a child connect to); the reply is rsp.ID.json."""
     os.closerange(3, 1024)  # nothing inherited from delegate-cli (an account lock, say) stays open here
-    drop = ("DELEGATE_DEPTH", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO", "GH_HOST", "GH_DEBUG")
-    env = {k: v for k, v in os.environ.items() if k not in drop}
+    # (jq in gh can print the environment it runs in: it gets no more than gh needs, and check() refuses jq's env.)
+    keep = re.compile(r"(PATH|HOME|USER|LOGNAME|LANG|LC_[A-Z]+|TERM|TZ|XDG_[A-Z_]+|DBUS_SESSION_BUS_ADDRESS|GH_TOKEN|"
+                      r"GITHUB_TOKEN|GH_CONFIG_DIR|SSL_CERT_FILE|SSL_CERT_DIR|[a-zA-Z]+_proxy|[A-Z]+_PROXY|NO_PROXY)")
+    env = {k: v for k, v in os.environ.items() if keep.fullmatch(k)}
     env["GH_PROMPT_DISABLED"] = "1"
     env["GH_NO_UPDATE_NOTIFIER"] = "1"
     # In the caller's own directory, so `gh pr view 5` finds its repository (gh only reads its git config); else nowhere.
     cwd = os.environ.get("DELEGATE_GH_CWD", "")
     cwd = cwd if cwd and os.path.isdir(cwd) else tempfile.gettempdir()
+    # Opened once: a child that swaps the directory for a link later leaves this one untouched.
+    dfd = os.open(spool, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stuck = set()  # requests that could not be removed (a directory named like one): answered once, then left
     while True:
-        for name in sorted(os.listdir(spool)):  # raises, ending the broker, when the run has removed the spool
+        for name in sorted(os.listdir(dfd)):  # raises, ending the broker, when the run has removed the spool
             m = re.fullmatch(r"req\.([0-9a-f]{8,32})\.json", name)
-            if not m:
+            if not m or name in stuck:
                 continue
-            req = os.path.join(spool, name)
             try:
-                argv = read_request(req)
-                reply = handle(argv, env, cwd)
+                reply = handle(read_request(dfd, name), env, cwd)
             except Exception as e:  # a bad request never stops the server
                 reply = {"rc": 2, "out": "", "err": f"gh (delegate): {type(e).__name__}\n"}
             try:
-                os.unlink(req)
+                os.unlink(name, dir_fd=dfd)
             except OSError:
-                pass
+                stuck.add(name)
             try:
-                write_reply(spool, m.group(1), reply)
+                write_reply(dfd, m.group(1), reply)
             except OSError:
                 pass
         time.sleep(0.2)

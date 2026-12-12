@@ -189,6 +189,8 @@ snapnote() {  # $1 scratch dir, $2 what to say about gh
 launch() {
 local model=$1 cprompt='' lp=$prompt ctmp=''; local -a cenv=()  # each try starts from the task's own prompt
 rm -f "$out" "$err"
+# A child that failed can have swapped .git for a link before the next try: it is checked again, not trusted from the start.
+[[ -z $snap || ! -L $snap/.git ]] || { echo "refusing: $snap/.git became a link" >&2; exit 2; }
 case $tool in
   agy)
     # agy has no telemetry or data-sharing switches.
@@ -254,7 +256,7 @@ $prompt"
             "$HOME/.config/claude" "$HOME/.local/share/keyrings")
       for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
       top=$snap
-      rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d/**)"); done  # the Read tool too, not only the shell
+      rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d)" "Read(/$d/**)"); done  # the Read tool too, not only the shell
       settings=$(python3 -I -c '
 import json, sys
 print(json.dumps({"disableAllHooks": True, "sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
