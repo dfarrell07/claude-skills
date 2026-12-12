@@ -37,6 +37,18 @@ class Check(unittest.TestCase):
                      ["api", "/graphql"], ["api", "graphql", "-f", "query=x"]):
             self.assertIsNotNone(ghbroker.check(argv), argv)
 
+    def test_api_flags_glued_or_grouped_are_not_a_way_round(self):
+        for argv in (["api", "-XPOST", "repos/o/r/issues/1/comments"], ["api", "-iX", "POST", "x"], ["api", "x", "-iF", "a=b"],
+                     ["api", "-iXDELETE", "repos/o/r/git/refs/heads/x"], ["api", "--method", "GET", "-XPUT", "x"],
+                     ["api", "x", "-Fk=@/etc/passwd"], ["api", "x", "--input=-"], ["api", "x", "--hostname", "evil.example"],
+                     ["api", "https://evil.example/x"], ["api", "x", "--unknown"], ["api", "x", "-fa=b"]):
+            self.assertIsNotNone(ghbroker.check(argv), argv)
+
+    def test_a_flag_value_is_not_taken_for_the_subcommand(self):
+        self.assertIsNone(ghbroker.check(["pr", "-R", "o/r", "view", "1"]))
+        self.assertIsNotNone(ghbroker.check(["pr", "-R", "o/r", "merge", "1"]))
+        self.assertIsNotNone(ghbroker.check(["pr", "-cw", "view"]))
+
     def test_nothing_that_opens_a_browser_or_edits(self):
         for argv in (["pr", "view", "1", "--web"], ["pr", "view", "1", "-w"], ["pr", "view", "1", "--comments", "--edit"]):
             self.assertIsNotNone(ghbroker.check(argv), argv)
@@ -91,6 +103,40 @@ class RoundTrip(unittest.TestCase):
             json.dump(["pr", "list"], f)
         time.sleep(0.6)
         self.assertTrue(os.path.exists(f"{self.tmp}/spool/req.zz.json"), "only req.<hex id>.json files are served")
+
+
+    # What a child can plant in the spool directory it writes to: nothing outside it is written, the broker lives on.
+    def served(self, rid="deadbeef"):
+        rsp = f"{self.tmp}/spool/rsp.{rid}.json"
+        for _ in range(40):
+            if os.path.exists(rsp):
+                with open(rsp) as f:
+                    return json.load(f)
+            time.sleep(0.1)
+        return None
+
+    def test_a_link_in_place_of_the_reply_file_is_not_written_through(self):
+        target = f"{self.tmp}/victim"
+        with open(target, "w") as f:
+            f.write("keep")
+        os.symlink(target, f"{self.tmp}/spool/.rsp.deadbeef")
+        with open(f"{self.tmp}/spool/req.deadbeef.json", "w") as f:
+            json.dump(["pr", "view", "5"], f)
+        self.assertEqual(self.served()["rc"], 0)
+        with open(target) as f:
+            self.assertEqual(f.read(), "keep")
+
+    def test_a_reply_name_that_is_a_directory_or_a_pipe_request_does_not_stop_the_broker(self):
+        os.makedirs(f"{self.tmp}/spool/rsp.aaaaaaaa.json")
+        os.mkfifo(f"{self.tmp}/spool/req.bbbbbbbb.json")
+        with open(f"{self.tmp}/spool/req.aaaaaaaa.json", "w") as f:
+            json.dump(["pr", "list"], f)
+        time.sleep(0.8)
+        with open(f"{self.tmp}/spool/req.cccccccc.json", "w") as f:
+            json.dump(["pr", "view", "5"], f)
+        self.assertEqual(self.served("cccccccc")["rc"], 0)
+        self.assertIsNone(self.broker.poll())
+
 
 
 if __name__ == "__main__":

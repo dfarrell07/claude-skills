@@ -58,6 +58,14 @@ prompt=$(<"$prompt_file")
 ((${#prompt} < 100000)) || { echo "prompt too large; reference file paths instead" >&2; exit 2; }
 
 model=${DELEGATE_MODEL:-} effort=${DELEGATE_EFFORT:-} write=${DELEGATE_WRITE:-} snap=${DELEGATE_SNAPSHOT:-}
+# A throwaway snapshot: DELEGATE_SNAPSHOT is the snapshot's root directory, set by delegate-cli, and the working directory
+# is inside it. Every writable root below comes from this path, never from asking git in a tree the child can change.
+if [[ -n $snap ]]; then
+  snap=$(cd -- "$snap" 2>/dev/null && pwd -P) && [[ $(pwd -P) == "$snap" || $(pwd -P) == "$snap"/* ]] &&
+    [[ $snap != *[\"\\]* && ! -L $snap/.git ]] ||
+    { echo "refusing: DELEGATE_SNAPSHOT is not the directory this run works in" >&2; exit 2; }
+fi
+unset DELEGATE_SNAPSHOT
 [[ -z $shared ]] || model=''  # a shared account always runs its default model
 [[ -z $shared || ! $effort =~ ^(high|xhigh|max)$ ]] || effort=medium  # and no more than medium effort
 [[ -z $effort || $effort =~ ^(low|medium|high|xhigh|max)$ ]] || { echo "bad DELEGATE_EFFORT: $effort" >&2; exit 2; }
@@ -95,13 +103,15 @@ fi
 # out of the child: ghbroker.py runs here with the caller's environment and only answers calls it judges read-only.
 # Another person's account never gets it.
 ghsock=''
-if [[ -n ${DELEGATE_SNAPSHOT:-} && $target != claude:personal2 && $account != personal2 ]] && command -v gh >/dev/null; then
+if [[ -n $snap && -z $shared && $account != personal2 ]] && command -v gh >/dev/null; then
   ghsock=$out.tmp/gh  # inside the run's scratch dir, which delegate-cli removes; a child can write there
   mkdir -p "$ghsock"
+  # gh runs in the caller's own repository (DELEGATE_GH_CWD, from delegate-cli) so `gh pr view 5` finds its remote.
   python3 -I "$(dirname -- "${BASH_SOURCE[0]}")/ghbroker.py" "$ghsock" </dev/null >/dev/null 2>&1 &
   ghpid=$!
-  trap '{ [[ -z ${ghpid:-} ]] || kill "$ghpid" 2>/dev/null; rm -r -f "$ghsock"; } || true' EXIT
+  trap '{ [[ -z ${ghpid:-} ]] || { kill "$ghpid" 2>/dev/null; wait "$ghpid" 2>/dev/null; }; rm -r -f "$ghsock"; } || true' EXIT
 fi
+unset DELEGATE_GH_CWD
 # Nothing of the caller's session reaches the child (budget.py STRIP is the same list): Claude Code's messaging socket
 # and token, session ids, account and backend; Anthropic, OpenAI/Codex and agy credentials and session markers, which
 # would switch the account a CLI bills; the SSH agent and GitHub tokens. gh gets an empty config, so no stored login
@@ -173,11 +183,11 @@ sandbox_usable() {
 
 # What a child in a throwaway snapshot may do, told to it (the sandboxes enforce it; this saves it trying what fails).
 snapnote() {  # $1 scratch dir, $2 what to say about gh
-  printf '%s' "You work in a throwaway copy of the repository: run any shell command you need (git log, diff, show, blame, fetch, branch, commit with -s; builds, tests, rg, find). Writes land in the copy and in \`$1\` (also \$TMPDIR): use it for scratch files; nothing you write reaches the owner's checkout. If \`git worktree add\` is refused, use \`git clone -q . \$TMPDIR/co\` for a second checkout (it shares the objects). $2 Nothing leaves this machine: no pushes, no comments or posts, no credentials. Nobody can answer a question or grant permission: do not ask, do what you can and say what you could not check."
+  printf '%s' "You work in a throwaway copy of the repository: run any shell command you need (git log, diff, show, blame, fetch, branch, commit with -s; builds, tests, rg, find). Keep your writes to the copy and \`$1\` (also \$TMPDIR, for scratch files): the owner's checkout is not yours to touch. The shell has no network: a build that needs to download something fails, so say so rather than skip it. If \`git worktree add\` is refused, use \`git clone -q . \$TMPDIR/co\` for a second checkout (it shares the objects). $2 Nothing leaves this machine: no pushes, no comments or posts, no credentials. Nobody can answer a question or grant permission: do not ask, do what you can and say what you could not check."
 }
 
 launch() {
-local model=$1 cprompt='' lp=$prompt  # each try starts from the task's own prompt
+local model=$1 cprompt='' lp=$prompt ctmp=''; local -a cenv=()  # each try starts from the task's own prompt
 rm -f "$out" "$err"
 case $tool in
   agy)
@@ -199,10 +209,12 @@ case $tool in
     # Empty, not unset: an unset WAYLAND_DISPLAY makes libwayland fall back to wayland-0 (GNOME's live display).
     unset DISPLAY
     export WAYLAND_DISPLAY='' BROWSER=$nobrowser/xdg-open PATH=$nobrowser:$PATH
-    [[ -z $snap || -n $write ]] || lp="$(snapnote "${TMPDIR:-/tmp}" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET).")
+    ctmp=${TMPDIR:-/tmp}
+    [[ -z $snap || -n $write ]] || { ctmp=$out.tmp; mkdir -p "$ctmp"; }
+    [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET).")
 
 $prompt"
-    run agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
+    TMPDIR=$ctmp run agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
   codex)
     # No connectors, plugins, browser, memory or analytics (web search stays on).
     opts=(--ephemeral --skip-git-repo-check -c analytics.enabled=false -c feedback.enabled=false)
@@ -211,8 +223,8 @@ $prompt"
     # write there; an in-place run is read-only unless --write.
     [[ -n $write || -n $snap ]] && opts+=(--sandbox=workspace-write) || opts+=(--sandbox=read-only)
     # Codex keeps .git read-only inside its workspace; the snapshot's own git directory is the child's to write.
-    if [[ -n $snap && -z $write ]] && gd=$(git rev-parse --absolute-git-dir 2>/dev/null); then
-      opts+=(-c "sandbox_workspace_write.writable_roots=[\"$gd\"]")
+    if [[ -n $snap && -z $write && -d $snap/.git ]]; then
+      opts+=(-c "sandbox_workspace_write.writable_roots=[\"$snap/.git\"]")
     fi
     [[ -n $model ]] && opts+=(-m "$model")
     [[ -n $effort ]] && opts+=(-c "model_reasoning_effort=\"$effort\"")
@@ -224,7 +236,7 @@ $prompt"
     esac
     need_dir "$dir"
     # Its write sandbox puts empty .git, .codex and the like in $TMPDIR and leaves them when killed: not a shared one.
-    local ctmp=${TMPDIR:-/tmp}
+    ctmp=${TMPDIR:-/tmp}
     [[ -z $write && -z $snap ]] || { ctmp=$out.tmp; mkdir -p "$ctmp"; }
     [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET).")
 
@@ -241,16 +253,19 @@ $prompt"
       deny=("$HOME/.ssh" "$HOME/.gnupg" "$HOME/.aws" "$HOME/.netrc" "$HOME/.config/gh" "$HOME/.config/gcloud"
             "$HOME/.config/claude" "$HOME/.local/share/keyrings")
       for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
-      top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+      top=$snap
+      rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d/**)"); done  # the Read tool too, not only the shell
       settings=$(python3 -I -c '
 import json, sys
-print(json.dumps({"sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
+print(json.dumps({"disableAllHooks": True, "sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
                               "allowUnsandboxedCommands": False,
                               "filesystem": {"allowWrite": sys.argv[1:4], "allowRead": sys.argv[1:2],
                                              "denyRead": sys.argv[4:]}}}))' "$top" "$ctmp" "$top/.git" "${deny[@]}")
-      opts+=(--permission-mode dontAsk --settings "$settings" --setting-sources "project,local"
+      opts+=(--permission-mode dontAsk --settings "$settings" --setting-sources ""
              --allowedTools "Read Grep Glob WebFetch WebSearch Bash"
-             --disallowedTools "Bash(git push:*)" "Bash(git remote add:*)" "Bash(git remote set-url:*)")
+             --disallowedTools "Bash(git push:*)" "Bash(git remote add:*)" "Bash(git remote set-url:*)"
+             "${rdeny[@]}")
+      cenv=(TMPDIR="$ctmp" XDG_CACHE_HOME="$ctmp/cache" GOCACHE="$ctmp/go-build")
       cprompt="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET).")
 
 $prompt"
@@ -265,7 +280,6 @@ $prompt"
     [[ -n $effort ]] && opts+=(--effort "$effort")
     # Another person's account and the org's are capped in money as well as time.
     [[ -z $max_usd ]] || opts+=(--max-budget-usd "$max_usd")
-    [[ -z ${ctmp:-} ]] || export TMPDIR=$ctmp
     export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
            CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1
     case $account in
@@ -284,7 +298,7 @@ $prompt"
       personal2) export CLAUDE_CODE_USE_VERTEX=0 CLAUDE_CONFIG_DIR=$HOME/.claude-per2 ;;
       *) unsupported "unknown account" ;;
     esac
-    run claude -p "${opts[@]}" -- "${cprompt:-$prompt}" </dev/null >"$out" 2>"$err" ;;
+    run env ${cenv[@]+"${cenv[@]}"} claude -p "${opts[@]}" -- "${cprompt:-$prompt}" </dev/null >"$out" 2>"$err" ;;
 esac || { rc=$?; echo "delegate: $tool ${model:-default} exited $rc" >>"$err"; [[ $rc != 124 ]] || timedout=1; return 1; }
 # Some CLIs exit 0 and write API/quota errors to stdout as the "answer"; a signed-out agy prints its login prompt.
 # Signed out, agy exits 0 with its login prompt as the whole reply: a short reply that starts with it, never an answer

@@ -2243,9 +2243,11 @@ esac
 
     def test_only_a_snapshot_run_is_marked_as_one(self):
         """delegate.sh lets a child write (and run any command) only where the copy is thrown away."""
-        os.makedirs(f"{self.rundir}/src")
+        os.makedirs(f"{self.rundir}/src/sub")
         self.plan["workdir"] = f"{self.rundir}/src"
-        self.assertIn("snapshot=1", self.run_one("snap")["line"])
+        self.assertIn(f"snapshot={self.rundir}/src\n", self.run_one("snap")["line"] + "\n")
+        self.plan["workdir"] = f"{self.rundir}/src/sub"  # a subdirectory of the caller's repository: still the root
+        self.assertIn(f"snapshot={self.rundir}/src\n", self.run_one("snap")["line"] + "\n")
         self.plan["workdir"] = self.tmp  # in place: the caller's own directory
         self.assertIn("snapshot=unset", self.run_one("snap")["line"])
         with unittest.mock.patch.dict(os.environ, {"DELEGATE_SNAPSHOT": "1"}):  # never inherited from the caller
