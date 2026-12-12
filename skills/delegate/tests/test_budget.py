@@ -1138,5 +1138,24 @@ class Recorded(unittest.TestCase):
         self.assertEqual(b.next_month(datetime(2026, 12, 10, 12, tzinfo=timezone.utc)).date().isoformat(), "2027-01-01")
 
 
+class Plan(unittest.TestCase):
+    def test_a_weekly_window_is_on_ahead_of_or_behind_the_line(self):
+        half = b.WEEK / 2
+        line = b.total_line(0.5)
+        for used, state in ((line, "on"), (line + 6, "ahead"), (line - 6, "behind"), (line + 4, "on")):
+            got = b.plan(week(100 - used, half), NOW)
+            self.assertEqual(got["state"], state, used)
+            self.assertEqual((got["line"], got["used"]), (round(line), round(used)))
+
+    def test_per_day_is_what_finishes_the_week_at_its_reset(self):
+        self.assertEqual(b.plan(week(98, timedelta(days=2)), NOW)["per_day"], 49)
+        self.assertEqual(b.plan(week(30, timedelta(minutes=5)), NOW)["per_day"], 30, "in the last day: all of what is left")
+
+    def test_other_pools_have_no_plan(self):
+        self.assertIsNone(b.plan(five(50, 2 * H), NOW))
+        self.assertIsNone(b.plan(b.Pool("30d", 50, timedelta(days=30), NOW + timedelta(days=15)), NOW))
+        self.assertIsNone(b.plan(b.Pool("week sonnet", 50, b.WEEK, NOW + b.WEEK / 2, "sonnet"), NOW))
+
+
 if __name__ == "__main__":
     unittest.main()
