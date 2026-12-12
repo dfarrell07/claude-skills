@@ -83,10 +83,13 @@ private-test:
 # Git runs a clone's .git/hooks/commit-msg (a global core.hooksPath hook may chain it); worktrees share that directory.
 # An existing, different commit-msg hook is never replaced unless FORCE=1 is on the command line.
 hooks:
-	@dest="$(shell git rev-parse --path-format=absolute --git-common-dir)/hooks/commit-msg"; \
-	if cmp -s .githooks/commit-msg "$$dest"; then \
+	@gitdir="$(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; \
+	if [ -z "$$gitdir" ]; then echo "make hooks: not inside a git repository" >&2; exit 1; fi; \
+	dest="$$gitdir/hooks/commit-msg"; \
+	if cmp -s .githooks/commit-msg "$$dest" && [ -x "$$dest" ]; then \
 	  :; \
-	elif [ -e "$$dest" ] && [ "$(if $(filter 1,$(call cli,FORCE)),1)" != 1 ]; then \
+	elif ! cmp -s .githooks/commit-msg "$$dest" && { [ -e "$$dest" ] || [ -L "$$dest" ]; } \
+	    && [ "$(if $(filter 1,$(call cli,FORCE)),1)" != 1 ]; then \
 	  echo "make hooks: $$dest already exists and differs; merge it by hand or run make hooks FORCE=1 to replace it" >&2; \
 	  exit 1; \
 	else \
