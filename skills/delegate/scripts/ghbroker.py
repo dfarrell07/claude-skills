@@ -20,6 +20,7 @@ import tempfile
 import time
 
 MAX_OUT = 2_000_000
+MAX_REQUESTS = 400  # per run: a runaway child cannot spend the owner's GitHub rate limit
 TIMEOUT = 60
 
 # (command, subcommands that only read). An empty set means every subcommand of the command reads.
@@ -185,13 +186,18 @@ def serve(spool):
     # Opened once: a child that swaps the directory for a link later leaves this one untouched.
     dfd = os.open(spool, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     stuck = set()  # requests that could not be removed (a directory named like one): answered once, then left
+    served = 0
     while True:
         for name in sorted(os.listdir(dfd)):  # raises, ending the broker, when the run has removed the spool
             m = re.fullmatch(r"req\.([0-9a-f]{8,32})\.json", name)
             if not m or name in stuck:
                 continue
+            served += 1
             try:
-                reply = handle(read_request(dfd, name), env, cwd)
+                if served > MAX_REQUESTS:
+                    reply = {"rc": 2, "out": "", "err": f"gh (delegate): more than {MAX_REQUESTS} requests in one run\n"}
+                else:
+                    reply = handle(read_request(dfd, name), env, cwd)
             except Exception as e:  # a bad request never stops the server
                 reply = {"rc": 2, "out": "", "err": f"gh (delegate): {type(e).__name__}\n"}
             try:

@@ -129,6 +129,17 @@ class RoundTrip(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("not available", p.stderr)
 
+    def test_a_run_gets_a_limited_number_of_requests(self):
+        for i in range(401):
+            with open(f"{self.tmp}/spool/.t", "w") as f:
+                json.dump(["pr", "list"], f)
+            os.rename(f"{self.tmp}/spool/.t", f"{self.tmp}/spool/req.{i:08x}.json")
+        last = self.served(f"{400:08x}", tries=600)
+        self.assertIsNotNone(last)
+        self.assertEqual(last["rc"], 2)
+        self.assertIn("requests in one run", last["err"])
+        self.assertEqual(self.served(f"{399:08x}")["rc"], 0)
+
     def test_a_forged_request_name_is_ignored(self):
         with open(f"{self.tmp}/spool/req.zz.json", "w") as f:
             json.dump(["pr", "list"], f)
@@ -137,9 +148,9 @@ class RoundTrip(unittest.TestCase):
 
 
     # What a child can plant in the spool directory it writes to: nothing outside it is written, the broker lives on.
-    def served(self, rid="deadbeef"):
+    def served(self, rid="deadbeef", tries=40):
         rsp = f"{self.tmp}/spool/rsp.{rid}.json"
-        for _ in range(40):
+        for _ in range(tries):
             if os.path.exists(rsp):
                 with open(rsp) as f:
                     return json.load(f)
