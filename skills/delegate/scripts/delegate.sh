@@ -253,7 +253,7 @@ $prompt"
       # this run's scratch dir, cannot read credential dirs, and `git push` is denied (the snapshot has no remote either).
       ctmp=$out.tmp; mkdir -p "$ctmp"
       deny=("$HOME/.ssh" "$HOME/.gnupg" "$HOME/.aws" "$HOME/.netrc" "$HOME/.config/gh" "$HOME/.config/gcloud"
-            "$HOME/.config/claude" "$HOME/.local/share/keyrings")
+            "$HOME/.config/claude" "$HOME/.local/share/keyrings" "$HOME/.git-credentials" "$HOME/.config/git/credentials")
       for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
       top=$snap
       rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d)" "Read(/$d/**)"); done  # the Read tool too, not only the shell

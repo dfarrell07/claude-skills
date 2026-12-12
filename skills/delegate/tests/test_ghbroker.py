@@ -58,6 +58,12 @@ class Check(unittest.TestCase):
             self.assertIsNotNone(ghbroker.check(argv), argv)
         self.assertIsNone(ghbroker.check(["pr", "--repo=o/r", "view", "1"]))
 
+    def test_a_repository_on_another_host_is_refused(self):
+        for argv in (["pr", "view", "1", "-R", "x.ghe.com/o/r"], ["pr", "view", "1", "--repo=x.ghe.com/o/r"],
+                     ["pr", "view", "1", "-Rx.ghe.com/o/r"], ["pr", "view", "1", "-R"]):
+            self.assertIsNotNone(ghbroker.check(argv), argv)
+        self.assertIsNone(ghbroker.check(["pr", "view", "1", "-R", "o/r"]))
+
     def test_a_flag_value_is_not_taken_for_the_subcommand(self):
         self.assertIsNone(ghbroker.check(["pr", "-R", "o/r", "view", "1"]))
         self.assertIsNotNone(ghbroker.check(["pr", "-R", "o/r", "merge", "1"]))
