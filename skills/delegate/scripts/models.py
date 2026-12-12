@@ -5,7 +5,6 @@
     models.py --tier <tier> <tool>:<account> [FALLBACK...]   the models a run of that tier tries, best first
     models.py --record <tool>:<account> <model> ok|denied
     models.py --new                                  models first listed in the last NEW_DAYS days
-    models.py --matrix                               kind x target: the model and effort each run gets
 
 A run's kind (`delegate run --kind`, KINDS) names a tier (top, balanced, cheap) and an effort. Each target resolves a
 tier to a model from its live list, so a new flagship becomes `top` without an edit here; a tier a target lacks takes
@@ -321,7 +320,7 @@ def quota_spent(target, now=None, tier="balanced"):
     if target not in MONTHLY:
         return False
     by = tier_models(target, now)
-    return bool(by) and by["cheap"] != by["top"] and refused(target, by[tier], now)
+    return bool(by) and by["cheap"] != by[tier] and tier_chain(target, tier, (), now) == [by["cheap"]]
 
 
 def matrix(targets, now=None):
@@ -332,7 +331,8 @@ def matrix(targets, now=None):
         row = {}
         for kind, (tier, effort, _) in KINDS.items():
             chain = tier_chain(target, tier, (), now)
-            row[kind] = (chain[0] if chain else None, effort)
+            spent = quota_spent(target, now, tier=tier)  # an audit never runs on the post-quota model: show nothing
+            row[kind] = (chain[0] if chain and not (spent and tier == "top") else None, effort)
         out.append((target, row))
     return out
 

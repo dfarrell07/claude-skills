@@ -19,10 +19,8 @@ Models are picked at run time, newest first, so delegation follows new releases 
   hours, a failed listing 10 minutes, in `~/.cache/delegate/models.json`.
 - `delegate budget` names models first listed this week. Compare a new Gemini variant against the default on one real
   task before adding it to `PREFER`; Codex and Claude rank their own.
-- A panel slot that repeats a family gets the same tier's model again (`delegate run` always sets a tier, so the old
-  `DELEGATE_RUNG` rotation applies only to a bare `delegate.sh` call): `--diverse` takes different families, which is
-  the second opinion a panel is for. A model whose own limit (a pool for that model only) reads as on hold or blocked
-  goes last (`DELEGATE_AVOID_MODELS`). The model that answered is recorded
+- A panel slot that repeats a family gets the same tier's model again: `--diverse` takes different families, which is
+  the second opinion a panel is for. The model that answered is recorded
   in the run's status and `runs.jsonl`; `delegate report` counts runs per account and model.
 - If listing fails, delegate.sh uses the static lists in its `case $tool:$account` block. `DELEGATE_MODEL` bypasses
   all of this and uses only that model. A shared account resolves its tier like any other, capped at balanced, and its
@@ -51,7 +49,7 @@ Per tool, a tier is:
 A tier a target lacks takes the nearest lower tier's model (else the nearest higher). A model the account refuses falls
 through to the tiers below it (an audit that cannot have the top model runs the balanced one, and says which in the run's
 status). The shared `claude:personal2` is capped at balanced and medium. A work account behind pace on its budget runs at
-medium effort at most. `--effort` and the caller's `DELEGATE_EFFORT` still override the effort (undocumented, kept for one release).
+medium effort at most. `--effort` still overrides the effort (undocumented); the caller's environment does not.
 
 **claude:work** has a monthly quota (a calendar month): while it lasts, Opus and Sonnet may work (Opus answered
 on 2026-12-12; Sonnet was refused on 2026-12-04); once it is used up only Haiku is expected to answer. A refusal of Opus
@@ -104,7 +102,8 @@ since `claude -p /usage` stopped printing limits in late 2026.
 - Personal accounts: any model, e.g. `claude-sonnet-5-5`, `opus`. `personal2` uses `~/.claude-per2`.
 - Work runs on Vertex with a monthly quota (see above). Earlier probes found only `haiku` allowed (2026-12-04); on
   2026-12-12 `opus` answered, so the org allow-list is wider than recorded then. The fallback to Haiku is automatic.
-- A bad effort value only warns and uses the default, so a typo is silent; the script validates `DELEGATE_EFFORT`.
+- A bad effort value only warns and uses the default, so a typo is silent; the script validates `DELEGATE_EFFORT`, which a bare
+  `delegate.sh` call and `delegate run` (from the kind) set.
 - The CLI exits 0 on API and quota errors and prints them as the answer; the script turns those into `FAIL`.
 
 ## Re-probing

@@ -104,8 +104,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **`--diverse N`** takes N targets from different model families (gemini, gpt, claude), filling families other than
   the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review panel
   before merging, for second opinions, and for audits. When a panel has to repeat a family (or an account), the repeat
-  that would run the same model starts at the account's next one (neon then hydrogen, astra then sol, sonnet then
-  opus), so it still adds a different view. When your own Claude pool is well ahead of pace, a `--diverse` panel (not
+  runs the same kind's model again. When your own Claude pool is well ahead of pace, a `--diverse` panel (not
   `--write` or `--chain`) says so in its notes: add one built-in subagent reviewer on the other Claude model, from a
   pool that would otherwise lapse.
 - **Even drain**: every run, and every panel slot, goes to the usable account with the most spare for the time left

@@ -263,8 +263,7 @@ signin "claude: its own API Error 401 on exit 1 is" claude:personal yes
 [[ -e $tmp/out-si.err ]] && echo "ok   the .err file is kept" || { echo "FAIL the .err file is gone"; fail=1; }
 stub agy 'echo "The answer: the header reads"; echo "Authentication required for /admin"'
 signin "agy: an answer mentioning the phrase is not" agy:personal no
-# A panel's repeat of a family starts at the account's next model (DELEGATE_RUNG); a model whose own limit is tight
-# (DELEGATE_AVOID_MODELS) goes last; the model that answered is reported on stdout.
+# The model that answered is reported on stdout.
 stub claude 'for a in "$@"; do [ "$prev" = --model ] && echo "$a" >>"$STUB_LOG.model"; prev=$a; done; echo "VERDICT: ok"'
 first_model() {  # <what> <want> [VAR=value ...]
   local what=$1 want=$2 got out; shift 2
@@ -274,12 +273,7 @@ first_model() {  # <what> <want> [VAR=value ...]
   if [[ $got == "$want" && $out == *"delegate-model: $want"* ]]; then echo "ok   $what"; else echo "FAIL $what: ran $got, said: $out"; fail=1; fi
 }
 first_model "a single run starts at the account's first model" sonnet
-first_model "a panel's second Claude slot starts at the next model" opus DELEGATE_RUNG=1
-first_model "the rung wraps around the list" sonnet DELEGATE_RUNG=2
-first_model "a model whose own limit is tight goes last" opus DELEGATE_AVOID_MODELS=sonnet
-first_model "avoiding ignores case" opus DELEGATE_AVOID_MODELS=SONNET
-first_model "avoiding matches whole names, not substrings" sonnet DELEGATE_AVOID_MODELS=sonn
-first_model "DELEGATE_MODEL wins over the rung" haiku DELEGATE_RUNG=1 DELEGATE_MODEL=haiku
+first_model "DELEGATE_MODEL names the model" haiku DELEGATE_MODEL=haiku
 # A fallback model gets the task's own prompt, not one with the read-only preamble added twice.
 stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; done; [ "$m" = sonnet ] && exit 1; for a in "$@"; do last=$a; done; printf "%s" "$last" | grep -c "To list and search files"'
 out=$(bash "$root/skills/delegate/scripts/delegate.sh" claude:personal "$tmp/prompt" "$tmp/out-dup" 2>/dev/null) || true
@@ -334,6 +328,24 @@ last=$(tail -n1 "$STUB_LOG.werr"); rc=0; [[ $last == "FAIL claude:work: its mont
 check "claude:work: a failed audit says the quota is spent (exit 1, not a sign-in failure): $last" $rc
 got=$(work_models top "$QUOTA")
 rc=0; [[ -z $got && ! -s $tmp/out-w ]] || rc=1; check "claude:work: after the refusal an audit tries nothing ($got)" $rc
+# Only Opus refused: the audit runs on Sonnet, and the Opus refusal is remembered (the answer shows the account works).
+rm -f "$state" "$tmp/out-w"
+stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; last=$a; done; echo "$m" >>"$STUB_LOG.w"
+[ "$last" = "Reply with exactly: ok" ] && [ "$m" != opus ] && { echo ok; exit 0; }
+[ "$m" = opus ] && { echo "API Error: 403 the monthly quota is exhausted"; exit 1; }; echo "the answer"; exit 0'
+: >"$STUB_LOG.w"
+DELEGATE_TIER=top timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>&1 || true
+got=$(tr '\n' ' ' <"$STUB_LOG.w")
+rc=0; [[ $got == "opus opus sonnet " && -s $tmp/out-w ]] && denied_has opus && ! denied_has sonnet || rc=1
+check "claude:work: an audit falls from a refused Opus to Sonnet and remembers Opus ($got)" $rc
+# Opus refused, then Sonnet fails for another reason: that is not a spent quota.
+rm -f "$state" "$tmp/out-w"
+stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; last=$a; done
+[ "$last" = "Reply with exactly: ok" ] && { echo ok; exit 0; }
+[ "$m" = opus ] && { echo "API Error: 403 the monthly quota is exhausted"; exit 1; }; echo "API Error: 500 internal"; exit 1'
+DELEGATE_TIER=top timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>"$STUB_LOG.werr" || true
+last=$(tail -n1 "$STUB_LOG.werr"); rc=0; [[ $last != *"quota is spent"* ]] || rc=1
+check "claude:work: an audit that fails for another reason is not called a spent quota ($last)" $rc
 rm -f "$state"
 stub claude 'echo "API Error: 403 the monthly quota is exhausted"; exit 1'
 DELEGATE_TIER=top timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>&1 || true
