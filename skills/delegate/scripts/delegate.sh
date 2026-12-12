@@ -178,6 +178,18 @@ sandbox_usable() {
   command -v bwrap >/dev/null && command -v socat >/dev/null && bwrap --ro-bind / / --unshare-user true 2>/dev/null
 }
 
+# Directories and files a snapshot child must not read: credentials and other tools' logins (sets `deny`).
+credential_denies() {
+  deny=("$HOME/.ssh" "$HOME/.gnupg" "$HOME/.aws" "$HOME/.netrc" "$HOME/.config/gh" "$HOME/.config/gcloud"
+        "$HOME/.config/claude" "$HOME/.local/share/keyrings" "$HOME/.git-credentials" "$HOME/.config/git/credentials"
+        "$HOME/.docker" "$HOME/.kube" "$HOME/.config/containers" "$HOME/.npmrc" "$HOME/.pypirc" "$HOME/.cargo/credentials"
+        "$HOME/.cargo/credentials.toml" "$HOME/.password-store" "$HOME/.mozilla" "$HOME/.config/google-chrome"
+        "$HOME/.config/chromium" "$HOME/.gem/credentials" "$HOME/.local/share/gem/credentials" "$HOME/.yarnrc.yml"
+        "$HOME/.m2/settings.xml" "$HOME/.config/pip" "$HOME/.azure" "$HOME/.vault-token" "$HOME/.terraform.d"
+        "$HOME/.config/hub" "${XDG_RUNTIME_DIR:-/run/user/$UID}/containers")
+  for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
+}
+
 # What a child in a throwaway snapshot may do, told to it (the sandboxes enforce it; this saves it trying what fails).
 snapnote() {  # $1 scratch dir, $2 what to say about gh, $3 what to say about the network
   printf '%s' "You work in a throwaway copy of the repository: run any shell command you need (git log, diff, show, blame, fetch, branch, commit with -s; builds, tests, rg, find). Keep your writes to the copy and \`$1\` (also \$TMPDIR, for scratch files): the owner's checkout is not yours to touch. $3 If \`git worktree add\` is refused, use \`git clone -q . \$TMPDIR/co\` for a second checkout (it shares the objects). $2 Nothing is sent out: no pushes, no comments or posts, no credentials. Nobody can answer a question or grant permission: do not ask, do what you can and say what you could not check."
@@ -213,7 +225,23 @@ case $tool in
     [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)." "The network is yours to read from (dependencies, public pages), never to send anything out with.")
 
 $prompt"
-    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
+    box=()
+    if [[ -n $snap && -z $write ]]; then
+      # agy has no sandbox of its own and runs with permissions skipped: confine it here. The system is read-only; it writes
+      # only the snapshot, this run's scratch directory and its own config dir (its login); other credential directories
+      # are hidden, as for a Claude child.
+      command -v bwrap >/dev/null && bwrap --ro-bind / / --unshare-user true 2>/dev/null ||
+        unsupported "agy in a snapshot needs bubblewrap (it has no sandbox of its own)"
+      credential_denies
+      box=(bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc --die-with-parent --bind "$snap" "$snap" --bind "$ctmp" "$ctmp"
+           --bind "$dir" "$dir")
+      for d in "${deny[@]}"; do
+        [[ -e $d && $d != "$dir" && $d != "$dir"/* ]] || continue
+        if [[ -d $d ]]; then box+=(--tmpfs "$d"); else box+=(--ro-bind /dev/null "$d"); fi
+      done
+      box+=(--ro-bind "$nobrowser" "$nobrowser")  # the shims may live under a hidden config dir (the plugin's)
+    fi
+    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run ${box[@]+"${box[@]}"} agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
   codex)
     # No connectors, plugins, browser, memory or analytics (web search stays on).
     opts=(--ephemeral --skip-git-repo-check -c analytics.enabled=false -c feedback.enabled=false)
@@ -251,14 +279,7 @@ $prompt"
       # this run's scratch dir, cannot read credential dirs, and `git push` is denied (the snapshot has no remote either).
       ctmp=$out.tmp; mkdir -p "$ctmp"
       # delegate's own shims stay readable even when the plugin lives under a denied Claude config dir (~/.claude/plugins)
-      deny=("$HOME/.ssh" "$HOME/.gnupg" "$HOME/.aws" "$HOME/.netrc" "$HOME/.config/gh" "$HOME/.config/gcloud"
-            "$HOME/.config/claude" "$HOME/.local/share/keyrings" "$HOME/.git-credentials" "$HOME/.config/git/credentials"
-            "$HOME/.docker" "$HOME/.kube" "$HOME/.config/containers" "$HOME/.npmrc" "$HOME/.pypirc" "$HOME/.cargo/credentials"
-            "$HOME/.cargo/credentials.toml" "$HOME/.password-store" "$HOME/.mozilla" "$HOME/.config/google-chrome"
-            "$HOME/.config/chromium" "$HOME/.gem/credentials" "$HOME/.local/share/gem/credentials" "$HOME/.yarnrc.yml"
-            "$HOME/.m2/settings.xml" "$HOME/.config/pip" "$HOME/.azure" "$HOME/.vault-token" "$HOME/.terraform.d"
-            "$HOME/.config/hub" "${XDG_RUNTIME_DIR:-/run/user/$UID}/containers")
-      for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
+      credential_denies
       top=$snap
       rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d)" "Read(/$d/**)"); done  # the Read tool too, not only the shell
       # Package registries and download hosts only (not github.com: it takes pushes), so builds and tests can fetch their

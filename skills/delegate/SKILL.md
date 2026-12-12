@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.38.0
+version: 0.38.1
 argument-hint: "budget | [--kind lookup|review|audit] [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -134,9 +134,12 @@ directory. A child in a snapshot may work freely there: Claude runs any shell co
 (bubblewrap on Linux, Seatbelt on macOS; without one it keeps a narrow read-only allowlist; no settings or hooks file is
 loaded, neither yours nor the repository's), Codex writes the snapshot, and both can read files anywhere (sibling
 checkouts) except credential directories (Claude, shell and Read tool: `~/.ssh`, `~/.config/gh`, the Claude, Codex and
-Gemini config dirs and the like; Codex's own sandbox cannot hide them). So git (log, diff, show, blame,
-fetch, branch, commit with `-s`), builds and tests all run. `git worktree add` is refused inside Claude's sandbox: a
-second checkout is `git clone -q . $TMPDIR/co` (shared objects). `gh` reads (`pr view/diff/list/checks`, `issue view/list`,
+Gemini config dirs and the like; Codex's own sandbox cannot hide them). agy has no sandbox of its own, so in a snapshot it runs
+inside bubblewrap (read-only system, writes only the snapshot, scratch and its own login dir, credential dirs hidden) and
+is refused where there is none, as on macOS; its D-Bus session stays reachable, since `agy:personal` signs in through the
+keyring. So git (log, diff, show, blame, fetch, branch, commit with `-s`), builds and tests all run.
+`git worktree add` is refused inside Claude's sandbox: a second checkout is `git clone -q . $TMPDIR/co` (shared objects). `gh`
+reads (`pr view/diff/list/checks`, `issue view/list`,
 `run view/list`, `api` GET, `search`) work through `scripts/ghshim/gh`, a read-only broker that keeps your login out of the
 child; another person's account gets none. Nothing is pushed or posted: `git push` is denied, the snapshot starts with no remote, no child
 gets an SSH agent or GitHub token, and nothing a child writes reaches your tree. A Claude child's shell reaches only package

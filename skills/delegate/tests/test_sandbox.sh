@@ -7,7 +7,7 @@ unset DELEGATE_DEPTH DELEGATE_SNAPSHOT DELEGATE_WRITE
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin" "$tmp/home/.local/share/laptop-setup" "$tmp/home/.codex" "$tmp/home/.claude-per2" "$tmp/home/.ssh"
+mkdir -p "$tmp/bin" "$tmp/home/.local/share/laptop-setup" "$tmp/home/.codex" "$tmp/home/.claude-per2" "$tmp/home/.ssh" "$tmp/home/.gemini"
 echo '{"profile": "personal"}' >"$tmp/home/.local/share/laptop-setup/machine.json"
 printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$@" >"$STUB_LOG.claude"' \
   'printf "%s\n" "${DELEGATE_GH_SPOOL-nospool}" >"$STUB_LOG.claude.spool"' 'echo "VERDICT: ok"' >"$tmp/bin/claude"
@@ -15,8 +15,9 @@ printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$@" >"$STUB_LOG.claude"' \
 printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$@" >"$STUB_LOG.codex"' \
   'printf "%s\n" "${DELEGATE_GH_SPOOL-nospool}" >"$STUB_LOG.codex.spool"' \
   'while [ $# -gt 0 ]; do [ "$1" = -o ] && echo "VERDICT: ok" >"$2"; shift; done' >"$tmp/bin/codex"
+printf '%s\n' '#!/usr/bin/env bash' 'echo started >"$STUB_LOG.agy"' 'echo "VERDICT: ok"' >"$tmp/bin/agy"
 # A sandbox that is there: stub bwrap and socat so the check passes on any machine.
-printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/bwrap"; cp "$tmp/bin/bwrap" "$tmp/bin/socat"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"$STUB_LOG.bwrap"\nexit 0\n' >"$tmp/bin/bwrap"; cp "$tmp/bin/bwrap" "$tmp/bin/socat"
 printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/gh"
 chmod +x "$tmp/bin/"*
 export STUB_LOG=$tmp/log PATH=$tmp/bin:$PATH HOME=$tmp/home
@@ -103,4 +104,32 @@ check "codex snapshot: git dir writable" "$STUB_LOG.codex" 'writable_roots=\[".*
 check "codex snapshot: gh through the shim" "$STUB_LOG.codex.spool" '/gh$'
 run -- codex:work
 check "codex in place: read-only" "$STUB_LOG.codex" '^--sandbox=read-only$' 'writable_roots'
+# agy has no sandbox of its own: in a snapshot it runs inside bubblewrap, read-only but for the snapshot, scratch and its login
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"$STUB_LOG.bwrap"\nexit 0\n' >"$tmp/bin/bwrap"
+run DELEGATE_SNAPSHOT="$repo" -- agy:personal
+log=$STUB_LOG.bwrap
+check "agy snapshot: inside bwrap, system read-only" "$log" '^--ro-bind$'
+check "agy snapshot: credential dir hidden" "$log" "^$tmp/home/.ssh$"
+check "agy snapshot: snapshot writable" "$log" "^$repo$"
+check "agy snapshot: own login dir writable, not hidden" "$log" "^--bind$" "^--tmpfs$.*home/.gemini"
+if [[ $(uname -s) != Darwin ]]; then  # without bwrap agy is refused, not run open
+  printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/bwrap"
+  run DELEGATE_SNAPSHOT="$repo" -- agy:personal
+  if [[ -e $STUB_LOG.agy ]]; then echo "FAIL agy snapshot without bwrap: ran unconfined"; fail=1
+  else echo "ok   agy snapshot without bwrap: refused"; fi
+fi
+# With a real bwrap: what the confined agy can and cannot reach
+if [[ $(uname -s) != Darwin ]] && /usr/bin/bwrap --ro-bind / / --unshare-user true 2>/dev/null; then
+  rm -f "$tmp/bin/bwrap"; touch "$tmp/home/.ssh/key"
+  printf '%s\n' '#!/usr/bin/env bash' '[ -z "$(ls -A "$HOME/.ssh")" ] && echo ssh=hidden || echo ssh=reachable' \
+    'touch "$HOME/escape" 2>/dev/null && echo home=writable || echo home=readonly' \
+    'touch "$PWD/mine" 2>/dev/null && echo snapshot=writable || echo snapshot=readonly' \
+    'touch "$HOME/.gemini/login" 2>/dev/null && echo login=writable || echo login=readonly' \
+    'echo "VERDICT: ok"' >"$tmp/bin/agy"
+  (cd "$repo" && DELEGATE_TIMEOUT=30 DELEGATE_SNAPSHOT="$repo" bash "$root/skills/delegate/scripts/delegate.sh" agy:personal \
+    "$tmp/prompt" "$tmp/out-real" >/dev/null 2>&1) || true
+  check "agy in real bwrap: credentials hidden, system read-only, snapshot and login writable" "$tmp/out-real" \
+    '^ssh=hidden$' 'reachable|home=writable|snapshot=readonly|login=readonly'
+  [[ ! -e $tmp/home/escape ]] || { echo "FAIL agy escaped to the home dir"; fail=1; }
+fi
 exit "$fail"
