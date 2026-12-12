@@ -19,6 +19,7 @@ jobs:
       - name: Run shellcheck
         run: |
           find skills -type f -name "*.sh" -exec shellcheck -S warning {} +
+          shellcheck -S warning .githooks/commit-msg
 
   markdownlint:
     name: Markdownlint
