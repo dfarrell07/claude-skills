@@ -30,9 +30,11 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   of the front-loaded line: the share is zero at the start and rises roughly exponentially to all of it at the reset.
   A catch-up floor raises it when the working hours left (weekdays 08-18 local) could not otherwise spend what work
   may have (a working hour spends about 1.5% of the week: a spare run takes at most 60% of a 5h window, and a 5h
-  window is about 15% of the week), so a quiet week is opened early enough to be used, and sooner when a weekend
-  falls before its reset. It never passes 75%: the owner keeps the rest. A week personal use keeps on its
-  line stays above the work line and work never touches it. Never on a work machine, never `agy:personal2`.
+  window is about 15% of the week). The floor keeps twice that capacity in hand, because the owner's own use and the 5h
+  cap mean the hours rarely all spend it: a quiet week opens for work on Wednesday or Thursday, not on Tuesday, and
+  sooner when a weekend falls before its reset. A week within 15 minutes of its reset takes no shared
+  run. It never passes 75%: the owner keeps the rest. A week personal use keeps on its line stays above the work line
+  and work never touches it. Never on a work machine, never `agy:personal2`.
 - **Spare**: `spare` means tried first, for a single run ahead of the work accounts too, and in the Claude slot of a
   panel: while the week is behind the work line, or, for personal content, behind the front-loaded line. `--write`
   never goes there; a high-effort run gives it no priority, though it may fill a slot nothing else can, at its own

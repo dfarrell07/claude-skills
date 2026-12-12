@@ -86,7 +86,7 @@ case $kind:$account in
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="sonnet haiku"             deffort=medium ;;  # monthly quota: haiku alone once it is spent
   claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=900 ;;  # shared: short and capped
-  claude:*)    dmodels="sonnet opus"              deffort=medium ;;  # opus: a panel's second Claude slot (DELEGATE_RUNG)
+  claude:*)    dmodels="sonnet opus"              deffort=medium ;;
   *)           unsupported "unknown tool" ;;
 esac
 timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-1800}}
@@ -151,25 +151,6 @@ if [[ $target == claude:work && $tier == top && -z $model ]]; then
   better=(); for m in "${models[@]}"; do [[ $m == haiku ]] || better+=("$m"); done
   [[ ${#better[@]} -gt 0 ]] || { echo "FAIL $target: its monthly quota is spent: no model fit for an audit is left" >&2; exit 1; }
   models=("${better[@]}")
-fi
-# A panel's repeat of a family (DELEGATE_RUNG=n, set by `delegate run`) starts at the list's n-th model, so two slots
-# on one account still give two models' views; the others follow as fallbacks.
-rung=${DELEGATE_RUNG:-0}
-if [[ -z $model && -z $tier && $rung =~ ^[1-9][0-9]*$ && ${#models[@]} -gt 1 ]]; then
-  i=$((rung % ${#models[@]}))
-  models=("${models[$i]}" "${models[@]:0:$i}" "${models[@]:$((i + 1))}")
-fi
-# Models whose own limit (a pool for one model only) is tight (DELEGATE_AVOID_MODELS, from `delegate run`) go last.
-if [[ -z $model && -n ${DELEGATE_AVOID_MODELS:-} && ${#models[@]} -gt 1 ]]; then
-  front=() back=()
-  for m in "${models[@]}"; do
-    hit='' lm=$(tr '[:upper:]' '[:lower:]' <<<"$m")
-    while IFS= read -r a; do  # one name per line; exact, or a family prefix
-      [[ -n $a && ( $lm == "$a" || $lm == "$a"-* ) ]] && hit=1
-    done < <(tr '[:upper:]' '[:lower:]' <<<"$DELEGATE_AVOID_MODELS")
-    if [[ -n $hit ]]; then back+=("$m"); else front+=("$m"); fi
-  done
-  models=(${front[@]+"${front[@]}"} ${back[@]+"${back[@]}"})
 fi
 exec 3>&2 # the trap can fire while the tool's own stderr redirect is still active
 trap 'trap - ERR; echo "FAIL $target: ...$({ tail -c 300 "$err"; head -c 300 "$out"; } 2>/dev/null | tr -s "[:space:]" " ")" >&3 || true; rm -f "$out"' ERR
@@ -386,9 +367,9 @@ for m in "${models[@]}"; do
     python3 -I "$here/models.py" --record "$target" "$m" denied 2>/dev/null || true
   fi
 done
-# Haiku answering shows the account works; an audit never runs it, so a probe stands in.
+# An answer shows the account works; an audit never runs Haiku, so a probe stands in when it got none.
 works=''
-[[ -n $ok && ${m:-} == haiku ]] && works=1
+[[ -z $ok ]] || works=1  # any answer shows the account works, so a model it refused is the quota's
 if [[ -z $ok && -z $works && $tier == top && ${#refused_models[@]} -gt 0 ]]; then
   probe haiku; [[ $probe_out == [Oo][Kk]* && -z $probe_err ]] && works=1
 fi
@@ -396,7 +377,7 @@ if [[ -n $works && ${#refused_models[@]} -gt 0 ]]; then
   for r in "${refused_models[@]}"; do python3 -I "$here/models.py" --record "$target" "$r" denied 2>/dev/null || true; done
 fi
 # An audit left with nothing better: the quota is spent, which is not a sign-in failure whatever status code it carried.
-if [[ -z $ok && -n $works && $tier == top && ${#refused_models[@]} -gt 0 ]]; then
+if [[ -z $ok && -n $works && $tier == top && ${#refused_models[@]} -eq ${#models[@]} ]]; then
   rm -f "$out"; echo "FAIL $target: its monthly quota is spent: no model fit for an audit is left" >&2; exit 1
 fi
 [[ -z $ok || -n $model || -n $shared ]] ||

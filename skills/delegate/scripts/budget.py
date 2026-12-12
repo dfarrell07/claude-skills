@@ -8,6 +8,7 @@ Asks each CLI for its own usage and reads no credential file; a Claude reading i
 account is read only when a run is about to use it. Starts any unstarted agy weekly clock with one tiny prompt.
 """
 import calendar
+import fcntl
 import json
 import math
 import re
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -120,8 +122,9 @@ SHARED_MARGIN = 10  # points above the line that personal content may still run,
 WORK_SHARE_RISE = 3.0  # c: work's share of the line is (e^(c x) - 1) / (e^c - 1): 18% half way, 39% at 5/7, 100% at the end
 WINDOW_WEEK_PCT = 15  # percent of the week one whole 5h window can spend: the most any window can add
 WORK_HOURS = (8, 18)  # local weekday hours work content runs in: the catch-up line counts only these
-WORK_PCT_PER_HOUR = 1.5  # percent of the week a working hour can spend: a 5h window's 60% of 15% is 1.8 per hour
-SHARED_FEASIBLE = 1.0  # the catch-up line keeps what is left within this share of what the working hours can spend
+WORK_PCT_PER_HOUR = 1.5  # percent of the week a working hour can spend: a 5h window's 60% of 15% over its 5h is 1.8, less the idle hours: 1.5
+SHARED_FEASIBLE = 2.0  # the catch-up line keeps what is left within this many times what the working hours can spend (the
+# owner's own use and the 5h cap mean they rarely spend it all: at 1.0 work held about 98% of the spare by Thursday)
 SHARED_PROBE_MAX_AGE = 120  # seconds: a shared account's reading is reused this long, and older ones read as stale
 SHARED_RUN_REUSE = 30  # seconds: right before a run starts, a reading this fresh is not taken again
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
@@ -360,6 +363,8 @@ def shared_assess(pools, now, work=False):
     weeks = [p for p in pools if not is_short(p, pools) and p.window > H5]
     if not any(p.model is None for p in weeks) or any(p.reset is None for p in weeks):
         return "blocked", None, "shared: no complete weekly reading"
+    if any(w.reset - now < SURGE_RESET_MARGIN for w in weeks):  # a reading from before the reset: a run would spend the next week
+        return "blocked", None, "shared: a weekly window is about to reset"
     behind = all(100 - w.left < work_line(w, now) for w in weeks)
     limit = SHARED_5H_SPARE_USED if behind else SHARED_5H_MAX_USED
     for p in pools:
@@ -377,7 +382,7 @@ def shared_assess(pools, now, work=False):
         if 100 - w.left > cap(w):
             return "blocked", None, f"shared: {w.name} {100 - w.left:.0f}% used > {cap(w):.0f}% share so far"
     tight = min(weeks, key=lambda w: work_line(w, now) - (100 - w.left))  # nearest the work line, or furthest past it
-    said, line = f"shared: {tight.name} {100 - tight.left:.0f}% used", f"{max(work_line(tight, now), 0):.0f}%"
+    said, line = f"shared: {tight.name} {100 - tight.left:.0f}% used", f"{work_line(tight, now):.0f}%"
     if behind:
         return "spare", pace(tight, now), f"{said}, spare: under the {line} work line"
     if work:
@@ -781,10 +786,19 @@ def load_cache():
 def save_cache(cache):
     path = cache_path()
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    tmp = f"{path}.{os.getpid()}"
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}"  # threads of one run save at once
     with open(tmp, "w") as f:
         json.dump(cache, f)
     os.replace(tmp, path)
+
+
+@contextmanager
+def cache_locked():
+    """Hold the cache's lock around a read-modify-write: parallel runs marking accounts never overwrite each other."""
+    os.makedirs(os.path.dirname(cache_path()), mode=0o700, exist_ok=True)
+    with open(f"{cache_path()}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 UNUSABLE_HOLD = 6 * 3600  # seconds a run-found sign-in failure outlasts readings: local checks can't see a revoked key
@@ -796,21 +810,23 @@ def mark_unusable(target, why, now, hold=UNUSABLE_HOLD):
     """A run found the target unable to sign in: record that as its reading and keep it for `hold` seconds
     (UNUSABLE_HOLD), past normal refreshes (whose local checks, like `codex login status`, would call a revoked key
     fine again); `budget --fresh` clears it."""
-    cache = load_cache()
-    ratio = (cache.get(target) or {}).get("ratio")
-    cache[target] = {"at": now.timestamp(), "pools": why, "hold_until": now.timestamp() + hold,
-                     **({"ratio": ratio} if ratio else {})}
-    save_cache(cache)
+    with cache_locked():
+        cache = load_cache()
+        ratio = (cache.get(target) or {}).get("ratio")
+        cache[target] = {"at": now.timestamp(), "pools": why, "hold_until": now.timestamp() + hold,
+                         **({"ratio": ratio} if ratio else {})}
+        save_cache(cache)
 
 
 def invalidate(target):
     """A run hit the target's quota: its cached reading is stale, so the next read takes a new one at once (a sign-in
     hold stays)."""
-    cache = load_cache()
-    c = cache.get(target)
-    if isinstance(c, dict) and c.get("hold_until", 0) <= time.time():
-        c["invalid"] = True
-        save_cache(cache)
+    with cache_locked():
+        cache = load_cache()
+        c = cache.get(target)
+        if isinstance(c, dict) and c.get("hold_until", 0) <= time.time():
+            c["invalid"] = True
+            save_cache(cache)
 
 
 def collect(target, now):
@@ -882,7 +898,8 @@ def recorded(target, now):
     why = f"budget {used}% used as of {at.astimezone():%m-%d}, resets in {until(reset, now)} (recorded figure)"
     if used >= 100:
         return "blocked", None, why
-    start = month_before(reset.astimezone())  # in local time, as next_month set it: UTC dates differ east of it
+    # In local time, as next_month set it (UTC dates differ east of it), and a clock change in between must not move it.
+    start = month_before(reset.astimezone().replace(tzinfo=None)).astimezone()
     r = pace(Pool("month", 100 - used, reset - start, reset), at)
     return ("hold", r, f"{why}: behind pace") if r < HOLD_BELOW else ("metered", None, why)
 
@@ -1104,7 +1121,7 @@ def rows_json(rs):
 
 
 def with_models(rs):
-    """Each row's first-choice model (models.py: cached lists, refreshed when older than its TTL); never fails."""
+    """Each row's model for a review run (models.py: cached lists, refreshed when older than its TTL); never fails."""
     sys.path.insert(0, HERE)
     try:
         import models
@@ -1114,7 +1131,7 @@ def with_models(rs):
         if x["verdict"] not in RANK:  # not set up, logged out: no model to name
             continue
         try:
-            c = models.candidates(x["target"])
+            c = models.tier_chain(x["target"], "balanced")  # what a review runs on (the commonest kind)
         except Exception:  # noqa: BLE001
             c = []
         x["model"] = c[0] if c else None

@@ -206,17 +206,18 @@ class Shared(unittest.TestCase):
             now = self.MON + timedelta(days=day)
             left = b.work_hours_left(week_, now)
             self.assertEqual(left, 50 - 10 * day, day)  # the start is 09:00: 49 or 50 hours, the reset's 08:00 counted
-            self.assertAlmostEqual(b.SHARED_WORK_MAX - b.catch_up_line(week_, now),
-                                   b.SHARED_FEASIBLE * b.WORK_PCT_PER_HOUR * left)
+            want = max(b.SHARED_WORK_MAX - b.SHARED_FEASIBLE * b.WORK_PCT_PER_HOUR * left, 0)  # nothing early in the week
+            self.assertAlmostEqual(b.catch_up_line(week_, now), want)
         self.assertEqual(b.work_hours_left(week_, self.at(5, 12)), 1, "a weekend and the reset's own 08:00 are left")
-        self.assertAlmostEqual(b.catch_up_line(week_, self.at(5, 12)), b.SHARED_WORK_MAX - b.WORK_PCT_PER_HOUR)
+        self.assertAlmostEqual(b.catch_up_line(week_, self.at(5, 12)),
+                               b.SHARED_WORK_MAX - b.SHARED_FEASIBLE * b.WORK_PCT_PER_HOUR)
 
     def test_a_weekend_before_the_reset_opens_the_week_sooner(self):
         friday_start = self.MON + timedelta(days=4)  # the same weekdays left, but this week resets on a Friday
         fri_week = b.Pool("week", 100, b.WEEK, friday_start + b.WEEK)
         mon_week = self.used(0)
         x_day4 = lambda w, now: b.catch_up_line(w, now)
-        self.assertGreater(x_day4(mon_week, self.MON + 4 * timedelta(days=1)), 50)
+        self.assertGreater(x_day4(mon_week, self.MON + 4 * timedelta(days=1)), 40)
         self.assertEqual(b.catch_up_line(fri_week, friday_start), 0)
 
     def test_a_week_left_this_late_is_work_content_from_before_it_cannot_be_spent(self):
@@ -253,11 +254,18 @@ class Shared(unittest.TestCase):
 
     def test_a_quiet_week_is_spare_for_work_and_one_on_the_line_never(self):
         self.assertEqual(b.shared_assess([self.used(2)], self.MON + H, work=True)[0], "blocked", "start: personal first")
-        for day in range(1, 7):
+        # Tuesday: the share is still small and the working hours left could spend the week, so personal use goes first
+        self.assertEqual(b.shared_assess([self.used(2)], self.at(1, 12), work=True)[0], "blocked", "Tuesday")
+        for day in range(2, 7):
             when, x = self.at(day, 12), (self.at(day, 12) - self.MON) / b.WEEK
             self.assertEqual(b.shared_assess([self.used(2)], when, work=True)[0], "spare", day)
             busy = b.total_line(x, b.SHARED_TOP) + 1  # personal projects keep it on the plan
             self.assertEqual(b.shared_assess([self.used(busy)], when, work=True)[0], "blocked", day)
+
+    def test_a_shared_week_about_to_reset_takes_no_run(self):
+        week_ = b.Pool("week", 98, b.WEEK, self.at(5) + timedelta(minutes=10))
+        self.assertEqual(b.shared_assess([week_], self.at(5))[0], "blocked")
+        self.assertIn("about to reset", b.shared_assess([week_], self.at(5), work=True)[2])
 
     def test_every_weekly_window_must_be_behind_for_work(self):
         sonnet = b.Pool("week sonnet", 20, b.WEEK, self.MON + b.WEEK, "sonnet")

@@ -1706,9 +1706,9 @@ class Kinds(unittest.TestCase):
     def test_the_kind_sets_the_tier_and_effort_and_an_override_wins(self):
         for kind, tier, effort in (("lookup", "cheap", "low"), ("review", "balanced", "medium"), ("audit", "top", "high")):
             self.assertEqual(cli.KINDS[kind][:2], (tier, effort))
-        self.assertEqual(cli.kind_settings("audit", None, {}), ("top", "high"))
-        self.assertEqual(cli.kind_settings("audit", "low", {"DELEGATE_EFFORT": "xhigh"}), ("top", "low"), "the flag wins")
-        self.assertEqual(cli.kind_settings("lookup", None, {"DELEGATE_EFFORT": "high"}), ("cheap", "high"), "then the env")
+        self.assertEqual(cli.kind_settings("audit", None), ("top", "high"))
+        self.assertEqual(cli.kind_settings("audit", "low"), ("top", "low"), "the flag wins")
+        self.assertEqual(cli.kind_settings("lookup", None), ("cheap", "low"), "the caller's environment does not")
         self.assertNotIn("--effort", subprocess.run(
             [sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "--help"], capture_output=True, text=True).stdout)
 
@@ -1746,31 +1746,6 @@ class ModelMix(Pick):
         self.assertEqual(picks[:5], ["agy:personal"] * 5, "the account with more spare goes first")
         self.assertLessEqual(abs(left["agy:personal"] - left["codex:personal"]), 2, "then they drain evenly")
         self.assertIn("codex:personal", picks[-10:])
-
-    def test_a_panel_slot_starts_at_its_familys_next_model(self):
-        self.assertEqual([cli.rung_of(["agy:personal", "codex:personal", "agy:personal"], i) for i in (1, 2, 3)],
-                         [0, 0, 1])
-        self.assertEqual([cli.rung_of(["codex:work", "codex:personal"], i) for i in (1, 2)], [0, 0],
-                         "two Codex accounts list different models: each keeps its best")
-        self.assertEqual([cli.rung_of(["codex:work", "codex:work"], i) for i in (1, 2)], [0, 1])
-        self.assertEqual([cli.rung_of(["claude:personal", "claude:personal2"], i) for i in (1, 2)], [0, 1],
-                         "Claude accounts share aliases")
-        self.assertEqual(cli.rung_of(["claude:work", "claude:personal"], 2), 0, "haiku and sonnet already differ")
-
-    def test_a_model_whose_own_limit_is_tight_is_tried_last(self):
-        stamp = NOW.timestamp()
-        week = 7 * 86400
-        pools = [{"name": "week", "left": 70.0, "window": week, "reset": stamp + 3 * 86400, "model": None},
-                 {"name": "Opus week", "left": 3.0, "window": week, "reset": stamp + 3 * 86400, "model": "opus"},
-                 {"name": "Sonnet week", "left": 80.0, "window": week, "reset": stamp + 3 * 86400, "model": "sonnet"}]
-        saved = b.load_cache
-        self.addCleanup(setattr, b, "load_cache", saved)
-        b.load_cache = lambda: {"claude:personal": {"at": stamp, "pools": pools}}
-        self.assertEqual(cli.tight_models("claude:personal", NOW), ["opus"])
-        b.load_cache = lambda: {"claude:personal": {"at": stamp, "pools": pools[:1]}}
-        self.assertEqual(cli.tight_models("claude:personal", NOW), [], "account-wide pools only: nothing to avoid")
-        b.load_cache = lambda: {"codex:work": {"at": stamp, "pools": "metered: org"}}
-        self.assertEqual(cli.tight_models("codex:work", NOW), [])
 
 
 class OwnSpare(NudgeFixture, unittest.TestCase):

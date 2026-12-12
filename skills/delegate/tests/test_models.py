@@ -259,6 +259,12 @@ class Kinds(Base):
         self.assertFalse(m.quota_spent("claude:work", T + 40 * DAY))
         self.assertFalse(m.quota_spent("claude:personal", T), "only the monthly-quota account")
 
+    def test_an_opus_refusal_alone_does_not_spend_an_audit(self):
+        m.record("claude:work", "opus", "denied", T)
+        self.assertFalse(m.quota_spent("claude:work", T + DAY, tier="top"), "sonnet can still answer an audit")
+        self.assertFalse(m.quota_spent("claude:work", T + DAY))
+        self.assertEqual(self.models("claude:work", "audit", T + DAY), ["sonnet", "haiku"])
+
     def test_other_accounts_refusals_last_a_week(self):
         m.record("codex:work", "gpt-6.3-astra", "denied", T)
         self.assertEqual(self.models("codex:work", "audit", T + 8 * DAY)[0], "gpt-6.3-astra")
