@@ -106,16 +106,19 @@ def available(target):
 
 def here(targets):
     return [t for t in targets if available(t)]
-# A shared account is its owner's and for personal projects first. Personal content may use it while its owner is idle
-# and inside a share of the week that opens early. Work content may use only what would otherwise lapse: while the week's
-# use (anyone's) is behind a work line that rises evenly over the working hours, so work stops once the account catches
-# up, and its owner and personal projects never have less than an even share of the time left.
+# Every weekly window is paced on a front-loaded line: use is spread over the week from its start, the rate falling
+# roughly logarithmically toward the reset (total_line). A shared account is its owner's and for personal projects
+# first. Personal content may use it while its owner is idle and inside a share that follows that line. Work content may
+# use only what personal projects leave: its share of the line rises roughly exponentially toward the reset
+# (work_share), and a catch-up line lifts it sooner whenever the windows left could not otherwise spend the week.
+TOTAL_FRONT = 4.0  # a: the line is ln(1 + a x) / ln(1 + a); its rate at the start is (1 + a) times the rate at the reset
 SHARED_5H_MAX_USED = 20  # percent; above this the owner is probably working
 SHARED_5H_SPARE_USED = 60  # behind the work line: runs start up to this, so no 5h window is ever taken whole
-SHARED_WEEK_BASE, SHARED_WEEK_MAX = 25, 85  # weekly share of use, whoever spent it: from base up to max
-SHARED_FRONT = 5 / 7  # of the week: the share reaches its max here and stays
-SHARED_WORK_MAX = 75  # the work line's top: what is left is for the owner's weekend
-SHARED_LAG = 10  # points of the week the work line starts below zero: personal use gets the first go
+SHARED_BASE, SHARED_TOP = 25, 95  # percent of the week: a personal share open from the start, and the line's end
+SHARED_MARGIN = 10  # points above the line that personal content may still run, "ok" rather than "spare"
+WORK_SHARE_RISE = 3.0  # c: work's share of the line is (e^(c x) - 1) / (e^c - 1): 18% half way, 39% at 5/7, 100% at the end
+WINDOW_WEEK_PCT = 15  # percent of the week one whole 5h window can spend: the most any window can add
+SHARED_FEASIBLE = 0.5  # the catch-up line keeps what is left within this share of what the windows left can spend
 SHARED_PROBE_MAX_AGE = 120  # seconds: a shared account's reading is reused this long, and older ones read as stale
 SHARED_RUN_REUSE = 30  # seconds: right before a run starts, a reading this fresh is not taken again
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
@@ -158,10 +161,24 @@ def unstarted(p, now):
     return p.left >= 100 and p.reset is not None and p.reset - now >= p.window - UNSTARTED_SLACK
 
 
+def week_x(w, now):
+    """How far into its own window a pool is, 0 to 1."""
+    return min(max(1 - (w.reset - now) / w.window, 0), 1)
+
+
+def total_line(x, top=100.0):
+    """Percent of a week's quota to have used by fraction x of it: front-loaded, its rate falling like 1 / (1 + a x),
+    so the early days carry most of it and the last carry little the 15%-of-the-week 5h windows could not spend."""
+    return top * math.log1p(TOTAL_FRONT * x) / math.log1p(TOTAL_FRONT)
+
+
 def pace(p, now):
-    """R = L*W / (100*T): the burn rate that ends at zero at reset, over the steady rate."""
+    """R = the share of the quota left over the share the line has left: above 1, behind the line (spare that lapses
+    unless used); below 1, ahead of it. A weekly window follows total_line; any other is spent evenly."""
     p = fresh(p, now)
     t = max((p.reset - now).total_seconds(), 60)
+    if p.window == WEEK:
+        return p.left / max(100 - total_line(week_x(p, now)), 0.5)
     return p.left * p.window.total_seconds() / (100 * t)
 
 
@@ -284,15 +301,25 @@ def assess(pools, now, orchestrator=False, floor=None, surging=False):
     return ("hold" if r is not None and r < hold and not surging else "ok"), r, name  # a surge: the week lapses
 
 
+def work_share(x):
+    """The share of the line work content may take at fraction x of the week: small while personal projects might still
+    want it, rising roughly exponentially to all of it at the reset."""
+    return math.expm1(WORK_SHARE_RISE * x) / math.expm1(WORK_SHARE_RISE)
+
+
+def catch_up_line(x):
+    """Percent used below which the windows left could not spend the rest of the week at the 60% a spare run may take
+    of each: the week left may be at most SHARED_FEASIBLE of what its remaining 5h windows can add."""
+    can = (1 - x) * (WEEK / H5) * WINDOW_WEEK_PCT * SHARED_5H_SPARE_USED / 100
+    return max(SHARED_TOP - SHARED_FEASIBLE * can, 0)
+
+
 def work_line(w, now):
-    """Percent used of a shared account's week below which work content may use it: -SHARED_LAG at the week's start,
-    SHARED_WORK_MAX once its working hours are gone. Those are weekdays (local time) more than a day before the reset,
-    so a week resetting on Monday gets there by Friday night and no weekend is counted on."""
-    start = w.reset - w.window
-    hours = [(start + timedelta(hours=h)).astimezone().weekday() < 5
-             for h in range((w.window - DAY) // timedelta(hours=1))]
-    done = min(max((now - start) // timedelta(hours=1), 0), len(hours))
-    return (SHARED_WORK_MAX + SHARED_LAG) * sum(hours[:done]) / sum(hours) - SHARED_LAG
+    """Percent used of a shared account's week below which work content may use it: the line's work share, or the
+    catch-up line when that is higher, never above the line itself. Zero at the start: personal use gets the first go."""
+    x = week_x(w, now)
+    top = total_line(x, SHARED_TOP)
+    return min(max(top * work_share(x), catch_up_line(x)), top)
 
 
 def shared_assess(pools, now, work=False):
@@ -313,10 +340,10 @@ def shared_assess(pools, now, work=False):
             return "blocked", None, f"shared: owner active ({p.name} {100 - p.left:.0f}% used){when}"
 
     def passed(w):  # how far into its own week
-        return min(max(1 - (w.reset - now) / w.window, 0), 1)
+        return week_x(w, now)
 
     def cap(w):  # each window against its own point in its own week
-        return SHARED_WEEK_BASE + (SHARED_WEEK_MAX - SHARED_WEEK_BASE) * min(passed(w) / SHARED_FRONT, 1)
+        return min(max(total_line(passed(w), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)
 
     for w in weeks:
         if 100 - w.left > cap(w):
@@ -328,8 +355,8 @@ def shared_assess(pools, now, work=False):
     if work:
         return "blocked", None, f"{said}, kept for personal use (work line {line})"
     w = max(weeks, key=lambda w: (100 - w.left) / cap(w))  # the closest to its cap
-    early = all(passed(x) < SHARED_FRONT for x in weeks if x.model is None)
-    return ("spare" if early else "ok"), pace(w, now), f"shared: {w.name} {100 - w.left:.0f}% used of a {cap(w):.0f}% share so far"
+    on_plan = all(100 - x.left < total_line(passed(x), SHARED_TOP) for x in weeks if x.model is None)
+    return ("spare" if on_plan else "ok"), pace(w, now), f"shared: {w.name} {100 - w.left:.0f}% used of a {cap(w):.0f}% share so far"
 
 
 RANK = {"surge": -1, "spare": 0, "ok": 0, "metered": 1, "hold": 2, "stale": 2, "blocked": 3}
@@ -1003,8 +1030,8 @@ Each row: verdict, account, pace, then the pool that decides it (or why it can't
 first-choice model, notes].
   surge    its week lapses unless used hard (more than half of each remaining short window, 5h or Codex's 1d):
            picked first, each window used down to {SURGE_KEEP_5H}% left. Your own accounts only.
-  spare    another person's shared account with quota that would lapse (or early in its week, for personal
-           content), owner idle: picked first. Work content gets it only while behind its work line.
+  spare    another person's shared account with quota that would lapse (or behind its front-loaded week line, for
+           personal content), owner idle: picked first. Work content gets it only while behind its work line.
   ok       has room: delegate picks it.
   hold     behind pace (pace below {HOLD_BELOW}; {HOLD_BELOW_ORCH} for this session's own account), or a short window
            near its floor: at most one run per call.

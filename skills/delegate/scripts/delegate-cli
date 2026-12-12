@@ -1249,9 +1249,9 @@ def spare_line(now):
     open_ = [t for t in b.here(b.group_targets("personal")) if b.spare_hint(t, cache.get(t), now)]
     if not open_:
         return None
-    return (f"delegate: {', '.join(open_)} has quota that would lapse: send side work you would do anyway "
-            "(reviews, audits, research) through `delegate run --group auto --prompt-file F` from a work repository or one "
-            "of your own. Never invent work.")
+    return (f"delegate: {', '.join(open_)} has quota that would lapse: send reviews, audits, research and other side "
+            "work you would do anyway through `delegate run --group auto --prompt-file F` from a work repository or one of "
+            "your own, instead of built-in Opus subagents (those are for a single quick check). Never invent work.")
 
 
 def own_lapse_line(now):

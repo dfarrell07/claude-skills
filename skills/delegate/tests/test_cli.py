@@ -2107,7 +2107,7 @@ class SharedReads(unittest.TestCase):
         b.spare_possible = self.saved[4]  # the real rule, judged from the reading the read below leaves in the cache
         self.addCleanup(setattr, b, "unmade", b.unmade)
         b.unmade = lambda t: False  # ~/.claude-per2 exists on this machine
-        week = b.Pool("week", 90.0, b.WEEK, NOW + timedelta(days=6))
+        week = b.Pool("week", 90.0, b.WEEK, NOW + timedelta(days=1))  # 10% used with a day to go: under the work line
         cli.shared_ok = lambda t, now, *a, **k: self.reads.append(t) or self.cache.update(
             {t: {"at": NOW.timestamp(), "pools": b.to_json([week]), "by_run": True}}) or (True, "spare")
         self.assertEqual(self.first("work"), [t])

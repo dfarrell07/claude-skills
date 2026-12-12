@@ -43,16 +43,35 @@ class Pace(unittest.TestCase):
     def test_fresh_pool_is_on_pace(self):
         self.assertAlmostEqual(b.pace(week(100, b.WEEK), NOW), 1.0)
 
-    def test_mid_window_behind_and_ahead(self):
-        self.assertAlmostEqual(b.pace(week(40, b.WEEK / 2), NOW), 0.8)
-        self.assertAlmostEqual(b.pace(week(60, b.WEEK / 2), NOW), 1.2)
+    def test_a_week_is_paced_on_the_front_loaded_line(self):
+        left = 100 - b.total_line(0.5)  # about 32% left is on the line half way
+        self.assertAlmostEqual(b.pace(week(left, b.WEEK / 2), NOW), 1.0)
+        self.assertAlmostEqual(b.pace(week(40, b.WEEK / 2), NOW), 40 / left)
+        self.assertGreater(b.pace(week(50, b.WEEK / 2), NOW), 1.4, "an even week is behind a front-loaded plan")
 
     def test_ratio_climbs_toward_reset(self):
-        self.assertAlmostEqual(b.pace(week(30, H), NOW), 50.4)  # 30% left, 1h to go: spend hard
+        self.assertAlmostEqual(b.pace(week(30, H), NOW), 60.0)  # 30% left, 1h to go: spend hard (line's end floored)
 
-    def test_comparable_across_window_lengths(self):
+    def test_other_windows_are_spent_evenly(self):
         month = b.Pool("30d", 50, timedelta(days=30), NOW + timedelta(days=15))
-        self.assertAlmostEqual(b.pace(month, NOW), b.pace(week(50, b.WEEK / 2), NOW))
+        self.assertAlmostEqual(b.pace(month, NOW), 1.0)
+        day = b.Pool("1d", 25, b.DAY, NOW + 6 * H)
+        self.assertAlmostEqual(b.pace(day, NOW), 1.0)
+
+    def test_the_total_line_is_front_loaded_and_its_rate_falls(self):
+        self.assertAlmostEqual(b.total_line(0), 0)
+        self.assertAlmostEqual(b.total_line(1), 100)
+        self.assertAlmostEqual(b.total_line(1, 95), 95)
+        xs = [i / 20 for i in range(21)]
+        line = [b.total_line(x) for x in xs]
+        steps = [q - p for p, q in zip(line, line[1:])]
+        self.assertTrue(all(a > c for a, c in zip(steps, steps[1:])), "the rate drops all week")
+        self.assertGreater(b.total_line(0.5), 60)
+        self.assertGreater(b.total_line(1 / 7), 25, "a quarter of it in the first day")
+
+    def test_the_first_windows_stay_within_what_a_5h_window_can_spend(self):
+        first = b.total_line(1 / (7 * 24 / 5))  # the whole first 5h window's share
+        self.assertLess(first, b.WINDOW_WEEK_PCT * b.SHARED_5H_SPARE_USED / 100)
 
     def test_past_reset_is_a_full_unstarted_pool(self):
         p = week(0, -H)
@@ -79,20 +98,21 @@ class Assess(unittest.TestCase):
         self.assertEqual(b.assess([week(0, 2 * H)], NOW)[0], "blocked")
 
     def test_behind_pace_holds(self):
-        self.assertEqual(b.assess([week(40, b.WEEK / 2)], NOW)[0], "hold")  # R 0.8
-        self.assertEqual(b.assess([week(47, b.WEEK / 2)], NOW)[0], "ok")    # R 0.94: noise, not behind
+        self.assertEqual(b.assess([week(25, b.WEEK / 2)], NOW)[0], "hold")  # R 0.79: past the front-loaded line
+        self.assertEqual(b.assess([week(30, b.WEEK / 2)], NOW)[0], "ok")    # R 0.95: noise, not ahead
+        self.assertEqual(b.assess([week(47, b.WEEK / 2)], NOW)[0], "ok")    # an even week is behind the plan
 
     def test_first_job_of_the_week_does_not_flip_to_hold(self):
         self.assertEqual(b.assess([week(97, b.WEEK - H)], NOW)[0], "ok")
 
     def test_worst_long_pool_decides(self):
         _, r, why = b.assess([week(90, b.WEEK), b.Pool("other", 20, b.WEEK, NOW + b.WEEK / 2)], NOW)
-        self.assertAlmostEqual(r, 0.4)
+        self.assertAlmostEqual(r, 20 / (100 - b.total_line(0.5)))
         self.assertIn("other", why)
 
     def test_orchestrator_keeps_a_bigger_5h_floor_and_the_pace_line(self):
         self.assertEqual(b.assess([five(20, 2 * H)], NOW, orchestrator=True)[0], "blocked")
-        self.assertEqual(b.assess([week(48, b.WEEK / 2)], NOW, orchestrator=True)[0], "hold")  # R 0.96
+        self.assertEqual(b.assess([week(30, b.WEEK / 2)], NOW, orchestrator=True)[0], "hold")  # R 0.95
         self.assertEqual(b.assess([week(10, 2 * H)], NOW, orchestrator=True)[0], "ok")  # ends near zero
 
 
@@ -100,22 +120,24 @@ class Shared(unittest.TestCase):
     """Another person's account: totals only, owner idle, inside a share of the week that opens early."""
 
     def test_idle_owner_early_in_the_week(self):
-        verdict, _, why = b.shared_assess([week(90, b.WEEK - H)], NOW)  # no 5h window: none open, owner idle
+        verdict, _, why = b.shared_assess([week(99, b.WEEK - H)], NOW)  # no 5h window: none open, owner idle
         self.assertEqual(verdict, "spare")
-        self.assertIn("10% used of a 26% share", why)
+        self.assertIn("1% used of a 25% share", why)
+        self.assertEqual(b.shared_assess([week(90, b.WEEK - H)], NOW)[0], "ok", "10% in the first hour: ahead of the line")
 
     def test_owner_working_blocks(self):
         verdict, _, why = b.shared_assess([five(79, 3 * H), week(95, b.WEEK - H)], NOW)
         self.assertEqual(verdict, "blocked")
         self.assertIn("owner active", why)
-        self.assertEqual(b.shared_assess([five(80, 3 * H), week(95, b.WEEK - H)], NOW)[0], "spare")
+        self.assertEqual(b.shared_assess([five(80, 3 * H), week(99, b.WEEK - H)], NOW)[0], "spare")
 
     def test_share_opens_early_then_holds_and_keeps_some_for_the_owner(self):  # personal content
         self.assertEqual(b.shared_assess([week(70, b.WEEK - H)], NOW)[0], "blocked")  # 30% used in the first hour
-        self.assertEqual(b.shared_assess([week(35, b.WEEK / 2)], NOW)[0], "spare")    # 65% of a 67% share
-        self.assertEqual(b.shared_assess([week(30, b.WEEK / 2)], NOW)[0], "blocked")
+        self.assertEqual(b.shared_assess([week(45, b.WEEK / 2)], NOW)[0], "spare")    # 55% used: behind the 65% line
+        self.assertEqual(b.shared_assess([week(30, b.WEEK / 2)], NOW)[0], "ok")       # 70%: up to 10 points over the line
+        self.assertEqual(b.shared_assess([week(24, b.WEEK / 2)], NOW)[0], "blocked")  # 76% > the 75% share
         for left in (timedelta(days=1), H):
-            self.assertEqual(b.shared_assess([week(14, left)], NOW)[0], "blocked")    # the owner keeps 15%
+            self.assertEqual(b.shared_assess([week(4, left)], NOW)[0], "blocked")     # the owner keeps 5%
 
     def test_fails_closed_without_a_weekly_reading(self):
         self.assertEqual(b.shared_assess([], NOW)[0], "blocked")
@@ -124,7 +146,7 @@ class Shared(unittest.TestCase):
 
     def test_a_model_only_window_is_not_the_account(self):
         opus = b.Pool("week opus", 5, b.WEEK, NOW + b.WEEK - H, "opus")
-        self.assertEqual(b.shared_assess([week(95, b.WEEK - H), opus], NOW)[0], "spare")
+        self.assertEqual(b.shared_assess([week(99, b.WEEK - H), opus], NOW)[0], "spare")
 
     def test_the_sonnet_window_counts_since_shared_runs_use_sonnet(self):
         sonnet = b.Pool("week sonnet", 50, b.WEEK, NOW + b.WEEK - H, "sonnet")
@@ -152,62 +174,85 @@ class Shared(unittest.TestCase):
     def used(self, percent, **kw):
         return b.Pool("week", 100 - percent, b.WEEK, self.MON + b.WEEK, **kw)
 
-    def test_the_work_line_rises_over_working_hours_only(self):
-        line = lambda when: round(b.work_line(self.used(0), when))
-        self.assertEqual(line(self.MON), -10, "personal use gets the first go")
-        self.assertEqual(line(self.at(0, 20)), -2)
-        self.assertEqual(line(self.at(2)), 20)  # Tuesday done: 39 of 111 working hours
-        self.assertEqual(line(self.at(4)), 57)  # 87 of 111
-        for when in (self.at(5), self.at(6, 12), self.at(7, 8)):  # Friday night on: all of it, weekend or not
-            self.assertEqual(line(when), 75)
+    def test_the_work_line_rises_exponentially_and_never_passes_the_total_line(self):
+        line = lambda x: b.work_line(self.used(0), self.MON + x * b.WEEK)
+        self.assertEqual(line(0), 0, "personal use gets the first go")
+        self.assertLess(line(0.25), 5)
+        self.assertLess(line(0.5), 25)
+        self.assertGreater(line(5 / 7), 40)
+        self.assertGreater(line(0.9), 75)
+        self.assertAlmostEqual(line(1), 95)
+        for x in (0.1, 0.3, 0.5, 0.8, 0.95):
+            self.assertLessEqual(line(x), b.total_line(x, b.SHARED_TOP) + 1e-9)
+        xs = [i / 20 for i in range(21)]
+        self.assertTrue(all(q >= p for p, q in zip([line(x) for x in xs], [line(x) for x in xs[1:]])))
+        share = [b.work_share(x) for x in xs]
+        steps = [q - p for p, q in zip(share, share[1:])]
+        self.assertTrue(all(c > a for a, c in zip(steps, steps[1:])), "work's share speeds up toward the reset")
+        self.assertAlmostEqual(b.work_share(1), 1.0)
 
-    def test_the_last_day_before_a_midweek_reset_is_not_counted(self):
-        wed = b.Pool("week", 100, b.WEEK, datetime(2026, 11, 25, 9, tzinfo=timezone.utc))
-        self.assertEqual(round(b.work_line(wed, datetime(2026, 11, 24, 9, tzinfo=timezone.utc))), 75)
+    def test_the_catch_up_line_keeps_the_week_within_what_its_windows_can_spend(self):
+        self.assertEqual(b.catch_up_line(0.2), 0, "plenty of windows left")
+        left_can = lambda x: (1 - x) * 33.6 * b.WINDOW_WEEK_PCT * b.SHARED_5H_SPARE_USED / 100
+        for x in (0.4, 0.6, 0.8, 0.95):
+            unspent = b.SHARED_TOP - b.catch_up_line(x)  # what may still be left when the line is reached
+            self.assertAlmostEqual(unspent, b.SHARED_FEASIBLE * left_can(x))
+        self.assertGreater(b.catch_up_line(0.71), b.work_line(self.used(0), self.MON + 0.71 * b.WEEK) - 1e-9)
+
+    def test_a_week_left_this_late_is_work_content_from_before_it_cannot_be_spent(self):
+        # 98% left with 2 days to go: the catch-up line opened it long ago
+        when = self.MON + 5 * timedelta(days=1)
+        self.assertEqual(b.shared_assess([self.used(2)], when, work=True)[0], "spare")
+        self.assertEqual(b.shared_assess([self.used(2)], self.MON + timedelta(days=2), work=True)[0], "spare")
 
     def test_work_gets_only_what_is_behind_the_line(self):
-        when = self.at(2)  # line 20
-        verdict, _, why = b.shared_assess([self.used(10)], when, work=True)
+        when = self.at(5)
+        line = round(b.work_line(self.used(0), when))
+        self.assertGreater(line, 30)
+        verdict, _, why = b.shared_assess([self.used(line - 10)], when, work=True)
         self.assertEqual(verdict, "spare")
-        self.assertIn("10% used, spare: under the 20% work line", why)
-        verdict, r, why = b.shared_assess([self.used(30)], when, work=True)  # on track: work leaves it alone
+        self.assertIn(f"under the {line}% work line", why)
+        verdict, r, why = b.shared_assess([self.used(line + 10)], when, work=True)  # on track: work leaves it alone
         self.assertEqual((verdict, r), ("blocked", None))
-        self.assertIn("kept for personal use (work line 20%)", why)
-        self.assertEqual(b.shared_assess([self.used(30)], when)[0], "spare", "personal content: its share")
+        self.assertIn(f"kept for personal use (work line {line}%)", why)
+        self.assertNotEqual(b.shared_assess([self.used(line + 10)], when)[0], "blocked", "personal content: its share")
         self.assertEqual(b.shared_assess([self.used(0)], self.MON, work=True)[0], "blocked", "not from the start")
 
-    def test_a_quiet_week_is_spare_to_the_end_and_a_busy_one_never(self):
-        for day in range(1, 7):
-            self.assertEqual(b.shared_assess([self.used(2)], self.at(day, 12), work=True)[0], "spare", day)
-            self.assertEqual(b.shared_assess([self.used(76)], self.at(day, 12), work=True)[0], "blocked", day)
+    def test_a_quiet_week_is_spare_for_work_and_one_on_the_line_never(self):
+        self.assertEqual(b.shared_assess([self.used(2)], self.at(1, 12), work=True)[0], "blocked", "day one: personal first")
+        for day in range(2, 7):
+            when, x = self.at(day, 12), (self.at(day, 12) - self.MON) / b.WEEK
+            self.assertEqual(b.shared_assess([self.used(2)], when, work=True)[0], "spare", day)
+            busy = b.total_line(x, b.SHARED_TOP) + 1  # personal projects keep it on the plan
+            self.assertEqual(b.shared_assess([self.used(busy)], when, work=True)[0], "blocked", day)
 
     def test_every_weekly_window_must_be_behind_for_work(self):
-        sonnet = b.Pool("week sonnet", 60, b.WEEK, self.MON + b.WEEK, "sonnet")
-        verdict, _, why = b.shared_assess([self.used(5), sonnet], self.at(2), work=True)
+        sonnet = b.Pool("week sonnet", 40, b.WEEK, self.MON + b.WEEK, "sonnet")
+        verdict, _, why = b.shared_assess([self.used(5), sonnet], self.at(5), work=True)
         self.assertEqual(verdict, "blocked")
-        self.assertIn("week sonnet 40% used", why)
+        self.assertIn("week sonnet 60% used", why)
 
     def test_a_spare_week_opens_more_of_each_5h_window_but_never_all(self):
-        when = self.at(2)
+        when = self.at(5)
         window = lambda used: b.Pool("5h", 100 - used, b.H5, when + H)
         for work in (False, True):
             self.assertEqual(b.shared_assess([window(60), self.used(5)], when, work)[0], "spare", work)
             self.assertEqual(b.shared_assess([window(61), self.used(5)], when, work)[0], "blocked", work)
-        self.assertEqual(b.shared_assess([window(20), self.used(30)], when)[0], "spare")
-        verdict, _, why = b.shared_assess([window(21), self.used(30)], when)  # on track: its owner's window
+        self.assertEqual(b.shared_assess([window(20), self.used(60)], when)[0], "spare")
+        verdict, _, why = b.shared_assess([window(21), self.used(60)], when)  # on track: its owner's window
         self.assertEqual(verdict, "blocked")
         self.assertIn("owner active", why)
 
     def test_work_content_is_judged_through_judge(self):
         pools = [self.used(30)]
         self.assertEqual(b.judge("claude:personal2", pools, self.at(2))[0], "spare")
-        self.assertEqual(b.judge("claude:personal2", pools, self.at(2), work=True)[0], "blocked")
+        self.assertEqual(b.judge("claude:personal2", pools, self.at(2), work=True)[0], "blocked")  # the line is under 30
         self.assertEqual(b.judge("claude:personal", pools, self.at(2), work=True)[0], "ok", "your own: unchanged")
 
     def test_caller_on_the_shared_account_gets_the_stricter_rule(self):
         pools = [five(70, 2 * H), week(95, b.WEEK - H)]  # 30% used: over the shared limit already
         self.assertEqual(b.judge("claude:personal2", pools, NOW)[0], "blocked")
-        pools = [week(80, timedelta(days=6))]  # inside the owner's share, but behind this session's own pace line
+        pools = [week(70, timedelta(days=6))]  # inside the owner's share, but past this session's own pace line
         self.assertEqual(b.judge("claude:personal2", pools, NOW, own="claude:personal2")[0], "hold")
 
     def test_another_persons_agy_account_is_owner_first_too(self):
@@ -938,7 +983,7 @@ class Surge(unittest.TestCase):
         self.assertNotEqual(b.judge("claude:personal", pools, NOW, "claude:personal", learned)[0], "surge")
 
     def test_a_surge_beats_the_pace_hold(self):
-        held = [five(80, timedelta(hours=2)), week(45, timedelta(hours=100))]
+        held = [five(80, timedelta(hours=2)), week(30, timedelta(hours=100))]
         self.assertEqual(b.assess(held, NOW)[0], "hold")
         self.assertEqual(b.assess(held, NOW, floor=5, surging=True)[0], "ok")
 
@@ -980,7 +1025,7 @@ class Spare(unittest.TestCase):
             c = {"at": NOW.timestamp(), "pools": b.to_json(pools), **({"by_run": True} if by_run else {})}
             return b.spare_hint("claude:personal2", c, now)
 
-        early = week(95, timedelta(days=6))  # 5% used a day in: behind the work line
+        early = week(90, timedelta(days=2))  # 10% used five days in: behind the work line
         self.assertTrue(hint([early]))
         self.assertFalse(hint([week(80, timedelta(days=6))]), "open to personal content only: no hint")
         self.assertFalse(hint([early], by_run=False), "left by an older version's budget or nudge")

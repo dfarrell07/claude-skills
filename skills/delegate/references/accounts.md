@@ -15,29 +15,32 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   that repository so its remotes decide). In any other repository (an upstream project, a work one whose org isn't in
   `work_orgs`), personal runs use your own accounts only. Never set `AGENT_DATA_GROUP` yourself: only whoever started
   the session sets it.
-- **The shared account** (`claude:personal2`) is read and used only when a run is about to start. Personal content is
-  within a share of the week: 25% used at the start, rising to 85% five days in and staying there. Its 5h window must be
-  at most 20% used, or 60% while the week is behind the work line (below), so no run starts on a nearly whole window.
-  Its runs are Sonnet at medium effort at most (ignoring `DELEGATE_MODEL`), at most 15 minutes and $1. Each of another
+- **The shared account** (`claude:personal2`) is read and used only when a run is about to start. Its week is paced
+  on a **front-loaded line**: use is spread over the week from the first hour, the rate falling off roughly
+  logarithmically as the reset nears (about 40% of the week by day two, 65% by mid-week, 90% by day six, 100% at the
+  reset). Personal content is within that line plus 10 points (at least 25%, at most 95%). Its 5h window must be at most
+  20% used, or 60% while the week is behind the work line (below), so no run starts on a nearly whole window. Its runs
+  are Sonnet at medium effort at most (ignoring `DELEGATE_MODEL`), at most 15 minutes and $1. Each of another
   person's accounts runs read-only (never `--write`), one run at a time, re-read just before it starts (a reading a run
   took under 30 seconds earlier is used again, so a pick and its run make one request, not two). Any failed read blocks
   it.
-- **Work content** gets only the quota personal use is leaving to lapse (the user's standing decision): it may start
-  only while every weekly window's use, whoever spent it, is under the **work line**. The line is 85% times the part of
-  the week's usable hours already gone, less 10: it begins below zero, so personal use gets the first go, and reaches
-  75% once those hours are gone. Usable hours are weekdays (local time) more than a day before the reset, so a week
-  that resets on Monday is fully open by Friday night and no weekend is counted on. A week personal use keeps up with
-  stays above the line, and work never touches it; a quiet one is used steadily from early on. Work content always
-  leaves 25%, for the owner's weekend. Never on a work machine, never `agy:personal2`.
+- **Work content** goes second: personal projects get a shared account first, and work may use what they leave. It may
+  start only while every weekly window's use, whoever spent it, is under the **work line**. The line is the work share
+  of the front-loaded line (capped at 95%): the share is zero at the start and rises roughly exponentially to all of it
+  at the reset, so it is a few percent on day two, about a third mid-week and most of it by day six. A catch-up floor
+  raises it when the 5h windows left could not otherwise spend the rest of the week (a 5h window can use only about 15%
+  of the week, at most 60% of each for a spare run): the week left may be at most half of what they can add. A week
+  personal use keeps on its line stays above the work line and work never touches it; a quiet one is used from early
+  on. Never on a work machine, never `agy:personal2`.
 - **Spare**: `spare` means tried first, for a single run ahead of the work accounts too, and in the Claude slot of a
-  panel: while the week is behind the work line, or, for personal content, in its first five days. `--write` never goes
-  there; a high-effort run gives it no priority, though it may fill a slot nothing else can, at its own limits. It
-  never surges. `budget` shows its last reading (`stale` after two minutes) and, when it differs, what work content
-  gets; a pick uses a reading under two minutes old, and a run reads it again before using it unless that reading is
-  under 30 seconds old. A work pick does not read it again for 3 hours while its last reading says the week is on
-  track, and a logged-out one is not read again just to rank it. Work that is only assumed to be work (git or `gh`
-  could not say) never goes there. The `nudge` line needs a delegated run's own reading of this week, behind the work
-  line, with room in the 5h window (or that window since rolled over).
+  panel: while the week is behind the work line, or, for personal content, behind the front-loaded line. `--write`
+  never goes there; a high-effort run gives it no priority, though it may fill a slot nothing else can, at its own
+  limits. It never surges. `budget` shows its last reading (`stale` after two minutes) and, when it differs, what
+  work content gets; a pick uses a reading under two minutes old, and a run reads it again before using it unless that
+  reading is under 30 seconds old. A work pick does not read it again for 3 hours while its last reading says the week
+  is on track, and a logged-out one is not read again just to rank it. Work that is only assumed to be work (git or
+  `gh` could not say) never goes there. The `nudge` line needs a delegated run's own reading of this week, behind the
+  work line, with room in the 5h window (or that window since rolled over).
 
 ## Surge (use it or lose it)
 
