@@ -252,6 +252,7 @@ $prompt"
       # A throwaway snapshot: any shell command, inside Claude Code's own OS sandbox. It writes only to the snapshot and
       # this run's scratch dir, cannot read credential dirs, and `git push` is denied (the snapshot has no remote either).
       ctmp=$out.tmp; mkdir -p "$ctmp"
+      # delegate's own shims stay readable even when the plugin lives under a denied Claude config dir (~/.claude/plugins)
       deny=("$HOME/.ssh" "$HOME/.gnupg" "$HOME/.aws" "$HOME/.netrc" "$HOME/.config/gh" "$HOME/.config/gcloud"
             "$HOME/.config/claude" "$HOME/.local/share/keyrings" "$HOME/.git-credentials" "$HOME/.config/git/credentials")
       for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
@@ -261,8 +262,9 @@ $prompt"
 import json, sys
 print(json.dumps({"disableAllHooks": True, "sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
                               "allowUnsandboxedCommands": False,
-                              "filesystem": {"allowWrite": sys.argv[1:4], "allowRead": sys.argv[1:2],
-                                             "denyRead": sys.argv[4:]}}}))' "$top" "$ctmp" "$top/.git" "${deny[@]}")
+                              "filesystem": {"allowWrite": sys.argv[1:4], "allowRead": [sys.argv[1], sys.argv[4], sys.argv[5]],
+                                             "denyRead": sys.argv[6:]}}}))' "$top" "$ctmp" "$top/.git" "$here/ghshim" \
+        "$here/nodelegate" "${deny[@]}")
       opts+=(--permission-mode dontAsk --settings "$settings" --setting-sources ""
              --allowedTools "Read Grep Glob WebFetch WebSearch Bash"
              --disallowedTools "Bash(git push:*)" "Bash(git remote add:*)" "Bash(git remote set-url:*)"
