@@ -121,7 +121,7 @@ unset DELEGATE_GH_CWD
 # either (nor git's gh credential helper): children never push or comment. The claude branch sets what its own
 # account needs.
 vertex_project=${ANTHROPIC_VERTEX_PROJECT_ID:-} vertex_region=${CLOUD_ML_REGION:-} vertex_adc=${GOOGLE_APPLICATION_CREDENTIALS:-}
-while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GITHUB_PERSONAL_ACCESS_TOKEN$|GITLAB_TOKEN$|GL_TOKEN$|NPM_TOKEN$|NODE_AUTH_TOKEN$|YARN_NPM_AUTH_TOKEN$|CARGO_REGISTRY_TOKEN$|GEM_HOST_API_KEY$|TWINE_|PYPI_TOKEN$|HF_TOKEN$)' || true)
+while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GITHUB_PERSONAL_ACCESS_TOKEN$|GITLAB_TOKEN$|GL_TOKEN$|NPM_TOKEN$|NODE_AUTH_TOKEN$|YARN_NPM_AUTH_TOKEN$|CARGO_REGISTRY_TOKEN$|GEM_HOST_API_KEY$|TWINE_|PYPI_TOKEN$|HF_TOKEN$|HUGGING_FACE_HUB_TOKEN$|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_.*[Aa][Uu][Tt][Hh]|CARGO_REGISTRIES_.*_TOKEN$|POETRY_PYPI_TOKEN_|UV_PUBLISH_TOKEN$|REGISTRY_AUTH_FILE$)' || true)
 nogh=$HOME/.cache/delegate/no-gh
 mkdir -p "$nogh" && chmod 700 "$nogh"
 export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
@@ -229,7 +229,7 @@ case $tool in
     [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)." "The network is yours to read from (dependencies, public pages), never to send anything out with.")
 
 $prompt"
-    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build GOFLAGS="-modcacherw ${GOFLAGS:-}" run agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
+    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
   codex)
     # No connectors, plugins, browser, memory or analytics (web search stays on).
     opts=(--ephemeral --skip-git-repo-check -c analytics.enabled=false -c feedback.enabled=false)
@@ -257,7 +257,7 @@ $prompt"
     [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)." "The shell has no network: a build that needs to download something fails, so say so rather than skip it.")
 
 $prompt"
-    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build GOFLAGS="-modcacherw ${GOFLAGS:-}" CODEX_HOME=$dir run codex exec "${opts[@]}" -o "$out" -- "$lp" </dev/null >/dev/null 2>"$err" ;;
+    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build CODEX_HOME=$dir run codex exec "${opts[@]}" -o "$out" -- "$lp" </dev/null >/dev/null 2>"$err" ;;
   claude)
     # No MCP servers/connectors, user skills, memory writes or telemetry (web tools stay on).
     opts=(--no-session-persistence --strict-mcp-config --disable-slash-commands)
