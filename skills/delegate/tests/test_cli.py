@@ -63,9 +63,9 @@ class Tokens(unittest.TestCase):
         on = b.Pool("week", 100 - round(b.total_line(0.5)), b.WEEK, now + b.WEEK / 2)
         self.rs = [dict(row("claude:personal"), pools=[early]), dict(row("codex:personal"), pools=[on])]
         out = self.output()
-        self.assertIn("Weeks: 1 on plan, 0 ahead of it, 1 behind and lapsing unless used (claude:personal).", out)
-        self.assertIn("behind, lapses unless used (49%/day)", out)
-        self.assertIn("on plan (", out)
+        self.assertIn("Weeks: 1 on plan, 0 ahead of it, 1 under-used and lapsing unless used (claude:personal).", out)
+        self.assertIn("under-used, lapses unless used (49%/day finishes it)", out)
+        self.assertIn("68% used, plan 68%: on plan\n", out)
         data = json.loads(self.output("--json"))
         self.assertEqual([[pl["state"] for pl in a["plan"]] for a in data["accounts"]], [["behind"], ["on"]])
 
