@@ -294,9 +294,11 @@ denied_has() { jq -e --arg m "$1" '.denied["claude:work"] | has($m)' "$state" >/
 no_denied() { ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1; }
 work_models() {  # <tier> <stub reply for sonnet and opus> -> the models tried, in order
   : >"$STUB_LOG.w"
-  stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; done; echo "$m" >>"$STUB_LOG.w"
-[ "$m" = haiku ] && { echo "the answer"; exit 0; }; echo "'"$2"'"; exit 1'
-  DELEGATE_TIER=$1 timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>&1 || true
+  stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; last=$a; done; echo "$m" >>"$STUB_LOG.w"
+[ "$m" = haiku ] && { [ "$last" = "Reply with exactly: ok" ] && echo ok || echo "the answer"; exit 0; }; echo "'"$2"'"; exit 1'
+  local wrc=0
+  DELEGATE_TIER=$1 timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>"$STUB_LOG.werr" || wrc=$?
+  echo $wrc >"$STUB_LOG.wrc"
   tr '\n' ' ' <"$STUB_LOG.w"
 }
 check() {  # <name> <ok: 0|1>
@@ -328,6 +330,8 @@ rc=0; [[ $got == "sonnet haiku " ]] && no_denied || rc=1; check "claude:work: a 
 rm -f "$state" "$tmp/out-w"
 got=$(work_models top "$QUOTA")
 rc=0; [[ $got == "opus opus sonnet sonnet haiku " && ! -s $tmp/out-w ]] && denied_has opus && denied_has sonnet || rc=1; check "claude:work: an audit fails rather than run haiku, and remembers ($got)" $rc
+last=$(tail -n1 "$STUB_LOG.werr"); rc=0; [[ $last == "FAIL claude:work: its monthly quota is spent"* && $(cat "$STUB_LOG.wrc") == 1 ]] || rc=1
+check "claude:work: a failed audit says the quota is spent (exit 1, not a sign-in failure): $last" $rc
 got=$(work_models top "$QUOTA")
 rc=0; [[ -z $got && ! -s $tmp/out-w ]] || rc=1; check "claude:work: after the refusal an audit tries nothing ($got)" $rc
 rm -f "$state"

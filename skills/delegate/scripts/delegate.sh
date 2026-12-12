@@ -376,10 +376,14 @@ done
 works=''
 [[ -n $ok && ${m:-} == haiku ]] && works=1
 if [[ -z $ok && -z $works && $tier == top && ${#refused_models[@]} -gt 0 ]]; then
-  probe haiku; [[ -n $probe_out && -z $probe_err ]] && works=1
+  probe haiku; [[ $probe_out == [Oo][Kk]* && -z $probe_err ]] && works=1
 fi
 if [[ -n $works && ${#refused_models[@]} -gt 0 ]]; then
   for r in "${refused_models[@]}"; do python3 -I "$here/models.py" --record "$target" "$r" denied 2>/dev/null || true; done
+fi
+# An audit left with nothing better: the quota is spent, which is not a sign-in failure whatever status code it carried.
+if [[ -z $ok && -n $works && $tier == top && ${#refused_models[@]} -gt 0 ]]; then
+  rm -f "$out"; echo "FAIL $target: its monthly quota is spent: no model fit for an audit is left" >&2; exit 1
 fi
 [[ -z $ok || -n $model || -n $shared ]] ||
   python3 -I "$here/models.py" --record "$target" "${m:-}" ok 2>/dev/null || true
