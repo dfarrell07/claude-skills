@@ -75,7 +75,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   (percent used; `--resets` if the month does not end on the 1st). Used faster than the month passes, the account is
   on `hold`: work content goes to your own personal accounts first (a `--write` or high-effort run keeps work accounts
   first). While a Claude session's own pool has the most headroom (pace 0.8 or better), `nudge` and the panel note
-  tell it to use built-in Opus subagents (beside a spare-account line, only to leave the account out), and it does
+  tell it to use built-in Opus subagents (beside a spare, surge or lapse line, only to leave the account out), and it does
   not count as tight. A figure is judged as of when it was taken and nothing refreshes it: record a newer one to
   release the account.
 - **Machine token report**: `delegate tokens` shows every account expected here (each window's percent left and

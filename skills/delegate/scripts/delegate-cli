@@ -1714,9 +1714,11 @@ def plan_summary(accounts, now):
     got = {"on": [], "ahead": [], "behind": []}
     for x in accounts:
         states = [pl for pl in (b.plan(p, now) for p in x["pools"]) if pl and pl["state"] in got]
-        if states:  # the week with the most left decides
+        if states:  # the week furthest under its plan line decides
             got[max(states, key=lambda pl: pl["line"] - pl["used"])["state"]].append(x["target"])
     behind = got["behind"]
+    if not any(got.values()):
+        return ""
     return (f"Weeks: {len(got['on'])} on plan, {len(got['ahead'])} ahead of it, {len(behind)} under-used"
             + (f" and lapsing unless used ({', '.join(behind)})" if behind else "") + ".")
 
@@ -1750,7 +1752,9 @@ def cmd_tokens(argv):
         return
 
     print(f"{profile} machine  {now:%Y-%m-%dT%H:%MZ}")
-    print(plan_summary(accounts, now))
+    summary = plan_summary(accounts, now)
+    if summary:
+        print(summary)
     usable = 0
     for x in accounts:
         target = x["target"]
