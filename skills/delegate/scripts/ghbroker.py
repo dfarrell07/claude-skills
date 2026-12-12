@@ -97,6 +97,17 @@ def check(argv):
         return "jq's env and input functions are not available here"
     if cmd == "api":
         return check_api(argv)
+    # -R/--repo names OWNER/REPO on github.com: a host in front would send the login to that host
+    for i, a in enumerate(argv[1:], 1):
+        val = None
+        if a in REPO_FLAGS:
+            val = argv[i + 1] if i + 1 < len(argv) else ""
+        elif a.startswith("--repo="):
+            val = a[7:]
+        elif a.startswith("-R") and not a.startswith("--"):
+            val = a[2:].lstrip("=")
+        if val is not None and not re.fullmatch(r"[\w.-]+/[\w.-]+", val):
+            return "-R takes OWNER/REPO on github.com"
     for a in argv[1:]:
         if a.split("=", 1)[0] in REFUSED_FLAGS or CLUSTER_W.fullmatch(a):
             return f"{a} is not available here"
