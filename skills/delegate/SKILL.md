@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.38.2
+version: 0.38.3
 argument-hint: "budget | [--kind lookup|review|audit] [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -42,7 +42,7 @@ delegate budget [--json] [--fresh] [--legend] who has room, what resets when (ca
 delegate tokens [--json] [--fresh]                  every account this machine should use, tokens left, and resets
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
 delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
-             [--in-place [--write]] (--prompt "text" | --prompt-file F)
+             [--in-place [--write]] [--lapse-only] (--prompt "text" | --prompt-file F)
 delegate wait <dir> [--timeout S]           exit 0 all ok, 1 some failed, 124 still running: wait again
 delegate status <dir>                       never blocks; same exit codes as wait
 ```

@@ -1696,6 +1696,12 @@ class Kinds(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
                               capture_output=True, text=True, cwd=tempfile.gettempdir())
 
+    def test_lapse_only_needs_a_shared_account_named(self):
+        for extra in ((), ("--target", "codex:personal")):
+            p = self.run_cli("run", "--group", "personal", "--kind", "audit", "--lapse-only", "--prompt", "x", *extra)
+            self.assertEqual(p.returncode, 2, p.stderr)
+            self.assertIn("--lapse-only needs --target naming only shared accounts", p.stderr)
+
     def test_a_run_needs_a_kind_and_the_error_says_what_each_is_for(self):
         p = self.run_cli("run", "--group", "personal", "--prompt", "x")
         self.assertEqual(p.returncode, 2)
@@ -2466,6 +2472,20 @@ esac
         self.assertTrue(res["line"].endswith("VERDICT: shared=1"), res["line"])
         self.assertTrue(lock.closed)
         self.assertEqual(reads, [t])
+
+    def test_lapse_only_starts_a_shared_run_only_in_a_lapse(self):
+        t = "claude:personal2"
+        self.plan["lapse_only"] = True
+        for why, ran in (("spare: under the work line", False), ("shared lapse: week resets in 20h", True)):
+            lock = open(f"{self.tmp}/slot", "w")
+            with unittest.mock.patch.object(b, "available", lambda t: True), \
+                    unittest.mock.patch.object(cli, "take_slot", lambda t: lock), \
+                    unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, why)):
+                res = self.run_one("shared", t)
+            self.assertEqual(res["ok"], ran, res["line"])
+            if not ran:
+                self.assertEqual(res["line"], f"FAIL {t}: not started: not in a lapse ({why})")
+                self.assertTrue(lock.closed)
 
     def test_a_stopping_supervisor_starts_nothing(self):
         cli.STOPPING.set()
