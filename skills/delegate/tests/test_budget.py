@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -200,6 +201,19 @@ class Shared(unittest.TestCase):
         self.assertEqual(b.work_share(0), 0)
         self.assertAlmostEqual(b.work_share(1), 1.0)
 
+    def test_work_content_gets_a_rising_share_of_your_own_personal_account_week(self):
+        def judged(x, used, work):
+            now = self.MON + x * b.WEEK
+            pools = [b.Pool("5h", 90, b.H5, now + timedelta(hours=2)), self.used(used)]
+            return b.judge("codex:personal", pools, now, work=work)
+        self.assertEqual(judged(0.3, 10, False)[0], "ok", "personal content: behind the line, spend it")
+        verdict, _, why = judged(0.3, 10, True)
+        self.assertEqual(verdict, "hold")
+        self.assertIn("kept for personal use", why)
+        self.assertEqual(judged(0.95, 10, True)[0], "ok", "near the reset work may have nearly all of it")
+        with unittest.mock.patch.object(b, "OWN_WORK_LINE", 0):
+            self.assertEqual(judged(0.3, 10, True)[0], "ok")
+
     def test_the_catch_up_line_keeps_the_work_hours_left_able_to_spend_the_rest(self):
         week_ = self.used(0)  # resets next Monday 09:00 (UTC, as the tests pin TZ)
         self.assertEqual(b.work_hours_left(week_, self.MON), 50)
@@ -331,7 +345,8 @@ class Shared(unittest.TestCase):
         pools = [self.used(30)]
         self.assertEqual(b.judge("claude:personal2", pools, self.at(2))[0], "spare")
         self.assertEqual(b.judge("claude:personal2", pools, self.at(2), work=True)[0], "blocked")  # the line is under 30
-        self.assertEqual(b.judge("claude:personal", pools, self.at(2), work=True)[0], "ok", "your own: unchanged")
+        self.assertEqual(b.judge("claude:personal", pools, self.at(2))[0], "ok", "your own, personal content")
+        self.assertEqual(b.judge("claude:personal", pools, self.at(2), work=True)[0], "hold", "your own: work's share is small early")
 
     def test_caller_on_the_shared_account_gets_the_stricter_rule(self):
         pools = [five(70, 2 * H), week(95, b.WEEK - H)]  # 30% used: over the shared limit already
@@ -1184,6 +1199,13 @@ class Recorded(unittest.TestCase):
         self.assertEqual(self.judged(self.at)[0], "blocked")
         b.save_used("codex:work", None)
         self.assertEqual(self.judged(self.at), ("metered", None, "no usage source: API-key auth"))
+
+    def test_a_fresh_monthly_figure_far_under_the_line_is_spent_and_an_old_one_is_not(self):
+        self.record(2)  # barely used at the start of the month: the front-loaded line is far ahead of it
+        verdict, r, why = self.judged(self.at)
+        self.assertEqual(verdict, "ok")
+        self.assertGreater(r, 1.3)
+        self.assertEqual(self.judged(self.at + timedelta(hours=b.RECORDED_FRESH_H + 1))[:2], ("metered", None))
 
     def record_week(self, used, reset=None):
         reset = reset or self.at + timedelta(days=2)

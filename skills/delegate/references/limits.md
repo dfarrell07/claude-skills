@@ -49,6 +49,7 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `METERED_MAX` | 2 | 1..50 | org-billed (metered) runs per call: no quota stops them, so the count does |
 | `NUDGE_MAX_AGE` | 21600 | 60..604800 | seconds after which a reading of your own pool says nothing about now |
 | `NUDGE_PACE` | 0.8 | 0.1..2.0 | your own pool counts as tight below this pace ratio |
+| `OWN_WORK_LINE` | 1 | 0..1 | 1: work content may use your own accounts only below the rising work share of the week; 0: off |
 | `PLAN_BAND` | 5 | 0..50 | points either side of the pacing line that still count as on it |
 | `PROBE_TIMEOUT` | 45 | 5..300 | seconds a Claude usage probe may take before the account reads as not answering |
 | `RATIO_HALVE_AT` | 300 | 20..100000 | learned usage sums halve past this, so a plan change shows within a few windows |
@@ -60,6 +61,7 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `RESET_LAPSE_HOURS` | 36 | 0..36 | another person's account: a reset expiring within this many hours is a lapse |
 | `RESET_LAST_H` | 1.5 | 0.25..12.0 | hours before a reset expires that it is used whatever else holds |
 | `RESET_MIN_GAIN_H` | 1.5 | 0.5..5.0 | 5h reset: not worth a click with less than this many hours left in the window |
+| `RESET_RAMP_DAYS` | 14 | 2..60 | your own account: a banked reset is mild urgency until this many days before it expires |
 | `RESET_WEEKLY_BELOW` | 10 | 1..50 | weekly reset: worth a click when the week has this percent left or less |
 | `RESET_WINDOW_WEEK` | 8.0 | 1.0..30.0 | percent of a week one full 5h window spends (measured 7 to 11 on Opus; plan figure 15) |
 | `SHARED_5H_MAX_USED` | 20 | 0..95 | percent of a 5h window used above which the owner of a shared account is taken to be working |
@@ -83,4 +85,4 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `TOTAL_FRONT` | 4.0 | 0.1..50.0 | pacing: how front-loaded the weekly line is (its start rate is 1+a times its end rate) |
 | `UNUSABLE_HOLD` | 21600 | 60..172800 | seconds a run-found sign-in failure keeps an account out |
 | `WORK_PCT_PER_HOUR` | 1.5 | 0.1..20.0 | percent of the week one working hour can spend (the catch-up line) |
-| `WORK_SHARE_RISE` | 3.0 | 0.1..20.0 | pacing: how steeply work content's share of a shared account rises toward the reset |
+| `WORK_SHARE_RISE` | 3.0 | 0.1..20.0 | pacing: how steeply work content's share of a personal account (any) rises toward the reset |

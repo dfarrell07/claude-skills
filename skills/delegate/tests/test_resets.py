@@ -57,6 +57,35 @@ class Store(unittest.TestCase):
         self.assertEqual(self.run_cli("remove", T).returncode, 0)
         self.assertEqual(r.load(), [])
 
+    def test_set_replaces_the_count_and_zero_removes(self):
+        self.assertEqual(self.run_cli("set", T, "full", "3", "2026-12-15T05:00:00Z").returncode, 0)
+        self.assertEqual([(e["kind"], e["count"]) for e in r.load()], [("full", 3)])
+        self.assertEqual(self.run_cli("set", T, "full", "2").returncode, 0)  # the count only: the expiry stays
+        self.assertEqual([(e["count"], e["expires"].day) for e in r.load()], [(2, 15)])
+        self.assertNotEqual(self.run_cli("set", T, "5h", "1").returncode, 0, "no expiry known")
+        self.assertEqual(self.run_cli("set", T, "full", "0").returncode, 0)
+        self.assertEqual(r.load(), [])
+        soon = datetime.now(timezone.utc)
+        r.save([entry("full", exp=soon + timedelta(days=1)), entry("full", exp=soon + timedelta(days=2))])
+        self.assertNotEqual(self.run_cli("set", T, "full", "1").returncode, 0, "two expiry times: not merged unasked")
+        self.assertEqual(len(r.load()), 2)
+
+    def test_a_full_reset_takes_the_better_of_a_window_and_a_week_refill(self):
+        a = r.one(entry("full"), pools(left5=8), NOW)  # the window is nearly spent with hours to go
+        self.assertEqual((a["kind"], a["action"]), ("full", "click"))
+        self.assertTrue(a["text"].startswith("full reset: "))
+        a = r.one(entry("full"), pools(left5=80), NOW)
+        self.assertEqual(a["action"], "wait")
+
+    def test_expiry_urgency_is_high_near_on_another_persons_account_and_mild_far_on_ones_own(self):
+        soon = [entry("full", exp=NOW + timedelta(hours=6))]
+        self.assertGreaterEqual(r.expiry_urgency(T, NOW, True, soon), 0.8)
+        far = [{**entry("fable", exp=NOW + timedelta(days=86)), "target": "claude:personal"}]
+        self.assertEqual(r.expiry_urgency("claude:personal", NOW, False, far), 0.1)
+        near = [{**far[0], "expires": NOW + timedelta(days=2)}]
+        self.assertGreater(r.expiry_urgency("claude:personal", NOW, False, near), 0.8)
+        self.assertEqual(r.extra_pct(T, NOW, soon), r.RESET_WINDOW_WEEK)
+
     def test_bad_input_is_refused_and_a_broken_file_is_no_resets(self):
         for args in (("add", T, "monthly", "2026-12-16T07:59:00Z"), ("add", T, "5h", "2026-12-16T07:59:00"),
                      ("add", "claude:nobody", "5h", "2026-12-16T07:59:00Z"), ("add", T, "5h", "x"),

@@ -128,7 +128,7 @@ SHARED_WORK_MAX = knob("SHARED_WORK_MAX", 75, 0, 75,
 SHARED_MARGIN = knob("SHARED_MARGIN", 10, 0, 50,
     "points above the pacing line that personal content may still run on a shared account")  # points above the line that personal content may still run, "ok" rather than "spare"
 WORK_SHARE_RISE = knob("WORK_SHARE_RISE", 3.0, 0.1, 20.0,
-    "pacing: how steeply work content's share of a shared account rises toward the reset")  # c: work's share of the line is (e^(c x) - 1) / (e^c - 1): 18% half way, 39% at 5/7, 100% at the end
+    "pacing: how steeply work content's share of a personal account (any) rises toward the reset")  # c: work's share of the line is (e^(c x) - 1) / (e^c - 1): 18% half way, 39% at 5/7, 100% at the end
 WINDOW_WEEK_PCT = 15  # percent of the week one whole 5h window can spend: the most any window can add
 WORK_HOURS = (8, 18)  # local weekday hours work content runs in: the catch-up line counts only these
 WORK_PCT_PER_HOUR = knob("WORK_PCT_PER_HOUR", 1.5, 0.1, 20.0,
@@ -353,6 +353,27 @@ def work_share(x):
     """The share of the line work content may take at fraction x of the week: small while personal projects might still
     want it, rising roughly exponentially to all of it at the reset."""
     return math.expm1(WORK_SHARE_RISE * x) / math.expm1(WORK_SHARE_RISE)
+
+
+OWN_WORK_LINE = knob("OWN_WORK_LINE", 1, 0, 1,
+    "1: work content may use your own accounts only below the rising work share of the week; 0: off")
+
+
+def own_work_line(w, now):
+    """Percent used of one's own personal account's week below which work content may use it: the line's work share,
+    so work gets little early and, rising roughly exponentially, all of it by the reset. Personal use goes first."""
+    x = week_x(w, now)
+    return total_line(x) * work_share(x)
+
+
+def work_kept(mine, now):
+    """For work content on an own personal account: a reason when its week is used past the work line, else None."""
+    weeks = [fresh(p, now) for p in mine if p.model is None and p.window == WEEK and p.reset]
+    for w in weeks:
+        line = own_work_line(w, now)
+        if 100 - w.left >= line:
+            return f"{100 - w.left:.0f}% of the week used, kept for personal use (work line {line:.0f}%)"
+    return None
 
 
 def work_hours_left(w, now):
@@ -969,7 +990,7 @@ def recorded(target, now):
         r = pace(Pool("month", 100 - used, reset - start, reset), at)
     if r < HOLD_BELOW:
         return "hold", r, f"{why}: behind pace"
-    if week and r > 1.1 and not old:  # a week under-used on a fresh figure: the spare lapses unless used, so it is spent
+    if r > (1.1 if week else 1.3) and not old:  # a week (a month: by more) under-used on a fresh figure: the spare lapses unless used, so it is spent
         return "ok", r, f"{why}: under-used, use it"
     return "metered", None, why
 
@@ -1005,6 +1026,10 @@ def judge(target, pools, now, own=None, learned=None, work=False):
                                            (learned or {}).get("on"))  # own: the Agent tool's
     verdict, r, why = assess(mine, now, orchestrator=target == own, floor=SURGE_KEEP_5H if hot else None,
                              surging=bool(hot))
+    kept = (work_kept(mine, now) if OWN_WORK_LINE and work and t.group == "personal" and target != own
+            and verdict == "ok" else None)  # a surge's week lapses unless used hard: work may have it
+    if kept:  # work content on the user's own account: a share of the week that rises toward the reset
+        return "hold", r, kept
     return ("surge", r, hot) if hot and verdict == "ok" else (verdict, r, why)
 
 

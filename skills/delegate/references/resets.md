@@ -11,6 +11,7 @@ the extra windows.
 | --- | --- | --- |
 | 5h | Refills the 5h session window at once | Does not touch the weekly limit |
 | weekly | Refills the weekly limit at once | The weekly reset day and time stay unchanged |
+| full | The app's plain reset, taken to refill the 5h window and the weekly limit both | (confirmed by the account's owner's app) |
 | Fable | Gives back weekly usage spent on Fable models; fully refills the 5h window | Other models' usage stays; the weekly total drops |
 
 - A reset is clicked only with "Reset for free" in Settings > Usage on web, desktop or mobile. Claude Code has no command
@@ -37,7 +38,8 @@ limit. That sets each kind's value:
 ## Declaring and reading
 
 ```text
-delegate resets add TARGET KIND EXPIRES [COUNT]   KIND 5h|weekly|fable; EXPIRES ISO with its zone (2026-12-16T07:59:00Z)
+delegate resets set TARGET KIND COUNT [EXPIRES]   the count the app shows now (0 removes); the easiest way to keep it right
+delegate resets add TARGET KIND EXPIRES [COUNT]   KIND 5h|weekly|fable|full; EXPIRES ISO with its zone (2026-12-16T07:59:00Z)
 delegate resets list [--json]
 delegate resets used TARGET KIND                  after a click: one fewer (the soonest expiring)
 delegate resets remove TARGET [KIND]
@@ -47,6 +49,17 @@ delegate resets advice [TARGET] [--fresh] [--click-only] [--json]   click, wait 
 The file is `~/.config/delegate/resets.json` (`$DELEGATE_RESETS_FILE` moves it). Expired entries stop counting. `delegate
 budget` prints a `reset` line for each declared reset of an account it reads. Nothing here clicks: a person does, then
 runs `delegate resets used`.
+
+## Where the counts come from
+
+No local source lists them: the Claude Code stream's rate-limit event (windows, overage flags), `claude auth status`
+and the CLI carry no reset field, and the app's Settings > Usage is the only place. So the counts live in the config
+above; after clicking or when the app shows a different number, run `delegate resets set TARGET KIND COUNT`.
+
+`delegate pick` and `delegate advice` fold them in: each banked reset adds about one window of budget
+(`reset_extra_pct`, `pace_with_resets`), urgency rises as the nearest expiry nears (another person's account over
+`RESET_LAPSE_HOURS`; one's own mild until `RESET_RAMP_DAYS` before it), and a reset worth a click is named with its expiry
+(`click:` lines, a `click` list in `--json`) for a person to act on.
 
 ## On another person's account
 
