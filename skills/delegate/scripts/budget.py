@@ -85,6 +85,13 @@ def machine_facts():
     return facts if isinstance(facts, dict) else {}
 
 
+def personal2_expected(tool):
+    """Whether machine.json lists the tool's personal2 account (`personal2_accounts`, written by laptop-setup) as set up
+    here, so a missing home is a fault to show and not an account this machine never had."""
+    accounts = machine_facts().get("personal2_accounts")
+    return machine_profile() == "personal" and isinstance(accounts, list) and tool in accounts
+
+
 def machine_profile():
     return "personal" if machine_facts().get("profile") == "personal" else "work"
 
@@ -514,6 +521,8 @@ def agy_env(account):
            "PATH": f"{NOBROWSER}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
     if account == "personal2":
         env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/dev/null"
+        if sys.platform == "darwin":  # the macOS login is one Keychain item for every dir: a file store keeps it apart from gper's
+            env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
     return env
 
 
@@ -716,6 +725,8 @@ def parse_agy(out, account="personal", now=None):
     if "Authentication required" in out:
         # personal2's login must stay in its own dir, off the shared keyring
         env = "DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null " if account == "personal2" else ""
+        if account == "personal2" and sys.platform == "darwin":
+            env += "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 "
         return f"logged out: run `{env}agy --gemini_dir=$HOME/{AGY_DIRS.get(account, '.gemini')}` once to log in"
     pools = []
     for line in out.splitlines():  # "<pool>\t<limit name>\t<N>%\t<ISO time>" with percent remaining

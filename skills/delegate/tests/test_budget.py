@@ -959,6 +959,16 @@ class Parsers(unittest.TestCase):
         self.assertTrue(hint.startswith("logged out"))
         self.assertIn("DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null agy --gemini_dir=$HOME/.gemini-per2", hint)
 
+    def test_agy_personal2_env_has_no_keyring_and_a_file_token_store_on_a_mac(self):
+        for platform, want in (("darwin", "1"), ("linux", None)):
+            with unittest.mock.patch.object(b.sys, "platform", platform):
+                env = b.agy_env("personal2")
+                self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/dev/null")
+                self.assertEqual(env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), want, platform)
+                self.assertNotIn("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", b.agy_env("personal"))
+                hint = b.parse_agy(fixture("agy-loggedout.txt"), "personal2")
+                self.assertEqual("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1" in hint, platform == "darwin")
+
     def test_codex_30_day_window(self):
         pools = b.parse_codex(json.loads(fixture("codex-ratelimits.json")))
         self.assertEqual(len(pools), 1)

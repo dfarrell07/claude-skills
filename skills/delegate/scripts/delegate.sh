@@ -217,7 +217,9 @@ case $tool in
     case $account in
       personal)  dir=$HOME/.gemini ;;
       # No keyring on a null bus, so credentials live in this dir, not the shared default login.
-      personal2) dir=$HOME/.gemini-per2; export DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null ;;
+      personal2) dir=$HOME/.gemini-per2; export DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null
+        # On macOS the login is one Keychain item for every dir: a file store keeps it apart from personal's.
+        [[ $(uname -s) == Darwin ]] && export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 ;;
       *) unsupported "no agy $account login configured" ;;
     esac
     need_dir "$dir"

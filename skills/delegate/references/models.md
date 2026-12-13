@@ -74,7 +74,8 @@ A failed model falls through to the next candidate; the last error is what `FAIL
 - `claude-*` through agy (the `agy-claude:personal` target) spends agy's Claude/GPT pools, not your Claude
   subscription: it is a panel's Claude slot. It is still the same family as a Claude orchestrator, so its errors
   correlate with yours; panels fill Gemini and GPT slots first for a Claude caller.
-- `personal2` keeps its login in `~/.gemini-per2` (the null DBUS address disables the shared keyring); `delegate
+- `personal2` keeps its login in `~/.gemini-per2` (the null DBUS address disables the shared keyring; on macOS, where the
+  keyring is one Keychain item for every dir, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps the token in that dir); `delegate
   budget` says when either account is logged out.
 - Measured 2026-12-02: "reply ok" at low effort took hydrogen 11 s, neon 19 s, carbon 57 s (hydrogen starts the
   weekly clock). On one design review (same prompt, medium), neon gave the most specific findings, including two no

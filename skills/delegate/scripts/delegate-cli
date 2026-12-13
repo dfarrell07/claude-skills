@@ -108,9 +108,8 @@ Exit 3 from run: no usable target: use your built-in subagents, never another gr
 Targets: agy:personal agy:personal2 agy-claude:personal codex:personal claude:personal claude:personal2 codex:work
   claude:work. A Claude Code session's own personal account is never picked; a Codex or agy
   caller gets another family first. The personal2 accounts are another person's and exist only on personal
-  machines; each runs only while its owner is idle and within a share of the week (agy:personal2
-  only when named with --target). Org-billed (metered) targets: at most 2 per run, and work
-  Claude runs stop at $3 each (DELEGATE_MAX_USD lowers it).
+  machines; each runs only while its owner is idle and within a share of the week. Org-billed (metered)
+  targets: at most 2 per run, and work Claude runs stop at $3 each (DELEGATE_MAX_USD lowers it).
 Surge: one of your own accounts whose week would lapse unused at normal pace is picked first
   (--write and high effort still try work accounts first) and used hard.
 Spare: claude:personal2 (never on a work machine) is for personal projects first. Work content gets
@@ -713,11 +712,9 @@ def know_shared(targets, now, work=False):
 
 def left_out(target, own, exclude_agy, exclude_shared, skip):
     """Whether a run never takes this target: the caller's own account, one already tried, agy for a read-only run, another
-    person's account for a run that may not use it (or one with no owner-first rule: only when named). Decided before
-    any reading: a reading is a probe on the account."""
+    person's account for a run that may not use it. Decided before any reading: a reading is a probe on the account."""
     t = b.TARGETS[target]
-    return (target == own or target in skip or (exclude_agy and t.tool == "agy") or (exclude_shared and t.other)
-            or (t.other and not t.shared))
+    return target == own or target in skip or (exclude_agy and t.tool == "agy") or (exclude_shared and t.other)
 
 
 def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False, skip=(), cheap_first=()):
@@ -810,6 +807,10 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
 
     def ok(r):
         t = r["target"]
+        if b.TARGETS[t].other and not b.TARGETS[t].shared:  # one run at a time: a held account is skipped, not failed later
+            if held_slots(t):
+                notes.append(f"skipped {t}: busy with another delegated run")
+            return not held_slots(t)
         if not b.TARGETS[t].shared:
             return True
         if t not in checked:
@@ -847,7 +848,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
             break
         if r["target"] not in picked and ok(r):
             picked.append(r["target"])
-    reuse = [t for t in picked if not b.TARGETS[t].shared and not (held and t == held["target"])]
+    reuse = [t for t in picked if not b.TARGETS[t].other and not (held and t == held["target"])]  # another person's: one run
     while reuse and len(picked) < n:  # repeat own accounts; org-billed ones only up to METERED_MAX runs
         if sum(1 for t in picked if t in metered) >= METERED_MAX:
             reuse = [t for t in reuse if t not in metered]
@@ -862,10 +863,10 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         picked = kept
     if len(picked) < n and any(r["target"] in metered for r in good):
         notes.append(f"at most {METERED_MAX} org-billed (metered) runs per call")
-    if allow_hold and not held and len(picked) < n and holds and (holds[0]["target"] not in metered
-                                      or sum(1 for t in picked if t in metered) < METERED_MAX):
-        picked.append(holds[0]["target"])
-        notes.append(f"{holds[0]['target']} is on hold ({holds[0]['why']}): one run only")
+    hold = next((h for h in holds if ok(h)), None) if allow_hold and not held and len(picked) < n else None
+    if hold and (hold["target"] not in metered or sum(1 for t in picked if t in metered) < METERED_MAX):
+        picked.append(hold["target"])
+        notes.append(f"{hold['target']} is on hold ({hold['why']}): one run only")
     if diverse and len({b.TARGETS[t].family for t in picked}) < min(n, 3):
         notes.append("fewer model families have room than asked for")
     return picked, notes
@@ -1264,8 +1265,6 @@ def why_none(group, now, exclude_agy, exclude_shared, no_box=False):
             left[t] = "agy needs bubblewrap in a snapshot, and it is not usable here" if no_box else "agy has no read-only mode"
         elif exclude_shared and b.TARGETS[t].other:
             left[t] = "another person's account: not for --write or content not confirmed yours"
-        elif left_out(t, own, exclude_agy, exclude_shared, ()):
-            left[t] = "another person's account with no owner-first rule: only when named"
     read = {r["target"]: r["why"] or r["verdict"]
             for r in b.rows([t for t in targets if t not in left], now, work=group == "work")}
     parts = [f"{t}: left out ({left[t]})" if t in left else f"{t}: {read[t]}" for t in targets if t in left or t in read]
@@ -1511,8 +1510,8 @@ def where_lines(now):
         usable, unchecked = [], []
         extra = []
         for t in b.here(b.group_targets(group)):
-            if t == own or (b.TARGETS[t].other and not b.TARGETS[t].shared):
-                extra.append(t + (" (this session's own account)" if t == own else " (only with --target)"))
+            if t == own:
+                extra.append(t + " (this session's own account)")
                 continue
             held = cache.get(t, {}).get("hold_until", 0) > stamp
             if t in b.LOCAL and not held:  # this session's own settings decide it: checked now, locally (no request)
@@ -1960,9 +1959,10 @@ def cmd_tokens(argv):
                if b.available(t) and not (profile == "personal" and x.group == "work")]
     caller = b.caller()[1]
     rs = b.with_models(b.rows(targets, now, refresh=a.fresh))
-    # Another person's account whose home doesn't exist here ("not set up") is not used here: personal2 is optional
-    # and agy:personal2 Linux-only. Once its home exists, a lost login reads "logged out" and warns like any other.
-    rs = [x for x in rs if not (b.TARGETS[x["target"]].other and x["verdict"].startswith("not set up"))]
+    # Another person's account whose home doesn't exist here ("not set up") is not used here: personal2 is optional.
+    # Unless machine.json lists it in personal2_accounts: then its missing home is a fault, shown like a lost login.
+    rs = [x for x in rs if not (b.TARGETS[x["target"]].other and x["verdict"].startswith("not set up")
+                                and not b.personal2_expected(b.TARGETS[x["target"]].tool))]
     targets = [x["target"] for x in rs]
     for x in rs:  # each target's own windows, as budget shows them: agy and agy-claude share a login, not pools
         t = b.TARGETS[x["target"]]
@@ -2233,7 +2233,7 @@ def account_advice(row, now):
     elif v == "surge":
         runs = ADVICE_SURGE_RUNS
     else:
-        runs = 1 if v in ("ok", "spare") and behind else 0
+        runs = 1 if v in ("ok", "spare") and behind and not (b.TARGETS[t].other and held_slots(t)) else 0
     clicks, extra, ru, pace2 = [], 0.0, 0.0, None
     try:
         import resets
@@ -2255,7 +2255,7 @@ def account_advice(row, now):
     five = [p for p in ([] if isinstance(pools, str) else pools) if p.model is None and p.window == b.H5 and p.reset]
     if five:
         left = b.fresh(min(five, key=lambda p: p.left), now).left
-        keep = b.SHARED_LAPSE_KEEP_5H if b.TARGETS[t].shared else 0
+        keep = b.SHARED_LAPSE_KEEP_5H if b.TARGETS[t].other else 0
         room = round(max(0.0, left - keep - (committed_burn(t, None, now.timestamp()) if b.TARGETS[t].other else 0.0))
                      / LAPSE_BURN)
     return {"target": t, "verdict": v, "pace": None if row["r"] is None else round(row["r"], 2), "room_min": room,
