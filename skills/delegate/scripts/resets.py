@@ -201,9 +201,20 @@ def expiry_urgency(target, now, shared, entries=None):
     return 0.1 if h >= ramp else round(0.1 + 0.9 * (1 - h / ramp), 2)
 
 
-def extra_pct(target, now, entries=None):
-    """Percent of a week the unexpired banked resets add as budget: about one 5h window (RESET_WINDOW_WEEK) each."""
-    return sum(e["count"] for e in active(load() if entries is None else entries, target, now)) * RESET_WINDOW_WEEK
+def extra_pct(target, now, entries=None, week_used=None):
+    """Percent of a week the unexpired banked resets add as budget: about one 5h window (RESET_WINDOW_WEEK) each. The
+    first reset that refills the week (kind weekly or full) is worth the lesser of the week used (`week_used`, percent,
+    when known) and what the 5h windows left before its expiry can spend."""
+    total, week_taken = 0.0, False
+    for e in sorted(active(load() if entries is None else entries, target, now), key=lambda x: x["expires"]):
+        for _ in range(e["count"]):
+            if e["kind"] in ("weekly", "full") and not week_taken and week_used is not None:
+                week_taken = True
+                windows = max(1, int((e["expires"] - now).total_seconds() // (5 * 3600)))
+                total += max(RESET_WINDOW_WEEK, min(week_used, windows * RESET_WINDOW_WEEK))
+            else:
+                total += RESET_WINDOW_WEEK
+    return total
 
 
 def advice(target, pools, now, entries=None):

@@ -1872,6 +1872,79 @@ class OwnSpare(NudgeFixture, unittest.TestCase):
         self.cache["claude:personal"]["at"] = NOW.timestamp() - 7 * 3600
         self.assertIsNone(cli.own_spare(NOW), "stale reading")
 
+class Leases(unittest.TestCase):
+    """`delegate lease`: a slot hold for a session a scheduler starts itself."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for name, val in (("LEASES", os.path.join(d, "leases.json")), ("slot_held", lambda t, k=0: False),
+                          ("shared_ok", lambda t, now, *a, **k: (False, "shared: owner active"))):
+            patcher = unittest.mock.patch.object(cli, name, val)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for t in ("claude:personal2",):
+            patcher = unittest.mock.patch.object(b, "available", return_value=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def lease(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.cmd_lease(list(args))
+        return code, out.getvalue().strip()
+
+    def test_a_lease_holds_a_slot_until_released_or_its_ttl_runs_out(self):
+        t = "claude:personal2"
+        code, lid = self.lease("acquire", t, "--ttl", "30")
+        self.assertEqual(code, 0)
+        self.assertEqual(cli.held_slots(t), 1)
+        self.assertEqual(self.lease("acquire", t, "--ttl", "30")[0], 1, "one slot: the second is refused")
+        self.assertEqual(self.lease("release", t, lid)[0], 0)
+        self.assertEqual(cli.held_slots(t), 0)
+        self.lease("acquire", t, "--ttl", "1")
+        self.assertEqual(len(cli.leases_active(t, time.time() + 30)), 1)
+        self.assertEqual(cli.held_slots(t), 1)
+        self.assertEqual(len(cli.leases_active(t, time.time() + 120)), 0, "lapsed on its own")
+        self.assertGreater(cli.committed_burn(t, None, time.time()), 0, "its time counts against the window")
+
+    def test_a_run_that_takes_its_slot_after_the_check_wins_and_the_lease_gives_way(self):
+        t = "claude:personal2"
+        with unittest.mock.patch.object(cli, "held_slots", return_value=0), \
+                unittest.mock.patch.object(cli, "slot_held", side_effect=lambda tt, k=0: k == 0):
+            self.assertEqual(self.lease("acquire", t, "--ttl", "10")[0], 1)
+        self.assertEqual(cli.leases_active(t), [], "the refused lease is not left behind")
+
+    def test_a_read_of_the_leases_waits_for_a_lease_being_taken(self):
+        import threading
+        t = "claude:personal2"
+        done = threading.Event()
+        lock = open(cli.LEASES + ".lock", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)  # a lease's check and write are under this lock
+        thread = threading.Thread(target=lambda: (cli.leases_active(t), done.set()))
+        thread.start()
+        self.assertFalse(done.wait(0.3), "a run's recheck must not read around a lease being taken")
+        lock.close()
+        thread.join(5)
+        self.assertTrue(done.is_set())
+
+    def test_a_damaged_lease_file_and_unknown_ids_are_harmless(self):
+        t = "claude:personal2"
+        for text in ('[1, 2]', '{"claude:personal2": [{"id": "x", "until": "soon"}, 5]}', "{not json"):
+            with open(cli.LEASES, "w") as f:
+                f.write(text)
+            self.assertEqual(cli.leases_active(t), [])
+            self.assertEqual(self.lease("acquire", t, "--ttl", "5")[0], 0, text)
+            self.lease("release", t)
+        self.assertEqual(self.lease("release", t, "nope")[0], 1)
+
+    def test_a_lease_is_for_another_persons_account_and_a_sane_ttl(self):
+        with self.assertRaises(SystemExit):
+            self.lease("acquire", "claude:personal", "--ttl", "10")
+        with self.assertRaises(SystemExit):
+            self.lease("acquire", "claude:personal2", "--ttl", "9999")
+
+
 class Advice(unittest.TestCase):
     """`delegate advice`: runs to start now and how urgent burn-down is, per account (read-only)."""
 
@@ -1912,6 +1985,62 @@ class Advice(unittest.TestCase):
         self.assertEqual(picked(None)["target"], "claude:personal2", "confirmed content: not agy:personal2, which is named only")
         self.assertEqual(picked(cli.LEFT_OUT)["action"], "skip", "guessed group: no other person's account")
 
+    def pick_json(self, rows, tiers, *args, group="personal", asked=None):
+        out = io.StringIO()
+
+        def read(ts, now, **k):
+            if asked is not None:
+                asked.append(k.get("probe_shared"))
+            return [r for r in rows if r["target"] in ts]
+        with unittest.mock.patch.object(cli, "resolve_group", return_value=(group, None)), \
+                unittest.mock.patch.object(b, "here", side_effect=lambda ts: list(ts)), \
+                unittest.mock.patch.object(b, "group_tiers", return_value=tiers), \
+                unittest.mock.patch.object(b, "rows", side_effect=read), contextlib.redirect_stdout(out):
+            cli.cmd_pick(["--group", group, "--kind", "review", "--json", *args])
+        return json.loads(out.getvalue())
+
+    def test_pick_baseline_takes_the_least_bad_account_and_skips_only_when_all_are_blocked(self):
+        rows = [self.week_row("codex:personal", "hold", 80, 5), {**row("claude:work", "metered"), "pools": "no usage source"}]
+        tiers = [["claude:work"], ["codex:personal"]]
+        self.assertEqual(self.pick_json(rows, tiers)["action"], "skip", "no figure for claude:work, codex held")
+        got = self.pick_json(rows, tiers, "--baseline")
+        self.assertEqual((got["action"], got["target"], got["baseline"], got["runs_now"]), ("run", "claude:work", True, 1))
+        blocked = [self.week_row("codex:personal", "blocked", 80, 5), {**row("claude:work", "blocked"), "pools": "no usage source"}]
+        self.assertEqual(self.pick_json(blocked, tiers, "--baseline")["action"], "skip")
+        held = [self.week_row("codex:personal", "hold", 80, 5), self.week_row("claude:personal2", "ok", 20, 2)]
+        with unittest.mock.patch.object(cli, "held_slots", return_value=1):  # her one slot is taken
+            got = self.pick_json(held, [["codex:personal", "claude:personal2"]], "--baseline")
+        self.assertEqual(got["target"], "codex:personal", "a baseline never takes the slot another run holds")
+        shared = [self.week_row("claude:personal2", "hold", 80, 5)]
+        self.assertEqual(self.pick_json(shared, [["claude:personal2"]], "--baseline")["action"], "skip",
+                         "a baseline never goes past another person's hold")
+
+    def test_pick_family_and_own_only_narrow_the_accounts(self):
+        rows = [self.week_row("codex:personal", "surge", 20, 2), self.week_row("claude:personal2", "ok", 20, 2)]
+        tiers = [["codex:personal", "claude:personal2"]]
+        self.assertEqual(self.pick_json(rows, tiers, "--family", "claude")["target"], "claude:personal2")
+        self.assertEqual(self.pick_json(rows, tiers, "--family", "codex/personal")["target"], "codex:personal")
+        self.assertEqual(self.pick_json(rows, tiers, "--own-only", "--family", "claude")["action"], "skip")
+        self.assertEqual(self.pick_json(rows, tiers, "--own-only")["target"], "codex:personal")
+
+    def test_pick_counts_sessions_already_started_and_reports_room_and_age(self):
+        rows = [self.week_row("codex:personal", "surge", 20, 2)]
+        tiers = [["codex:personal"]]
+        got = self.pick_json(rows, tiers)
+        self.assertEqual(got["runs_now"], cli.ADVICE_SURGE_RUNS)
+        self.assertIn("read_age_s", got)
+        self.assertIn("room_min", got)
+        full = self.pick_json(rows, tiers, "--in-flight", f"codex:personal={cli.ADVICE_SURGE_RUNS}")
+        self.assertEqual(full["action"], "skip", "every run it would start is already going")
+
+    def test_pick_probes_a_shared_account_only_when_asked(self):
+        rows = [self.week_row("claude:personal2", "ok", 20, 2)]
+        asked = []
+        self.pick_json(rows, [["claude:personal2"]], asked=asked)
+        self.assertEqual(asked, [()])
+        self.pick_json(rows, [["claude:personal2"]], "--probe-shared", asked=asked)
+        self.assertEqual(asked[-1], ["claude:personal2"])
+
     def test_work_content_goes_to_another_persons_account_only_as_the_last_resort(self):
         def picked(own_verdict):
             rows = [self.week_row("codex:personal", own_verdict, 20, 6), self.week_row("claude:personal2", "ok", 20, 1)]
@@ -1939,7 +2068,9 @@ class Advice(unittest.TestCase):
             a = cli.account_advice({**row("claude:personal2", "blocked"), "pools": pools}, NOW)
         self.assertEqual([c["kind"] for c in a["clicks"]], ["full"])
         self.assertEqual(a["clicks"][0]["expires"], (NOW + timedelta(hours=20)).isoformat())
-        self.assertEqual(a["reset_extra_pct"], 3 * resets.RESET_WINDOW_WEEK)
+        # the first full reset refills the week used (40%) up to what the 4 windows before the expiry can spend (4 x 8%)
+        self.assertEqual(a["reset_extra_pct"], 4 * resets.RESET_WINDOW_WEEK + 2 * resets.RESET_WINDOW_WEEK)
+        self.assertIsNotNone(a["room_min"])
         self.assertGreater(a["pace_with_resets"], 1)
 
     def test_pick_takes_the_first_tier_with_runs_then_the_most_urgent_then_the_nearest_reset(self):
