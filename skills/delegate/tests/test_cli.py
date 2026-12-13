@@ -669,7 +669,7 @@ class Holds(unittest.TestCase):
         self.assertEqual(set(self.held.values()), {b.UNUSABLE_HOLD})
         self.assertEqual(set(self.held), {"agy:personal", "agy-claude:personal"})  # one login
         self.held.clear()
-        self.record("agy:personal", "unsupported: agy:personal (agy in a snapshot needs bubblewrap (it has no sandbox)")
+        self.record("agy:personal", "unsupported: agy:personal (agy in a snapshot needs bubblewrap (it has no sandbox of its own))")
         self.assertEqual(self.held, {})  # this run's mode was refused; the account is fine
         self.record("claude:work", "unsupported: claude:work (no work-env)")
         self.assertEqual(self.held, {"claude:work": b.UNUSABLE_HOLD})
@@ -2143,6 +2143,10 @@ class Refusals(unittest.TestCase):
                          env={"PATH": f"{stub}:{os.environ['PATH']}"})
         self.assertEqual(p.returncode, 2, p.stderr)
         self.assertIn("needs bubblewrap", p.stderr)
+
+    def test_the_reason_for_leaving_agy_out_names_bubblewrap_when_that_is_why(self):
+        self.assertIn("needs bubblewrap", cli.why_none("personal", NOW, True, False, True))
+        self.assertIn("no read-only mode", cli.why_none("personal", NOW, True, False))
 
     def test_write_needs_in_place_and_agy_cannot_be_read_only_in_place(self):
         p = self.run_cli("run", "--group", "personal", "--write", "--prompt", "x")
