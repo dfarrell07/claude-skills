@@ -22,6 +22,7 @@ sys.path.insert(0, SCRIPTS)
 for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:  # the tests see the defaults, not this machine's settings
     del os.environ[_k]
 os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
+os.environ["DELEGATE_RESETS_FILE"] = os.path.join(tempfile.mkdtemp(), "no-resets.json")  # not this machine's declared resets
 _loader = importlib.machinery.SourceFileLoader("delegate_cli", os.path.join(SCRIPTS, "delegate-cli"))
 _spec = importlib.util.spec_from_loader("delegate_cli", _loader)
 cli = importlib.util.module_from_spec(_spec)
@@ -1894,6 +1895,72 @@ class Advice(unittest.TestCase):
         a = cli.account_advice({**row("codex:work", "ok", 2.0, "week's allowance 40% used"), "pools": "no usage source"}, NOW)
         self.assertEqual(a["runs_now"], 1)
         self.assertGreater(a["urgency"], 0)
+
+    def test_pick_applies_the_run_guards_for_another_persons_accounts(self):
+        # a scheduler's pick must not hand out what `run` refuses: agy:personal2 (named only) and, for a guessed group, any
+        # of another person's accounts
+        rows = [self.week_row("agy:personal2", "ok", 20, 2), self.week_row("claude:personal2", "ok", 20, 2)]
+        def picked(note):
+            out = io.StringIO()
+            with unittest.mock.patch.object(cli, "resolve_group", return_value=("personal", note)), \
+                    unittest.mock.patch.object(b, "here", side_effect=lambda ts: list(ts)), \
+                    unittest.mock.patch.object(b, "group_tiers", return_value=[["agy:personal2", "claude:personal2"]]), \
+                    unittest.mock.patch.object(b, "rows", side_effect=lambda ts, now, **k: [r for r in rows if r["target"] in ts]), \
+                    contextlib.redirect_stdout(out):
+                cli.cmd_pick(["--group", "personal", "--kind", "review", "--json"])
+            return json.loads(out.getvalue())
+        self.assertEqual(picked(None)["target"], "claude:personal2", "confirmed content: not agy:personal2, which is named only")
+        self.assertEqual(picked(cli.LEFT_OUT)["action"], "skip", "guessed group: no other person's account")
+
+    def test_work_content_goes_to_another_persons_account_only_as_the_last_resort(self):
+        def picked(own_verdict):
+            rows = [self.week_row("codex:personal", own_verdict, 20, 6), self.week_row("claude:personal2", "ok", 20, 1)]
+            out = io.StringIO()
+            with unittest.mock.patch.object(cli, "resolve_group", return_value=("work", None)), \
+                    unittest.mock.patch.object(b, "here", side_effect=lambda ts: list(ts)), \
+                    unittest.mock.patch.object(b, "group_tiers", return_value=[[], ["codex:personal", "claude:personal2"]]), \
+                    unittest.mock.patch.object(b, "rows", side_effect=lambda ts, now, **k: [r for r in rows if r["target"] in ts]), \
+                    contextlib.redirect_stdout(out):
+                cli.cmd_pick(["--group", "work", "--kind", "review", "--json"])
+            return json.loads(out.getvalue())
+        got = picked("surge")
+        self.assertEqual(got["target"], "codex:personal", "personal work is placed first although the other is more urgent")
+        got = picked("hold")
+        self.assertEqual(got["target"], "claude:personal2")
+        self.assertIn("last", got["tier"])
+
+    def test_a_reset_worth_a_click_is_named_with_its_time_and_raises_urgency(self):
+        import resets
+        path = os.environ["DELEGATE_RESETS_FILE"]
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        resets.save([{"target": "claude:personal2", "kind": "full", "count": 3, "expires": NOW + timedelta(hours=20)}])
+        pools = [b.Pool("session 5h", 6, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 60, b.WEEK, NOW + timedelta(days=3))]
+        with unittest.mock.patch.object(b, "available", return_value=True):
+            a = cli.account_advice({**row("claude:personal2", "blocked"), "pools": pools}, NOW)
+        self.assertEqual([c["kind"] for c in a["clicks"]], ["full"])
+        self.assertEqual(a["clicks"][0]["expires"], (NOW + timedelta(hours=20)).isoformat())
+        self.assertEqual(a["reset_extra_pct"], 3 * resets.RESET_WINDOW_WEEK)
+        self.assertGreater(a["pace_with_resets"], 1)
+
+    def test_pick_takes_the_first_tier_with_runs_then_the_most_urgent_then_the_nearest_reset(self):
+        def adv(t, runs, urg, reset=None):
+            return {"target": t, "runs_now": runs, "urgency": urg, "next_reset": reset}
+        far, near = "2026-12-20T00:00:00+00:00", "2026-12-15T00:00:00+00:00"
+        self.assertEqual(cli.pick_from([[adv("codex:work", 0, 0.0)], [adv("claude:personal", 1, 0.2, far)]])["target"],
+                         "claude:personal")
+        self.assertEqual(cli.pick_from([[adv("a", 1, 0.2, far), adv("b", 1, 0.5, far), adv("c", 1, 0.5, near)],
+                                        [adv("d", 3, 1.0, near)]])["target"], "c")
+        self.assertIsNone(cli.pick_from([[adv("a", 0, 0.9)], [adv("b", 0, 0.9)]]))
+
+    def test_every_target_has_an_agent_start_pair(self):
+        self.assertEqual({cli.pair_of(t) for t in b.TARGETS},
+                         {"agy/personal", "agy/personal2", "codex/personal", "claude/personal", "claude/personal2",
+                          "codex/work", "claude/work"})
+
+    def test_a_recorded_monthly_figure_that_shows_under_use_gets_a_run(self):
+        a = cli.account_advice({**row("claude:work", "ok", 1.8, "budget 20% used"), "pools": "no usage source"}, NOW)
+        self.assertEqual(a["runs_now"], 1)
+        self.assertEqual(a["pair"], "claude/work")
 
     def test_a_lapsing_shared_account_offers_the_slots_its_window_allows_minus_those_held(self):
         why = "shared lapse: week 40% used, resets in 10h: use each 5h window down to 5% left [5h left 80%]"

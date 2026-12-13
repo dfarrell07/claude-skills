@@ -45,6 +45,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       Every account this machine should use: tokens left in each window and when each resets; warns about any that
       should be logged in here and aren't.
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
+  delegate pick --group work|personal|auto --kind K [--json]   the account for the next scheduled run, or skip and why
   delegate advice [--json]
       Where work should go now (read-only): per account the runs to start now, urgency of burn-down 0..1, long-prompt
       and kind hints, plus declared resets. For schedulers; agents just submit work and delegate paces it.
@@ -1998,6 +1999,65 @@ ADVICE_SURGE_RUNS = knob("ADVICE_SURGE_RUNS", 3, 1, 8,
     "runs at once `delegate advice` suggests on one of your own accounts that is surging")
 
 
+def pair_of(target):
+    """The agent-start pair for a target: claude/work, codex/personal2 ... (agy's Claude/GPT pools run as agy/personal)."""
+    return "agy/personal" if target == "agy-claude:personal" else target.replace(":", "/")
+
+
+def pick_from(tiers):
+    """The advice to run on, from tiers (lists of account_advice, preferred tier first): the first tier with an account that
+    has runs to start, the most urgent first, then the one nearest its reset. None when nothing in any tier may start."""
+    for tier in tiers:
+        ready = [a for a in tier if a["runs_now"] > 0]
+        if ready:
+            return max(ready, key=lambda a: (a["urgency"], -(datetime.fromisoformat(a["next_reset"]).timestamp()
+                                                              if a["next_reset"] else 9e12)))
+    return None
+
+
+def cmd_pick(argv):
+    """Which account the next scheduled run should use: computed from live budget against time to reset, so a scheduler
+    never hard-codes a pair or asks anyone. Prints `run PAIR ...` or `skip: reason (next reset ...)`; --json for scripts."""
+    p = argparse.ArgumentParser(prog="delegate pick", add_help=False)
+    p.add_argument("--group", required=True, choices=["work", "personal", "auto"])
+    p.add_argument("--kind", required=True, choices=list(KINDS), metavar="{lookup,review,audit}")
+    p.add_argument("--dir", default=os.getcwd())
+    p.add_argument("--json", action="store_true")
+    a = p.parse_args(argv)
+    group, note = resolve_group(a.group, os.path.abspath(a.dir))
+    now = datetime.now(timezone.utc)
+    guessed = bool(note) and LEFT_OUT in note  # as `run` does: a guessed group never takes another person's account
+    tiers = [[x for x in b.here(t) if x and not left_out(x, None, False, guessed, ())] for t in b.group_tiers(group)]
+    if group == "work":  # another person's account is the last resort for work: personal work comes first on it
+        tiers = [[x for x in t if not b.TARGETS[x].other] for t in tiers] + [[x for t in tiers for x in t if b.TARGETS[x].other]]
+    names = ["work accounts", "your own personal accounts", "another person's account (last: only when no earlier tier can start a run)"]
+    advice = [[{**account_advice(r, now), "tier": names[min(i, 2) if group == "work" else 0]}
+               for r in b.rows(t, now, work=group == "work")] for i, t in enumerate(tiers) if t]
+    got = pick_from(advice)
+    flat = [x for t in advice for x in t]
+    clicks = [{"target": x["target"], "pair": x["pair"], **c} for x in flat for c in x["clicks"]]
+    if got:
+        out = {"action": "run", "group": group, "kind": a.kind, "target": got["target"], "pair": got["pair"],
+               "urgency": got["urgency"], "long_prompts": got["long_prompts"], "prefer_kind": got["prefer_kind"],
+               "runs_now": got["runs_now"], "reason": got["reason"], "tier": got["tier"]}
+    else:
+        soon = min((x["next_reset"] for x in flat if x["next_reset"]), default=None)
+        why = "; ".join(f"{x['target']} {x['verdict']}" for x in flat) or "no account may take this group here"
+        unknown = [x["target"] for x in flat if x["verdict"] == "metered" and "recorded" not in x["reason"]]
+        hint = f"; no figure for {', '.join(unknown)}: record one with `delegate used`" if unknown else ""
+        out = {"action": "skip", "group": group, "kind": a.kind, "reason": why + hint, "next_reset": soon}
+    if a.json:
+        print(json.dumps({**out, "click": clicks, "note": note, "accounts": flat}, indent=1))
+        return
+    for c in clicks:  # delegate never clicks: a person does, in Settings > Usage
+        print(f"click: a {c['kind']} reset on {c['target']} now (expires {c['expires'][:16]}Z; Settings > Usage; the account's owner clicks): {c['text']}")
+    if got:
+        print(f"run {out['pair']} urgency={out['urgency']:.2f} {'long prompts ' if out['long_prompts'] else ''}"
+              f"kind={a.kind} ({out['reason'][:80]})")
+    else:
+        print(f"skip: {out['reason']}" + (f" (next reset {out['next_reset']})" if out["next_reset"] else ""))
+
+
 def account_advice(row, now):
     """One account's advice: how many more runs to start now, how urgent the burn-down is, and what kind of work fits.
     Read-only, from the last reading (a shared account is never probed). Pacing stays delegate's: callers submit work."""
@@ -2007,6 +2067,14 @@ def account_advice(row, now):
     behind = max((x["line"] - x["used"] for x in plans if x["state"] == "behind"), default=0)
     days = max(0.0, min(((p.reset - now).total_seconds() / 86400 for p in weeks), default=7.0))
     r = row["r"]
+    rec = None
+    try:
+        rec = datetime.fromtimestamp(b.load_used()[t]["reset"], timezone.utc)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        pass
+    if rec and rec > now and not weeks:
+        days = max(0.0, (rec - now).total_seconds() / 86400)
+    nexts = [p.reset for p in ([] if isinstance(pools, str) else pools) if p.reset and p.reset > now] + ([rec] if rec and rec > now else [])
     if not plans and v == "ok" and r and r > 1.1:  # a recorded weekly figure (no pools): the pace says how far behind
         behind = min(30.0, (r - 1) * 30)
     urgency = round(min(1.0, behind / 30) * (1 + (1 - min(days, 7) / 7)) / 2, 2) if behind else 0.0
@@ -2018,8 +2086,25 @@ def account_advice(row, now):
         runs = ADVICE_SURGE_RUNS
     else:
         runs = 1 if v in ("ok", "spare") and behind else 0
+    clicks, extra, ru, pace2 = [], 0.0, 0.0, None
+    try:
+        import resets
+        es = resets.active(resets.load(), t, now)
+        if es and b.available(t):
+            extra, ru = resets.extra_pct(t, now, es), resets.expiry_urgency(t, now, b.TARGETS[t].shared, es)
+            if not isinstance(pools, str):
+                clicks = [{"kind": x["kind"], "expires": x["expires"].isoformat(), "gain": x["gain"], "text": x["text"]}
+                          for x in resets.advice(t, pools, now, es) if x["action"] == "click"]
+                if weeks:
+                    w = min(weeks, key=lambda p: p.left)
+                    pace2 = round((b.fresh(w, now).left + extra) / max(100 - b.total_line(b.week_x(b.fresh(w, now), now)), 0.5), 2)
+            urgency = max(urgency, ru) if v not in ("blocked",) else urgency
+    except Exception:  # noqa: BLE001 - resets are optional
+        pass
     return {"target": t, "verdict": v, "pace": None if row["r"] is None else round(row["r"], 2),
-            "reason": row["why"], "runs_now": runs, "urgency": urgency,
+            "pace_with_resets": pace2, "reset_extra_pct": round(extra, 1), "clicks": clicks,
+            "pair": pair_of(t), "reason": row["why"], "runs_now": runs, "urgency": urgency,
+            "next_reset": min(nexts).isoformat() if nexts else None,
             "long_prompts": bool(runs and (lapse or v == "surge" or urgency >= 0.5)),
             "prefer_kind": "audit" if urgency >= 0.6 else "review", "week_days_left": round(days, 1),
             "read_age_s": round(row.get("age") or 0)}
@@ -2124,6 +2209,10 @@ def main():
         if nested():
             die("not available inside a delegated run")
         cmd_advice(rest)
+    elif cmd == "pick":
+        if nested():
+            die("not available inside a delegated run")
+        cmd_pick(rest)
     elif cmd == "resets":
         if nested():
             die("not available inside a delegated run")

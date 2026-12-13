@@ -75,6 +75,17 @@ the surging account takes its family's slot). A surging personal account also go
 single run of work content, except with `--write` or high effort. In a surge it may be used down to 5% of each 5h
 window (a 1-day one keeps its normal 10% floor: one run is a large part of it).
 
+Work content on one of the user's own personal accounts follows the shared account's rule in a simpler form: personal
+use goes first, and work may use the week only below the line's work share, which starts at zero and rises roughly
+exponentially (`WORK_SHARE_RISE`) to all of it at the reset. Above that line the account is `hold` for work content, and
+`delegate pick --group work` goes on to the next. A surging account is exempt (its week lapses unless used hard).
+`OWN_WORK_LINE=0` turns the line off.
+
+`delegate pick --group work` ranks another person's account last: it serves personal work first (a personal pick takes it as
+usual, and the goal is enough personal elastic work to use all of its budget and banked resets), so work is placed there
+only when no earlier tier can start a run; the `tier` field of `--json` says which tier an account was in. Its 5h margin, week
+floor and caps apply as always.
+
 Surge and spare only reorder and widen routing of work agents already delegate; nothing is ever generated to spend
 quota.
 
