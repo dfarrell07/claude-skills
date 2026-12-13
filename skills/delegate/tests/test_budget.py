@@ -895,6 +895,19 @@ class Parsers(unittest.TestCase):
         self.assertEqual([p.name for p in pools], ["Gemini week", "Gemini 5h", "Claude/GPT week", "Claude/GPT 5h"])
         self.assertEqual([p.window for p in pools], [b.WEEK, b.H5, b.WEEK, b.H5])
 
+    def test_agy_a_pool_line_of_an_unknown_shape_fails_the_whole_reading(self):
+        # a 5-field "Five Hour" line must not drop that pool and leave the weekly one reading as room
+        lines = fixture("agy-usage.tsv").splitlines()
+        lines[1] = lines[1].replace("\t0%", "\textra\t0%")
+        out = b.parse_agy("\n".join(lines) + "\n")
+        self.assertIsInstance(out, str)
+        self.assertTrue(out.startswith("error: no usage figures"))
+
+    def test_agy_a_pool_line_cut_to_three_fields_fails_the_reading(self):
+        # even a "disabled" pool must keep its trailing tab; a line that lost it is a shape change, not a pool to skip
+        out = "Gemini Models\tFive Hour Limit Remaining\tdisabled\nGemini Models\tWeekly Limit Remaining\t73%\t2026-12-01T15:55:09Z\n"
+        self.assertTrue(b.parse_agy(out).startswith("error: no usage figures"))
+
     def test_agy_live_case_is_blocked_on_its_5h_pool(self):
         pools = [p for p in b.parse_agy(fixture("agy-usage.tsv")) if b.routed("agy", p)]
         verdict, _, why = b.assess(pools, NOW)

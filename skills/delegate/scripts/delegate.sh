@@ -90,6 +90,7 @@ case $kind:$account in
   claude:*)    dmodels="sonnet opus"              deffort=medium ;;
   *)           unsupported "unknown tool" ;;
 esac
+[[ -z $lapse ]] || dtimeout=1800  # a lapsing shared week gets the long timeout by default, not the shared 900 s
 timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-1800}}
 [[ $timeout_s =~ ^[1-9][0-9]*$ ]] || { echo "bad DELEGATE_TIMEOUT: $timeout_s (whole seconds, at least 1)" >&2; exit 2; }
 kill_grace=${DELEGATE_KILL_GRACE:-30}

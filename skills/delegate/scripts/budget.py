@@ -669,6 +669,8 @@ def parse_agy(out, account="personal", now=None):
     pools = []
     for line in out.splitlines():  # "<pool>\t<limit name>\t<N>%\t<ISO time>" with percent remaining
         f = line.split("\t")
+        if "Limit Remaining" in line and len(f) != 4:
+            return no_figures(out)  # a pool line in a shape we do not know: a dropped pool could read as room
         if len(f) == 4 and f[2].endswith("%"):
             group = {"Gemini Models": "Gemini", "Claude and GPT models": "Claude/GPT"}.get(f[0], f[0])
             five = "Five Hour" in f[1]

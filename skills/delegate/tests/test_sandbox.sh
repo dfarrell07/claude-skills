@@ -87,6 +87,25 @@ check "shared claude: capped at 1 dollar" "$STUB_LOG.claude" '^1$'
 # its week lapses (delegate run says so after its own check): a higher cap; a caller cannot set it
 run DELEGATE_SNAPSHOT="$repo" DELEGATE_SHARED_OK=1 DELEGATE_SHARED_LAPSE=1 -- claude:personal2
 check "shared claude, week lapsing: capped at 5 dollars" "$STUB_LOG.claude" '^5$'
+# ... and, with no DELEGATE_TIMEOUT set, the long timeout is the default, not the shared 900 s (a lapse run died at 939 s)
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$3" >"$STUB_LOG.timeout"' 'shift 3; exec "$@"' >"$tmp/bin/timeout"
+chmod +x "$tmp/bin/timeout"
+for lapse in 0 1; do
+  rm -f "$STUB_LOG".*
+  (cd "$repo" && env -u DELEGATE_TIMEOUT DELEGATE_SNAPSHOT="$repo" DELEGATE_SHARED_OK=1 DELEGATE_SHARED_LAPSE=$lapse \
+    bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" "$tmp/out-$$" >/dev/null 2>&1) || true
+  rm -f "$tmp/out-$$" "$tmp/out-$$.err"; rm -r -f "$tmp/out-$$.tmp"
+  check "shared claude, lapse=$lapse: default timeout" "$STUB_LOG.timeout" "^$([[ $lapse == 1 ]] && echo 1800 || echo 900)\$"
+done
+# an explicit DELEGATE_TIMEOUT still wins in a lapse, up to the 1800 s cap
+for want in 600:600 5000:1800; do
+  rm -f "$STUB_LOG".*
+  (cd "$repo" && env DELEGATE_TIMEOUT=${want%%:*} DELEGATE_SNAPSHOT="$repo" DELEGATE_SHARED_OK=1 DELEGATE_SHARED_LAPSE=1 \
+    bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" "$tmp/out-$$" >/dev/null 2>&1) || true
+  rm -f "$tmp/out-$$" "$tmp/out-$$.err"; rm -r -f "$tmp/out-$$.tmp"
+  check "shared claude, lapse: DELEGATE_TIMEOUT=${want%%:*} runs ${want##*:}" "$STUB_LOG.timeout" "^${want##*:}\$"
+done
+rm -f "$tmp/bin/timeout"
 # write mode keeps its own flag, no sandbox settings
 run DELEGATE_SNAPSHOT="$repo" DELEGATE_WRITE=1 -- claude:personal
 check "claude --write: skip-permissions as before" "$STUB_LOG.claude" '^--dangerously-skip-permissions$' 'sandbox'
