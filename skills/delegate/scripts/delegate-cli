@@ -967,7 +967,7 @@ def cmd_run(a):
             if not b.available(t):
                 die(f"{t} is another person's account, used only on personal machines; this is a work machine")
             if exclude_agy and b.TARGETS[t].tool == "agy":
-                die("agy needs bubblewrap in a snapshot, and it is not usable here; add --in-place --write" if no_box
+                die("agy needs bubblewrap in a snapshot, and it is not usable here; name another target" if no_box
                     else "agy cannot run read-only; drop --in-place, or add --write")
             if t == b.caller()[1]:
                 die(f"{t} is this session's own account: use your built-in subagents (the Agent tool) for that")
@@ -1002,7 +1002,7 @@ def cmd_run(a):
     else:
         targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, kind=a.kind)
         if not targets:
-            why = why_none(a.group, now, exclude_agy, a.write or guessed)
+            why = why_none(a.group, now, exclude_agy, a.write or guessed, no_box)
             die(no_target(a.group, "; ".join([why] + [n for n in notes if n.startswith("skipped")])), 3)
     if len(set(targets)) == 1 and (a.diverse or 0) < 2:
         instead = own_instead(targets[0], bool(a.target), now, a.group)
@@ -1084,7 +1084,7 @@ def only_asked(path):
     return len(text) < 400 and text.endswith("?") and verdict_of(path) == "no VERDICT line"
 
 
-def why_none(group, now, exclude_agy, exclude_shared):
+def why_none(group, now, exclude_agy, exclude_shared, no_box=False):
     """Why each target of the group went unpicked: what its reading says, or that this run leaves it out. A left-out
     target is named without a reading (a reading is a probe on the account)."""
     own, targets, left = b.caller()[1], b.here(b.group_targets(group)), {}
@@ -1092,7 +1092,7 @@ def why_none(group, now, exclude_agy, exclude_shared):
         if t == own:
             left[t] = "this session's own account"
         elif exclude_agy and b.TARGETS[t].tool == "agy":
-            left[t] = "agy has no read-only mode"
+            left[t] = "agy needs bubblewrap in a snapshot, and it is not usable here" if no_box else "agy has no read-only mode"
         elif exclude_shared and b.TARGETS[t].other:
             left[t] = "another person's account: not for --write or content not confirmed yours"
         elif left_out(t, own, exclude_agy, exclude_shared, ()):
@@ -1384,8 +1384,13 @@ LOGIN_TEXT = re.compile(r"login prompt|not logged in|authentication required|rea
 
 def box_usable():
     """Whether agy can be confined in a snapshot run: bubblewrap works here (as delegate.sh checks)."""
-    return bool(shutil.which("bwrap")) and subprocess.run(
-        ["bwrap", "--ro-bind", "/", "/", "--unshare-user", "true"], capture_output=True).returncode == 0
+    if not shutil.which("bwrap"):
+        return False
+    try:
+        return subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-user", "true"], capture_output=True,
+                              timeout=10).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 def record_unusable(results, now):
@@ -1396,7 +1401,7 @@ def record_unusable(results, now):
     for r in results:
         if r["ok"] or r["target"] not in b.TARGETS:
             continue
-        if "needs bubblewrap" in r["line"]:  # a refusal of this run's mode, not a sign the account cannot be used
+        if r["line"].startswith("unsupported: ") and "needs bubblewrap" in r["line"]:  # a refusal of this run's mode, not a sign the account cannot be used
             continue
         if r["line"].startswith(("signin failed: ", "unsupported: ")):
             t = b.TARGETS[r["target"]]
