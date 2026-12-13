@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.38.1
+version: 0.38.2
 argument-hint: "budget | [--kind lookup|review|audit] [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -136,8 +136,8 @@ loaded, neither yours nor the repository's), Codex writes the snapshot, and both
 checkouts) except credential directories (Claude, shell and Read tool: `~/.ssh`, `~/.config/gh`, the Claude, Codex and
 Gemini config dirs and the like; Codex's own sandbox cannot hide them). agy has no sandbox of its own, so in a snapshot it runs
 inside bubblewrap (read-only system, writes only the snapshot, scratch and its own login dir; credential dirs, `/tmp` and the
-runtime dir with its D-Bus, agent, tmux and container sockets are hidden; the network and X11 stay) and is refused where there is
-none, as on macOS. So git (log,
+runtime dir with its D-Bus, agent, tmux and container sockets are hidden; the network and X11 stay) and is not picked where there
+is none, as on macOS (and an explicit `--target agy:...` is refused, without marking the account unusable). So git (log,
 diff, show, blame, fetch, branch, commit with `-s`), builds and tests all run.
 `git worktree add` is refused inside Claude's sandbox: a second checkout is `git clone -q . $TMPDIR/co` (shared objects). `gh`
 reads (`pr view/diff/list/checks`, `issue view/list`,
