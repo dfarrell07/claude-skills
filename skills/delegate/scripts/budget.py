@@ -381,8 +381,10 @@ def shared_assess(pools, now, work=False):
             if w.reset is not None and w.reset - now > timedelta(hours=SHARED_LAPSE_HOURS) and (
                     w.model == "opus" or 100 - w.left > min(max(total_line(week_x(w, now), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)):
                 return "blocked", None, f"shared lapse: {w.name} does not lapse and is {100 - w.left:.0f}% used"
+        left_5h = min((p.left for p in pools if is_short(p, pools)), default=100)  # no open window: all of it
         return "spare", pace(acct, now), (f"shared lapse: {acct.name} {100 - acct.left:.0f}% used, resets in "
-                                         f"{until(acct.reset, now)}: use each 5h window down to {SHARED_LAPSE_KEEP_5H}% left")
+                                         f"{until(acct.reset, now)}: use each 5h window down to {SHARED_LAPSE_KEEP_5H}% left "
+                                         f"[5h left {left_5h:.0f}%]")
     behind = all(100 - w.left < work_line(w, now) for w in weeks)
     limit = SHARED_5H_SPARE_USED if behind else SHARED_5H_MAX_USED
     for p in pools:

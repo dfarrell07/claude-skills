@@ -175,7 +175,7 @@ class Pick(unittest.TestCase):
         self.cache = {"claude:personal2": {"at": 0, "pools": []}}  # read before
         b.load_cache = lambda: self.cache
         b.machine_profile = lambda: "personal"
-        cli.slot_held = lambda t: False
+        cli.slot_held = lambda t, k=0: False
         self.shared = (True, "shared: fine")
         cli.shared_ok = lambda t, now, *a, **k: self.shared
         self.early = False  # whether the shared account is early in its week
@@ -344,6 +344,28 @@ class Pick(unittest.TestCase):
         lock.close()
         self.assertFalse(held("claude:personal2"))
 
+    def test_extra_slots_are_separate_locks_taken_in_order(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        saved = b.HOME
+        self.addCleanup(setattr, b, "HOME", saved)
+        b.HOME = home
+        os.makedirs(f"{home}/.cache/delegate")
+        held = self.saved[4]
+        locks = [cli.take_slot("claude:personal2", 3) for _ in range(3)]
+        self.assertTrue(all(locks))
+        self.assertIsNone(cli.take_slot("claude:personal2", 3))
+        self.assertIsNone(cli.take_slot("claude:personal2", 1))
+        self.assertTrue(all(held("claude:personal2", k) for k in range(3)))
+        cli.slot_held = held  # a run's own slots count as held (its probe opens the file again)
+        self.assertEqual(cli.held_slots("claude:personal2"), 3)
+        locks[1].close()  # a freed middle slot is the next one taken
+        self.assertFalse(held("claude:personal2", 1))
+        again = cli.take_slot("claude:personal2", 3)
+        self.assertTrue(again)
+        for lk in (locks[0], locks[2], again):
+            lk.close()
+
     def test_a_never_read_shared_account_is_read_before_it_goes_first(self):
         for early, first in ((False, "agy:personal"), (True, "claude:personal2")):
             self.cache.clear()
@@ -366,9 +388,29 @@ class Pick(unittest.TestCase):
         cli.shared_ok = lambda t, now, *a, **k: asked.append(t) or (True, "")
         self.early = True
         self.readings([row("agy:personal", r=2), row("claude:personal2")])
-        cli.slot_held = lambda t: True
+        cli.slot_held = lambda t, k=0: True  # every slot held: skipped without reading the owner's account
         self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal"])
         self.assertEqual(asked, [])
+        cli.slot_held = lambda t, k=0: k == 0  # one run: read once, to see whether a lapse allows a second
+        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal"])
+        self.assertEqual(asked, ["claude:personal2"])
+
+    def test_a_lapse_allows_more_runs_while_its_5h_window_has_room(self):
+        lapse = lambda left: f"shared lapse: week 20% used, resets in 20h: use each 5h window down to 5% left [5h left {left}%]"
+        self.assertEqual([cli.slots_allowed(lapse(x)) for x in (4, 19, 20, 34, 35, 90)], [1, 1, 2, 2, 3, 3])
+        self.assertEqual(cli.slots_allowed("shared: owner active (5h 70% used)"), 1)
+        self.assertEqual(cli.slots_allowed("shared lapse: 5h 96% used, keeping 5% left"), 1)  # no figure: one run
+
+    def test_a_busy_lapsing_account_has_a_slot_for_each_run_its_window_allows(self):
+        for held, left, busy in ((1, 90, False), (2, 90, False), (3, 90, True), (1, 20, False), (2, 20, True),
+                                 (1, 10, True)):
+            cli.slot_held = lambda t, k=0, held=held: k < held
+            why = f"shared lapse: x [5h left {left}%]"
+            cli.shared_ok = lambda t, now, *a, **k: (True, why)
+            self.assertEqual(cli.slots_busy("claude:personal2", NOW), busy, (held, left))
+        cli.slot_held = lambda t, k=0: k == 0  # not a lapse: one at a time
+        cli.shared_ok = lambda t, now, *a, **k: (True, "shared: on track")
+        self.assertTrue(cli.slots_busy("claude:personal2", NOW))
 
     def test_work_machine_never_offers_another_persons_accounts(self):
         b.machine_profile = lambda: "work"
@@ -792,7 +834,7 @@ class WorkDelegation(unittest.TestCase):
 
     def setUp(self):
         self.saved = b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible, cli.know_shared
-        cli.slot_held = lambda t: False
+        cli.slot_held = lambda t, k=0: False
         b.spare_possible = lambda t, c, now, *a: False
         cli.know_shared = lambda targets, now, work=False: {}  # else this machine's cache decides whether a shared account is read
         self.facts = {"profile": "personal"}
@@ -2235,7 +2277,7 @@ class SharedReads(unittest.TestCase):
                                  setattr(b, "load_cache", self.saved[6])))
         b.caller = lambda: ("claude", "claude:personal")
         b.machine_profile = lambda: "personal"
-        cli.slot_held = lambda t: False
+        cli.slot_held = lambda t, k=0: False
         b.spare_possible = lambda t, c, now, *a: False
         self.reads, self.cache, self.verdicts = [], {}, {}
         cli.shared_ok = lambda t, now, *a, **k: self.reads.append(t) or (True, "ok")
@@ -2457,11 +2499,12 @@ esac
         self.addCleanup(lambda: lock.closed or lock.close())
         reads = []
         with unittest.mock.patch.object(b, "available", lambda t: True), \
-                unittest.mock.patch.object(cli, "take_slot", lambda t: None):
+                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, "")), \
+                unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: None):
             res = self.run_one("ok", t)
         self.assertEqual(cli.fail_class(res["line"]), "busy")
         with unittest.mock.patch.object(b, "available", lambda t: True), \
-                unittest.mock.patch.object(cli, "take_slot", lambda t: lock), \
+                unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
                 unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: reads.append(t) or (False, "owner active")):
             res = self.run_one("ok", t)
         self.assertEqual(res["line"], f"FAIL {t}: not started: owner active")
@@ -2470,7 +2513,7 @@ esac
         self.assertFalse(os.path.exists(f"{self.rundir}/1.md"))
         lock = open(f"{self.tmp}/slot", "w")
         with unittest.mock.patch.object(b, "available", lambda t: True), \
-                unittest.mock.patch.object(cli, "take_slot", lambda t: lock), \
+                unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
                 unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, "")):
             res = self.run_one("shared", t)
         self.assertTrue(res["ok"])
@@ -2478,13 +2521,26 @@ esac
         self.assertTrue(lock.closed)
         self.assertEqual(reads, [t])
 
+    def test_a_free_slot_does_not_start_a_run_the_window_has_no_room_for(self):
+        t = "claude:personal2"
+        why = "shared lapse: x [5h left 10%]"  # room for one run, but two others hold slots 1 and 2
+        lock = open(f"{self.tmp}/slot", "w")
+        with unittest.mock.patch.object(b, "available", lambda t: True), \
+                unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
+                unittest.mock.patch.object(cli, "held_slots", lambda t: 3), \
+                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, why)):
+            res = self.run_one("shared", t)
+        self.assertEqual(cli.fail_class(res["line"]), "busy")
+        self.assertTrue(lock.closed)
+        self.assertFalse(os.path.exists(f"{self.rundir}/1.md"))
+
     def test_lapse_only_starts_a_shared_run_only_in_a_lapse(self):
         t = "claude:personal2"
         self.plan["lapse_only"] = True
         for why, ran in (("spare: under the work line", False), ("shared lapse: week resets in 20h", True)):
             lock = open(f"{self.tmp}/slot", "w")
             with unittest.mock.patch.object(b, "available", lambda t: True), \
-                    unittest.mock.patch.object(cli, "take_slot", lambda t: lock), \
+                    unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
                     unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, why)):
                 res = self.run_one("shared", t)
             self.assertEqual(res["ok"], ran, res["line"])

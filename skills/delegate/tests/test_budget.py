@@ -286,6 +286,8 @@ class Shared(unittest.TestCase):
             self.assertEqual(b.shared_assess([wk(96, 20)], self.at(6, 12), work=work)[0], "spare", "past every cap")
             five_ = lambda left: b.Pool("5h", left, b.H5, self.at(6, 12) + 3 * H)
             self.assertEqual(b.shared_assess([five_(40), wk(5, 20)], self.at(6, 12), work=work)[0], "spare", "owner busy")
+            self.assertIn("[5h left 40%]", b.shared_assess([five_(40), wk(5, 20)], self.at(6, 12), work=work)[2])
+            self.assertIn("[5h left 100%]", b.shared_assess([wk(5, 20)], self.at(6, 12), work=work)[2], "no open window")
             verdict, _, why = b.shared_assess([five_(4), wk(5, 20)], self.at(6, 12), work=work)
             self.assertEqual(verdict, "blocked")
             self.assertIn("keeping 5%", why)

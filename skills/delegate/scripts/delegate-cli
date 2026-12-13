@@ -152,21 +152,41 @@ CLI_FAMILY = {"agy": "gemini", "codex": "gpt"}
 METERED_TARGETS = {t for t, x in b.TARGETS.items() if x.group == "work"}  # personal targets have quotas, not bills
 
 
-def take_slot(target):
-    """-> an open flocked slot file for another person's account, or None when a run already holds it: one at a time."""
-    lock = open(f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return lock
-    except OSError:
-        lock.close()
-        return None
+LAPSE_SLOTS = 3  # runs at once on a shared account whose week lapses (one at a time otherwise)
+LAPSE_SLOT_STEP = 15  # percent of the 5h window that must be left, above the owner's margin, for each slot after the first
 
 
-def slot_held(target):
-    """Whether a run holds another person's account now (probed, never kept)."""
+def slot_file(target, k):
+    return f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}{'' if k == 0 else f'.{k}'}.lock"
+
+
+def slots_allowed(why):
+    """How many runs may hold a shared account at once: one, or in a lapse more while its 5h window has room. This
+    limits how many start together on one reading; a run already started can still take the window below the margin
+    (about 1% of the window per minute of Opus, up to 30 minutes)."""
+    if not why.startswith("shared lapse"):
+        return 1
+    m = re.search(r"\[5h left (\d+)%\]", why)
+    room = int(m.group(1)) - b.SHARED_LAPSE_KEEP_5H if m else 0
+    return max(1, min(LAPSE_SLOTS, 1 + room // LAPSE_SLOT_STEP))
+
+
+def take_slot(target, n=1):
+    """-> an open flocked slot file for another person's account, or None when runs hold all n slots."""
+    for k in range(n):
+        lock = open(slot_file(target, k), "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except OSError:
+            lock.close()
+    return None
+
+
+def slot_held(target, k=0):
+    """Whether a run holds slot k of another person's account now (probed, never kept)."""
     try:
-        f = open(f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}.lock", "rb")
+        f = open(slot_file(target, k), "rb")
     except FileNotFoundError:  # never taken: free
         return False
     with f:
@@ -175,6 +195,23 @@ def slot_held(target):
         except OSError:
             return True
     return False
+
+
+def held_slots(target):
+    """How many runs hold another person's account now."""
+    return sum(slot_held(target, k) for k in range(LAPSE_SLOTS))
+
+
+def slots_busy(target, now, work=False):
+    """No run may start on this account now: as many runs hold it as it allows (one, or in a lapse more while its 5h
+    window has room). Reads the account only when a run holds it and a second could be allowed."""
+    held = held_slots(target)
+    if not held:
+        return False
+    if held >= LAPSE_SLOTS or not b.TARGETS[target].shared:
+        return True
+    good, why = shared_ok(target, now, work=work)
+    return held >= (slots_allowed(why) if good else 1)
 
 
 def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE, work=False):
@@ -647,7 +684,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         if not b.TARGETS[t].shared:
             return True
         if t not in checked:
-            checked[t] = (False, "busy with another delegated run") if slot_held(t) else shared_ok(t, now, work=work)
+            checked[t] = (False, "busy with another delegated run") if slots_busy(t, now, work) else shared_ok(t, now, work=work)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
         return checked[t][0]
@@ -983,7 +1020,7 @@ def cmd_run(a):
         for t in dict.fromkeys(a.target):  # read another person's account only once every other check has passed
             if not b.TARGETS[t].other:
                 continue
-            if slot_held(t):
+            if slots_busy(t, now, a.group == "work"):
                 die(f"{t} not started: busy with another delegated run", 1)
             good, why = owner_ok(t, now, a.group == "work")
             if not good:
@@ -1509,7 +1546,8 @@ def run_one(rundir, i, target, prompt_file, plan):
         return {"target": target, "ok": False, "line": f"FAIL {target}: not on a work machine", "secs": 0}
     if b.TARGETS[target].other:  # another person's account: one run at a time, re-read just before it starts
         # The lock fd is passed down, so it stays held while the child runs even if this process dies.
-        lock = take_slot(target)
+        shared = b.TARGETS[target].shared
+        lock = take_slot(target, LAPSE_SLOTS if shared else 1)  # any free slot; how many may be held is checked below
         if not lock:
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
@@ -1521,7 +1559,11 @@ def run_one(rundir, i, target, prompt_file, plan):
             lock.close()
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: not started: not in a lapse ({why})"}
-        if b.TARGETS[target].shared:
+        if held_slots(target) > slots_allowed(why):  # counts this run's own slot; the slot can be free while others run
+            lock.close()
+            return {"target": target, "ok": False, "secs": 0,
+                    "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
+        if shared:
             env["DELEGATE_SHARED_OK"] = "1"
             if why.startswith("shared lapse"):  # its week lapses: the run may use the best model (delegate.sh, models.py)
                 env["DELEGATE_SHARED_LAPSE"] = "1"
