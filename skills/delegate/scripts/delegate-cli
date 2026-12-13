@@ -36,14 +36,18 @@ delegate: hand a self-contained task to agents on other models and accounts.
       billed per token, work accounts 2 runs at most), account, pace (1.00 spends what is left exactly by
       the reset; above 1, spare that lapses; below 1, would run out early) and the pool that decides;
       indented lines give each pool's percent left and its reset. The output opens with a full legend.
-  delegate used [TARGET PERCENT [--resets YYYY-MM-DD] | TARGET --clear]
+  delegate used [TARGET PERCENT [--week] [--resets YYYY-MM-DD] | TARGET --clear]
       Org-billed accounts report no usage: record the percent of this month's budget used (default reset: the 1st
       of next month). Used faster than the month passes, the account is on hold and personal accounts go first.
-      No figure: show.
+      A weekly allowance (ChatGPT work Codex): add --week and --resets (its reset day); it is paced on the same
+      front-loaded line as a read week, and a fresh figure showing it under-used makes it ok to spend. No figure: show.
   delegate tokens [--json] [--fresh]
       Every account this machine should use: tokens left in each window and when each resets; warns about any that
       should be logged in here and aren't.
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
+  delegate advice [--json]
+      Where work should go now (read-only): per account the runs to start now, urgency of burn-down 0..1, long-prompt
+      and kind hints, plus declared resets. For schedulers; agents just submit work and delegate paces it.
   delegate resets list [--json] | add TARGET 5h|weekly|fable EXPIRES [COUNT] | used TARGET KIND | remove TARGET [KIND]
   delegate resets advice [TARGET] [--fresh] [--click-only] [--json]
       Usage-limit resets an account holds (declared: nothing reads them): click, wait or skip for each, and a declared
@@ -1990,12 +1994,69 @@ def cmd_models(argv):
             print(f"First run: {t} {md} {datetime.fromtimestamp(f['at']):%Y-%m-%d} {f['outcome']}")
 
 
+ADVICE_SURGE_RUNS = knob("ADVICE_SURGE_RUNS", 3, 1, 8,
+    "runs at once `delegate advice` suggests on one of your own accounts that is surging")
+
+
+def account_advice(row, now):
+    """One account's advice: how many more runs to start now, how urgent the burn-down is, and what kind of work fits.
+    Read-only, from the last reading (a shared account is never probed). Pacing stays delegate's: callers submit work."""
+    t, v, pools = row["target"], row["verdict"], row["pools"]
+    weeks = [] if isinstance(pools, str) else [p for p in pools if p.model is None and p.window == b.WEEK and p.reset]
+    plans = [x for x in (b.plan(p, now) for p in weeks) if x]
+    behind = max((x["line"] - x["used"] for x in plans if x["state"] == "behind"), default=0)
+    days = min(((p.reset - now).total_seconds() / 86400 for p in weeks), default=7.0)
+    urgency = round(min(1.0, behind / 30) * (1 + (1 - min(days, 7) / 7)) / 2, 2) if behind else 0.0
+    lapse = row["why"].startswith("shared lapse")
+    if b.TARGETS[t].shared:
+        free = max(0, slots_allowed(row["why"]) - held_slots(t)) if v in ("ok", "spare") else 0
+        runs = free if lapse else min(free, 1 if v in ("ok", "spare") else 0)
+    elif v == "surge":
+        runs = ADVICE_SURGE_RUNS
+    else:
+        runs = 1 if v in ("ok", "spare") and behind else 0
+    return {"target": t, "verdict": v, "pace": None if row["r"] is None else round(row["r"], 2),
+            "reason": row["why"], "runs_now": runs, "urgency": urgency,
+            "long_prompts": bool(runs and (lapse or v == "surge" or urgency >= 0.5)),
+            "prefer_kind": "audit" if urgency >= 0.6 else "review", "week_days_left": round(days, 1),
+            "read_age_s": round(row.get("age") or 0)}
+
+
+def cmd_advice(argv):
+    """Where work should go now, for a scheduler or any agent choosing what to do next: per account, how many more runs
+    to start, how urgent burn-down is, and the kind of prompt that fits. Read-only and cheap. Callers just submit work:
+    `delegate run` still decides concurrency and refuses what the margin or window cannot take."""
+    as_json = "--json" in argv
+    now = datetime.now(timezone.utc)
+    targets = b.here(list(dict.fromkeys(t for g in ("personal", "work") for t in b.group_targets(g))))
+    out = [account_advice(r, now) for r in b.rows(targets, now)]
+    out.sort(key=lambda a: (-a["runs_now"], -a["urgency"]))
+    declared = []
+    try:
+        import resets
+        declared = [{"target": t, **{k: (v.isoformat() if k == "expires" else v) for k, v in a.items()}}
+                    for t in sorted({e["target"] for e in resets.load()}) if b.available(t)
+                    for r in b.rows([t], now) if not isinstance(r["pools"], str)
+                    for a in resets.advice(t, r["pools"], now)]
+    except Exception:  # noqa: BLE001 - resets are optional
+        pass
+    if as_json:
+        print(json.dumps({"now": now.isoformat(), "accounts": out, "resets": declared}, indent=1))
+        return
+    for a in out:
+        print(f"{a['target']:<17} {a['verdict']:<8} runs_now={a['runs_now']} urgency={a['urgency']:.2f} "
+              f"{'long prompts ' if a['long_prompts'] else ''}kind={a['prefer_kind']}  {a['reason'][:70]}")
+    for a in declared:
+        print(f"reset {a['target']} {a['kind']}: {a['action']}: {a['text']}")
+
+
 def cmd_used(argv):
     """Record, clear or show how much of an org-billed account's monthly budget is used."""
     p = argparse.ArgumentParser(prog="delegate used", add_help=False)
     p.add_argument("target", nargs="?", choices=sorted(METERED_TARGETS))
     p.add_argument("percent", nargs="?")
     p.add_argument("--resets")
+    p.add_argument("--week", action="store_true")
     p.add_argument("--clear", action="store_true")
     a = p.parse_args(argv)
     now = datetime.now(timezone.utc)
@@ -2014,15 +2075,21 @@ def cmd_used(argv):
         return
     if not re.fullmatch(r"\d{1,3}%?", a.percent) or int(a.percent.rstrip("%")) > 100:
         die("give the percent used as a whole number from 0 to 100")
+    if a.week and not a.resets:
+        die("--week needs --resets (YYYY-MM-DD, or an ISO time with its zone): the week's reset day")
     reset = b.next_month(now)
     if a.resets:
         try:
-            reset = datetime.strptime(a.resets, "%Y-%m-%d").astimezone()
+            reset = (datetime.fromisoformat(a.resets) if "T" in a.resets else datetime.strptime(a.resets, "%Y-%m-%d"))
+            reset = reset.astimezone() if reset.tzinfo is None else reset.astimezone(timezone.utc)
         except ValueError:
-            die("--resets takes YYYY-MM-DD")
-        if reset <= now or b.month_before(reset) > now:  # the month that ends then must be running
+            die("--resets takes YYYY-MM-DD (or an ISO time with its zone)")
+        if a.week and not now < reset <= now + timedelta(days=7):
+            die("--resets must be within the next 7 days for --week")
+        if not a.week and (reset <= now or b.month_before(reset.astimezone()) > now):  # the month that ends then must be running
             die("--resets must be a date within the next month")
-    b.save_used(a.target, {"used": int(a.percent.rstrip("%")), "at": now.timestamp(), "reset": reset.timestamp()})
+    entry = {"used": int(a.percent.rstrip("%")), "at": now.timestamp(), "reset": reset.timestamp()}
+    b.save_used(a.target, {**entry, "period": "week"} if a.week else entry)
     verdict, r, why = b.recorded(a.target, now)
     print(f"{a.target}: {verdict}{f', pace {r:.2f}' if r is not None else ''}, {why}; resets {reset:%Y-%m-%d}")
 
@@ -2048,6 +2115,10 @@ def main():
         if nested():
             die("not available inside a delegated run")
         sys.exit(limits.main(rest))
+    elif cmd == "advice":
+        if nested():
+            die("not available inside a delegated run")
+        cmd_advice(rest)
     elif cmd == "resets":
         if nested():
             die("not available inside a delegated run")

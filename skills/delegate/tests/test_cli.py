@@ -1871,6 +1871,33 @@ class OwnSpare(NudgeFixture, unittest.TestCase):
         self.cache["claude:personal"]["at"] = NOW.timestamp() - 7 * 3600
         self.assertIsNone(cli.own_spare(NOW), "stale reading")
 
+class Advice(unittest.TestCase):
+    """`delegate advice`: runs to start now and how urgent burn-down is, per account (read-only)."""
+
+    def week_row(self, target, verdict, used, days_left, why=""):
+        pools = [b.Pool("week", 100 - used, b.WEEK, NOW + timedelta(days=days_left))]
+        return {**row(target, verdict, 1.5, why), "pools": pools}
+
+    def test_an_under_used_week_late_in_the_week_is_urgent_and_a_surge_takes_several_runs(self):
+        a = cli.account_advice(self.week_row("codex:personal", "surge", 20, 2, "surge"), NOW)
+        self.assertEqual(a["runs_now"], cli.ADVICE_SURGE_RUNS)
+        self.assertGreater(a["urgency"], 0.6)
+        self.assertEqual((a["prefer_kind"], a["long_prompts"]), ("audit", True))
+
+    def test_an_account_on_plan_or_held_gets_no_runs_and_no_urgency(self):
+        line = b.total_line(5 / 7)
+        a = cli.account_advice(self.week_row("codex:personal", "ok", line, 2), NOW)
+        self.assertEqual((a["runs_now"], a["urgency"]), (0, 0.0))
+        self.assertEqual(cli.account_advice(self.week_row("agy:personal", "hold", 5, 2), NOW)["runs_now"], 0)
+
+    def test_a_lapsing_shared_account_offers_the_slots_its_window_allows_minus_those_held(self):
+        why = "shared lapse: week 40% used, resets in 10h: use each 5h window down to 5% left [5h left 80%]"
+        with unittest.mock.patch.object(cli, "held_slots", return_value=1):
+            a = cli.account_advice(self.week_row("claude:personal2", "spare", 40, 0.4, why), NOW)
+        self.assertEqual(a["runs_now"], cli.slots_allowed(why) - 1)
+        self.assertTrue(a["long_prompts"])
+
+
 class Used(NudgeFixture, unittest.TestCase):
     """`delegate used` and the hint it gives a Claude session whose own pool has more room."""
 
@@ -1903,6 +1930,15 @@ class Used(NudgeFixture, unittest.TestCase):
         self.assertIn("budget 100% used", self.used())
         self.used("codex:work", "--clear")
         self.assertIn("codex:work: no figure", self.used("codex:work"))
+
+    def test_a_weekly_allowance_needs_its_reset_and_is_paced_on_the_week_line(self):
+        for bad in (["codex:work", "40", "--week"], ["codex:work", "40", "--week", "--resets", f"{self.now + timedelta(days=9):%Y-%m-%d}"]):
+            with self.assertRaises(SystemExit, msg=bad), contextlib.redirect_stderr(io.StringIO()):
+                self.used(*bad)
+        out = self.used("codex:work", "40", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
+        self.assertIn("codex:work: ok", out)
+        self.assertIn("under-used", out)
+        self.assertEqual(b.load_used()["codex:work"]["period"], "week")
 
     def test_a_mistyped_figure_or_a_far_reset_is_refused(self):
         for bad in (["codex:work", "7.5"], ["codex:work", "101"], ["codex:work", "-1"], ["codex:personal", "5"],

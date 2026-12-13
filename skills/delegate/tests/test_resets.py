@@ -60,7 +60,9 @@ class Store(unittest.TestCase):
     def test_bad_input_is_refused_and_a_broken_file_is_no_resets(self):
         for args in (("add", T, "monthly", "2026-12-16T07:59:00Z"), ("add", T, "5h", "2026-12-16T07:59:00"),
                      ("add", "claude:nobody", "5h", "2026-12-16T07:59:00Z"), ("add", T, "5h", "x"),
-                     ("add", T, "5h", "2026-12-16T07:59:00Z", "0"), ("used", T, "5h")):
+                     ("add", T, "5h", "2026-12-16T07:59:00Z", "0"), ("used", T, "5h"),
+                     ("add", "codex:personal", "5h", "2026-12-16T07:59:00Z"), ("add", T, "5h", "2026-12-01T07:59:00Z"),
+                     ("remove", T, "bogus"), ("advice", "--jsn")):
             p = self.run_cli(*args)
             self.assertNotEqual(p.returncode, 0, args)
             self.assertNotIn("Traceback", p.stderr, args)
@@ -74,10 +76,10 @@ class Store(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
 
     def test_expired_entries_are_not_active_and_lapse_until_is_the_soonest(self):
-        es = [entry("5h", exp=NOW - timedelta(hours=1)), entry("weekly", exp=NOW + timedelta(hours=60)),
+        es = [entry("5h", exp=NOW - timedelta(hours=1)), entry("weekly", exp=NOW + timedelta(hours=30)),
               entry("5h", exp=NOW + timedelta(hours=100))]
         self.assertEqual(len(r.active(es, T, NOW)), 2)
-        self.assertEqual(r.lapse_until(T, NOW, es), NOW + timedelta(hours=60))
+        self.assertEqual(r.lapse_until(T, NOW, es), NOW + timedelta(hours=30))
         self.assertIsNone(r.lapse_until(T, NOW, [entry("5h", exp=NOW + timedelta(hours=100))]))  # beyond RESET_LAPSE_HOURS
         self.assertIsNone(r.lapse_until("claude:personal", NOW, es))
 
@@ -123,7 +125,7 @@ class Advice(unittest.TestCase):
         self.assertEqual(self.go("fable", pools())[0]["action"], "wait")  # no Fable meter in the reading
         a = self.go("fable", pools(fable=5, left5=30))[0]
         self.assertEqual(a["action"], "click")
-        self.assertGreater(a["gain"], r.RESET_FABLE_CAP * 0.9)  # the refund (95% of a 50% share) plus a window
+        self.assertGreater(a["gain"], 35)  # the refund, bounded by the 35% of the week spent, plus part of a window
         self.assertEqual(self.go("fable", pools(fable=70))[0]["action"], "wait")
 
     def test_a_reading_from_before_its_reset_counts_as_a_full_pool(self):
@@ -132,17 +134,26 @@ class Advice(unittest.TestCase):
 
 
 class Lapse(unittest.TestCase):
+    def test_a_reset_opens_the_lapse_only_while_the_week_keeps_room_and_a_model_week_does_not_block_it(self):
+        week = datetime(2026, 12, 19, tzinfo=timezone.utc)
+        exp = NOW + timedelta(hours=30)
+        low = [b.Pool("session 5h", 60, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 30, b.WEEK, week)]
+        self.assertFalse(b.shared_assess(low, NOW, reset_lapse=exp)[2].startswith("shared lapse"))  # under RESET_KEEP_WEEK
+        opus = [*[b.Pool("session 5h", 60, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 70, b.WEEK, week)],
+                b.Pool("week opus", 90, b.WEEK, week, "opus")]
+        self.assertEqual(b.shared_assess(opus, NOW, reset_lapse=exp)[0], "spare")
+
     def test_a_declared_reset_puts_the_account_in_lapse_mode_with_the_5h_margin(self):
         week = datetime(2026, 12, 19, tzinfo=timezone.utc)  # the week itself does not lapse for days
         ps = [b.Pool("session 5h", 60, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 70, b.WEEK, week)]
         self.assertFalse(b.shared_assess(ps, NOW)[2].startswith("shared lapse"))
-        verdict, _, why = b.shared_assess(ps, NOW, reset_lapse=NOW + timedelta(hours=60))
+        verdict, _, why = b.shared_assess(ps, NOW, reset_lapse=NOW + timedelta(hours=30))
         self.assertEqual(verdict, "spare")
         self.assertTrue(why.startswith("shared lapse"), why)
         self.assertIn("usage reset expires in", why)
         self.assertIn("[5h left 60%]", why)
         low = [b.Pool("session 5h", 4, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 70, b.WEEK, week)]
-        self.assertEqual(b.shared_assess(low, NOW, reset_lapse=NOW + timedelta(hours=60))[0], "blocked")  # the margin holds
+        self.assertEqual(b.shared_assess(low, NOW, reset_lapse=NOW + timedelta(hours=30))[0], "blocked")  # the margin holds
 
 
 if __name__ == "__main__":
