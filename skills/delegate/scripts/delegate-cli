@@ -39,7 +39,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       should be logged in here and aren't.
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
   delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
-               [--in-place [--write]] (--prompt "text" | --prompt-file F | --prompt-file -)
+               [--in-place [--write]] [--lapse-only] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
   delegate where                              (what this machine can use per group, from cached readings;
                                                unchecked: not read lately, a run checks it; not picked: never
@@ -988,6 +988,8 @@ def cmd_run(a):
             good, why = owner_ok(t, now, a.group == "work")
             if not good:
                 die(f"{t} not started: {why}", 1)
+            if a.lapse_only and not why.startswith("shared lapse"):
+                die(f"{t} not started: not in a lapse ({why})", 1)
         for r in b.rows([t for t in dict.fromkeys(a.target) if not b.TARGETS[t].other], now):
             if r["verdict"].startswith(("logged out", "not set up")):  # quota-blocked is the caller's call; this isn't
                 die(f"{r['target']} can't run here: {r['verdict']}. "
@@ -1037,7 +1039,7 @@ def cmd_run(a):
         plan = {"targets": targets, "chain": a.chain, "write": a.write, "workdir": workdir, "group": a.group,
                 "caller": b.caller()[0], "started": now.timestamp(), "from": os.getcwd(), "session": caller_session(),
                 "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort,
-                "kind": a.kind, "tier": a.tier,
+                "kind": a.kind, "tier": a.tier, "lapse_only": a.lapse_only,
                 # a lone picked, read-only run may move once to the next candidate when its account has no room
                 **({"repick": {"exclude_agy": exclude_agy, "guessed": guessed}}
                    if not a.target and not a.write and not a.chain and len(targets) == 1 else {})}
@@ -1515,6 +1517,10 @@ def run_one(rundir, i, target, prompt_file, plan):
         if not good:
             lock.close()
             return {"target": target, "ok": False, "line": f"FAIL {target}: not started: {why}", "secs": 0}
+        if plan.get("lapse_only") and not why.startswith("shared lapse"):
+            lock.close()
+            return {"target": target, "ok": False, "secs": 0,
+                    "line": f"FAIL {target}: not started: not in a lapse ({why})"}
         if b.TARGETS[target].shared:
             env["DELEGATE_SHARED_OK"] = "1"
             if why.startswith("shared lapse"):  # its week lapses: the run may use the best model (delegate.sh, models.py)
@@ -1926,12 +1932,15 @@ def main():
         p.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], help=argparse.SUPPRESS)
         p.add_argument("--in-place", action="store_true")
         p.add_argument("--write", action="store_true")
+        p.add_argument("--lapse-only", action="store_true")
         p.add_argument("--prompt")
         p.add_argument("--prompt-file")
         a = p.parse_args(rest)
         if not a.kind:
             die("--kind is required: what is this run for?\n"
                 + "\n".join(f"  {k:<7} {use}" for k, (_, _, use) in KINDS.items()))
+        if a.lapse_only and not (a.target and all(t in b.TARGETS and b.TARGETS[t].shared for t in a.target)):
+            die("--lapse-only needs --target naming only shared accounts (it refuses unless the account's week is lapsing)")
         if a.diverse and a.target:
             die("use --diverse or --target, not both")
         if not 0 <= a.diverse <= 6:
