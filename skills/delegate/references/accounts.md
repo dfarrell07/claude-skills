@@ -16,13 +16,14 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   so its remotes decide). In any other repository (an upstream project, a work one whose org isn't in `work_orgs`),
   personal runs use your own accounts only. Never set `AGENT_DATA_GROUP` yourself: only whoever started the session sets
   it.
-- **The shared account** (`claude:personal2`) is read and used only when a run is about to start. Its week is paced
-  on a **front-loaded line**: use is spread over the week from the first hour, the rate falling off roughly
+- **The shared accounts** (`claude:personal2`, `codex:personal2`) are read and used only when a run is about to start.
+  Each one's longest window (a week, or the 30 days a Codex plan may have) is paced on a
+  **front-loaded line**: use is spread over the window from the first hour, the rate falling off roughly
   logarithmically as the reset nears (about 28% of the week after day one, 47% after day two, 68% by mid-week, 92%
   after day six, 100% at the reset). Personal content is within that line, scaled to end at 90%, plus 10 points (at
   least 25%, at most 90%). Its 5h window must be at most
   20% used, or 60% while the week is behind the work line (below), so no run starts on a nearly whole window. Its runs
-  are Sonnet at medium effort at most (ignoring `DELEGATE_MODEL`), at most 15 minutes and $1. Each of another
+  are Sonnet (Codex: the balanced model) at medium effort at most (ignoring `DELEGATE_MODEL`), at most 15 minutes and $1. Each of another
   person's accounts runs read-only (never `--write`), one run at a time, re-read just before it starts (a reading a run
   took under 30 seconds earlier is used again, so a pick and its run make one request, not two). Any failed read blocks
   it.

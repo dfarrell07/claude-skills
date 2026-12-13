@@ -664,6 +664,26 @@ class Local(unittest.TestCase):
         got = b.readings(["claude:personal2"], NOW, probe_shared=["claude:personal2"])["claude:personal2"]
         self.assertEqual(got, ("not set up (~/.claude-per2 missing)", None))
 
+    def test_codex_personal2_is_a_shared_account_with_its_own_home(self):
+        t = b.TARGETS["codex:personal2"]
+        self.assertTrue(t.shared and t.other, "another person's account, owner first")
+        saved = b.HOME
+        self.addCleanup(setattr, b, "HOME", saved)
+        with tempfile.TemporaryDirectory() as home:
+            b.HOME = home
+            self.assertTrue(b.unmade("codex:personal2"))
+            got = b.readings(["codex:personal2"], NOW, probe_shared=["codex:personal2"])["codex:personal2"]
+            self.assertEqual(got, ("not set up (~/.codex-personal2 missing)", None))
+            os.makedirs(f"{home}/.codex-personal2")
+            self.assertFalse(b.unmade("codex:personal2"))
+
+    def test_a_single_long_window_is_paced_like_a_week_for_codex_personal2(self):
+        month = b.Pool("30d", 100.0, timedelta(days=30), NOW + timedelta(days=30))  # as the account reads unused
+        verdict, _, why = b.judge("codex:personal2", [month], NOW)
+        self.assertIn(verdict, ("ok", "spare"), why)
+        late = b.Pool("30d", 5.0, timedelta(days=30), NOW + timedelta(days=20))  # 95% used a third in: the owner's
+        self.assertEqual(b.judge("codex:personal2", [late], NOW)[0], "blocked")
+
 class Probes(unittest.TestCase):
     """What a read of the Claude and agy accounts costs: stubs only, no request is ever made."""
     RESULT = ('{"type":"result","is_error":false,"result":"ok","total_cost_usd":0.00041,"duration_ms":1873,'

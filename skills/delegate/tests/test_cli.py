@@ -31,6 +31,7 @@ b = cli.b
 
 NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
 b.USED_FILE = os.devnull  # never the owner's recorded figures
+b.unmade = lambda t: t == "codex:personal2"  # which optional homes exist is the machine's: here only claude's does
 
 
 def row(target, verdict="ok", r=1.0, why="", age=0):
@@ -909,6 +910,9 @@ class WorkDelegation(unittest.TestCase):
         cli.know_shared = lambda targets, now, work=False: {}  # else this machine's cache decides whether a shared account is read
         self.facts = {"profile": "personal"}
         b.machine_facts = lambda: self.facts
+        patcher = unittest.mock.patch.object(b, "unmade", lambda t: False)  # every home is made here
+        patcher.start()
+        self.addCleanup(patcher.stop)
         b.caller = lambda: ("claude", "claude:personal")
         self.rows = {t: row(t) for t in ("agy:personal", "codex:personal", "claude:personal", "claude:personal2",
                                          "agy:personal2", "codex:personal2")}
@@ -922,9 +926,10 @@ class WorkDelegation(unittest.TestCase):
         b.spare_possible = lambda t, c, now, *a: b.TARGETS[t].shared
         got, _ = cli.pick("work", 6, NOW)
         # never claude:personal (own), never another person's account without an owner-first rule
-        self.assertEqual(set(got), {"agy:personal", "codex:personal", "claude:personal2"})
+        self.assertEqual(set(got), {"agy:personal", "codex:personal", "claude:personal2", "codex:personal2"})
         self.assertEqual(got.count("claude:personal2"), 1)
-        self.assertEqual([t for t in b.group_targets("work") if b.TARGETS[t].other], ["claude:personal2"])
+        self.assertEqual(sorted(t for t in b.group_targets("work") if b.TARGETS[t].other),
+                         ["claude:personal2", "codex:personal2"])
 
     def test_work_accounts_come_first_where_there_are_some(self):
         self.rows.update({"codex:work": row("codex:work"), "claude:work": row("claude:work", "metered")})
@@ -2123,8 +2128,8 @@ class Advice(unittest.TestCase):
 
     def test_every_target_has_an_agent_start_pair(self):
         self.assertEqual({cli.pair_of(t) for t in b.TARGETS},
-                         {"agy/personal", "agy/personal2", "codex/personal", "claude/personal", "claude/personal2",
-                          "codex/work", "claude/work"})
+                         {"agy/personal", "agy/personal2", "codex/personal", "codex/personal2", "claude/personal",
+                          "claude/personal2", "codex/work", "claude/work"})
 
     def test_a_recorded_monthly_figure_that_shows_under_use_gets_a_run(self):
         a = cli.account_advice({**row("claude:work", "ok", 1.8, "budget 20% used"), "pools": "no usage source"}, NOW)
@@ -2482,6 +2487,19 @@ class Refusals(unittest.TestCase):
             self.assertEqual(p.returncode, 2, (machine, p.stderr))
             self.assertIn("only on personal machines", p.stderr)
 
+    def test_a_shared_account_is_started_only_by_delegate_run(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        os.makedirs(f"{home}/.local/share/laptop-setup")
+        with open(f"{home}/.local/share/laptop-setup/machine.json", "w") as f:
+            f.write('{"profile": "personal"}')
+        env = {k: v for k, v in os.environ.items() if k not in ("DELEGATE_SHARED_OK", "DELEGATE_DEPTH")}
+        for t in ("claude:personal2", "codex:personal2"):
+            p = subprocess.run(["bash", os.path.join(SCRIPTS, "delegate.sh"), t, "/dev/null"],
+                               capture_output=True, text=True, env={**env, "HOME": home})
+            self.assertEqual(p.returncode, 2, (t, p.stderr))
+            self.assertIn("started only by `delegate run`", p.stderr)
+
     def test_another_persons_account_one_run_at_a_time(self):
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home)
@@ -2622,7 +2640,7 @@ class SharedReads(unittest.TestCase):
         t = "claude:personal2"
         b.spare_possible = self.saved[4]  # the real rule, judged from the reading the read below leaves in the cache
         self.addCleanup(setattr, b, "unmade", b.unmade)
-        b.unmade = lambda t: False  # ~/.claude-per2 exists on this machine
+        b.unmade = lambda t: t == "codex:personal2"  # ~/.claude-per2 exists on this machine
         week = b.Pool("week", 90.0, b.WEEK, NOW + timedelta(days=1))  # 10% used with a day to go: under the work line
         cli.shared_ok = lambda t, now, *a, **k: self.reads.append(t) or self.cache.update(
             {t: {"at": NOW.timestamp(), "pools": b.to_json([week]), "by_run": True}}) or (True, "spare")

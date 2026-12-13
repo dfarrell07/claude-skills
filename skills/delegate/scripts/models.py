@@ -61,10 +61,11 @@ AGY_CLAUDE_TIER = {"top": "opus", "balanced": "sonnet", "cheap": "haiku"}
 CODEX_NAME = {"balanced": "sol", "cheap": "luna"}  # tier names; the top is the provider's own flagship
 def lapsing(target):
     """delegate-cli sets this only for a shared account whose week lapses (budget.shared_assess): no cap on its tier."""
-    return target == "claude:personal2" and os.environ.get("DELEGATE_SHARED_LAPSE") == "1"
+    return target in ("claude:personal2", "codex:personal2") and os.environ.get("DELEGATE_SHARED_LAPSE") == "1"
 
 
-CAP = {"codex:personal": "balanced", "claude:personal2": "balanced"}  # a free or shared account never takes top
+CAP = {"codex:personal": "balanced", "claude:personal2": "balanced",
+       "codex:personal2": "balanced"}  # a free or shared account never takes top
 MONTHLY = ("claude:work",)  # a refused model stays refused until the 1st of next month (its quota is monthly)
 # Gemini variants, best first, from measurement (references/models.md). One not listed here is never put first: a
 # new generation's cheap tier must not displace the measured best.

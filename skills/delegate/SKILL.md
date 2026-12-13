@@ -92,13 +92,13 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   missing logins;
   laptop-setup installs `token-stats` as an alias for it.
 - **Work content** goes to the work accounts first, then to personal accounts (on a personal machine, which has no
-  work accounts, only those): your own and, on a personal machine, the shared `claude:personal2` while it has spare
+  work accounts, only those): your own and, on a personal machine, the shared `claude:personal2` and `codex:personal2` while they have spare
   quota. A work account behind pace on its recorded figure goes after those. `delegate where` shows the order.
 - **`--kind` is required** and sets the model tier and effort; `delegate models` shows the result per account.
   `lookup` (find or summarize; cheap model, low effort), `review` (a second opinion or diff review, the usual case;
   balanced, medium), `audit` (security review, hard debugging, release gating; best model, high effort, work accounts
   first). A target resolves the tier from its live list (a new flagship becomes the top tier unedited); a refused model
-  falls through to the tier below. `claude:personal2` and `codex:personal` never take the top tier.
+  falls through to the tier below. `claude:personal2`, `codex:personal2` and `codex:personal` never take the top tier.
 - **claude:work has a monthly quota**: Opus and Sonnet work until it is used up, then only Haiku. A refusal is remembered
   until the 1st of next month and the run falls back to Haiku. In that state it takes lookups first, reviews last, and
   no audit.

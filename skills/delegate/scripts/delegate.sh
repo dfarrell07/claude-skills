@@ -10,7 +10,7 @@
 #   DELEGATE_TIER (cheap|balanced|top), set by `delegate run --kind`: the models.py chain for that tier, best first.
 #   DELEGATE_MODEL, DELEGATE_EFFORT (low|medium|high|xhigh|max). Unset: per-target defaults
 #     below, trying fallback models in order. Setting DELEGATE_MODEL uses only that model.
-#   DELEGATE_SHARED_OK=1   set only by `delegate run` after it checks a shared account's headroom (claude:personal2)
+#   DELEGATE_SHARED_OK=1   set only by `delegate run` after it checks a shared account's headroom (claude:personal2, codex:personal2)
 #   DELEGATE_MAX_USD   spend cap for a shared-account run (default and maximum 1; shared runs ignore model, and effort above medium)
 #                      and a claude:work run (default and maximum 3)
 #   DELEGATE_WRITE=1   allow edits (default read-only; agy always runs with edits allowed)
@@ -42,8 +42,9 @@ sys.exit(p != "personal")' 2>/dev/null; then
     "$HOME/.local/share/laptop-setup/machine.json)" >&2
   exit 2
 fi
-# claude:personal2 is another person's own account: only `delegate run` may start it, after its owner-first checks.
-shared=''; [[ $target == claude:personal2 ]] && shared=1
+# claude:personal2 and codex:personal2 are another person's own accounts: only `delegate run` may start them, after
+# their owner-first checks.
+shared=''; [[ $target == claude:personal2 || $target == codex:personal2 ]] && shared=1
 [[ -z $shared || ${DELEGATE_SHARED_OK:-} == 1 ]] || {
   echo "refusing $target: a shared account is started only by \`delegate run\`, which checks its owner's headroom" >&2; exit 2; }
 [[ $target != *:personal2 || -z ${DELEGATE_WRITE:-} ]] || {
@@ -89,6 +90,7 @@ case $kind:$account in
   agy-claude:*) dmodels="claude-opus-5-5 claude-sonnet-5-5" deffort=medium; dtimeout=$LIMIT_TIMEOUT_AGY ;;  # agy's Claude/GPT pools
   agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=$LIMIT_TIMEOUT_AGY ;;  # both draw on the Gemini pools
   codex:work)  dmodels="gpt-6.2-astra gpt-5.6-luna" deffort=medium ;;  # org-billed
+  codex:personal2) dmodels="gpt-6.2-sol gpt-6-luna" deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED ;;  # shared: short and capped
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="sonnet haiku"             deffort=medium ;;  # monthly quota: haiku alone once it is spent
   claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED ;;  # shared: short and capped

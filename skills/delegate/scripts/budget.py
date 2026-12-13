@@ -64,6 +64,7 @@ TARGETS = {t.id: t for t in [
     Target("agy:personal2", "personal", "gemini", other=True),
     Target("agy-claude:personal", "personal", "claude"),  # agy's Claude models, on its own Claude/GPT pools
     Target("codex:personal", "personal", "gpt"),
+    Target("codex:personal2", "personal", "gpt", shared=True, other=True),
     Target("claude:personal", "personal", "claude"),
     Target("claude:personal2", "personal", "claude", shared=True, other=True),
     Target("codex:work", "work", "gpt"),
@@ -1082,14 +1083,17 @@ def spare_hint(target, c, now):
     if not (spare_possible(target, c, now, work=True) and c.get("by_run") and isinstance(c.get("pools"), list)):
         return False
     pools = from_json(c["pools"])
-    if any(p.window == WEEK and p.reset and p.reset <= now for p in pools):  # that week is over; this one is unread
+    if any(p.window > H5 and p.reset and p.reset <= now for p in pools):  # that week is over; this one is unread
         return False
     return shared_assess(pools, now, work=True)[0] == "spare"
 
 
+SHARED_HOMES = {"claude:personal2": ".claude-per2", "codex:personal2": ".codex-personal2"}
+
+
 def unmade(t):
-    """claude:personal2 is optional: with no home here it is not enabled on this machine, and is never read."""
-    return t == "claude:personal2" and not os.path.isdir(f"{HOME}/.claude-per2")
+    """The shared accounts are optional: with no home here one is not enabled on this machine, and is never read."""
+    return t in SHARED_HOMES and not os.path.isdir(f"{HOME}/{SHARED_HOMES[t]}")
 
 
 def reusable(c, stamp, reuse):
@@ -1159,7 +1163,7 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
     for t in targets:
         c = cache.get(t)
         if unmade(t):
-            out[t] = ("not set up (~/.claude-per2 missing)", None)
+            out[t] = (f"not set up (~/{SHARED_HOMES[t]} missing)", None)
         elif c is None:
             out[t] = ("unread: a shared account is read only when a run is about to use it", None)
         else:
