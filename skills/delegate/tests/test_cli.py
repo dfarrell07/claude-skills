@@ -2557,7 +2557,8 @@ esac
         self.assertEqual(cli.lapse_minutes("shared lapse: x [5h left 13%]"), 5.0)  # (13 - 5) / 1.6
         self.assertEqual(cli.lapse_minutes("shared lapse: x [5h left 45%]", 8.0), 20.0)  # another run may still spend 8%
         self.assertIsNone(cli.lapse_minutes("shared lapse: no figure"))
-        for left, ran, timeout in ((13, False, None), (45, True, "1500")):
+        # 100% left: capped at LAPSE_RUN_MAX (20 min), so a second run can start; 30% left: (30 - 5) / 1.6 min
+        for left, ran, timeout in ((13, False, None), (100, True, "1200"), (45, True, "1200"), (30, True, "937")):
             lock = open(f"{self.tmp}/slot", "w")
             with unittest.mock.patch.object(b, "available", lambda t: True), \
                     unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
@@ -2570,7 +2571,8 @@ esac
             if ran:
                 self.assertTrue(res["line"].endswith(f"VERDICT: timeout={timeout}"), res["line"])
             else:
-                self.assertIn("room for 5 min above the owner's margin, a run needs 6", res["line"])
+                self.assertIn("room for 5 min above the owner's margin (runs already going may still spend 0% of it), a run needs 6",
+                              res["line"])
                 self.assertEqual(cli.fail_class(res["line"]), "shared")
                 self.assertTrue(lock.closed)
 

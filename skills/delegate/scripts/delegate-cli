@@ -167,6 +167,8 @@ LAPSE_BURN = knob("LAPSE_BURN", 1.6, 0.1, 10.0,
 SLOT_MAX_RUN = limits.KNOBS["TIMEOUT_LAPSE"].hi + limits.lookup(limits.KNOBS["KILL_GRACE"])[0]
 LAPSE_MIN_RUN = knob("LAPSE_MIN_RUN", 6, 1, 30,
     "minutes of 5h window a lapse run needs above the owner's margin to start; less is refused")
+LAPSE_RUN_MAX = knob("LAPSE_RUN_MAX", 20, 6, 30,
+    "longest a lapse run may last, minutes: it reserves all of it, so a long cap blocks a second run")
 LAPSE_SLOTS_MAX = 8  # slot files probed, whatever LAPSE_SLOTS says now: runs already going may hold higher ones
 LAPSE_SLOTS = knob("LAPSE_SLOTS", 3, 1, LAPSE_SLOTS_MAX,
     "runs at once on a shared account whose week lapses")  # runs at once on a shared account whose week lapses (one at a time otherwise)
@@ -1635,14 +1637,16 @@ def run_one(rundir, i, target, prompt_file, plan):
             if why.startswith("shared lapse"):  # its week lapses: the run may use the best model (delegate.sh, models.py)
                 env["DELEGATE_SHARED_LAPSE"] = "1"
                 own = lock.name
-                mins = lapse_minutes(why, committed_burn(target, own, time.time()))
+                committed = committed_burn(target, own, time.time())
+                mins = lapse_minutes(why, committed)
                 if mins is not None:  # a run is not cut at the margin by the CLI: size its timeout so it ends there
                     if mins < LAPSE_MIN_RUN:
                         lock.close()
                         return {"target": target, "ok": False, "secs": 0,
-                                "line": f"FAIL {target}: not started: the 5h window has room for {mins:.0f} min above the "
-                                        f"owner's margin, a run needs {LAPSE_MIN_RUN}"}
-                    cut = int(mins * 60)
+                                "line": f"FAIL {target}: not started: the 5h window has room for {max(mins, 0):.0f} min above the "
+                                        f"owner's margin (runs already going may still spend {committed:.0f}% of it), "
+                                        f"a run needs {LAPSE_MIN_RUN}"}
+                    cut = int(min(mins, LAPSE_RUN_MAX) * 60)
                     if re.fullmatch(r"[1-9][0-9]*", env.get("DELEGATE_TIMEOUT") or ""):
                         cut = min(cut, int(env["DELEGATE_TIMEOUT"]))  # (delegate.sh rejects any other value itself)
                     env["DELEGATE_TIMEOUT"] = str(cut)
