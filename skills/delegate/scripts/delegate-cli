@@ -46,10 +46,15 @@ delegate: hand a self-contained task to agents on other models and accounts.
       should be logged in here and aren't.
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
   delegate pick --group work|personal|auto --kind K [--json]   the account for the next scheduled run, or skip and why
+      [--baseline]  a run that must happen: the least-bad account that is not blocked (a hold counts as one run)
+      [--family F]  only a tool (claude, codex, agy) or an agent-start pair (claude/personal)   [--own-only] never another person's
+      [--in-flight TARGET=N]  sessions already started there (runs_now is net of them)   [--probe-shared] re-read a stale shared account
+  delegate lease acquire TARGET --ttl MINUTES | release TARGET [ID] | list
+      A slot hold on another person's account for a session you start yourself (it holds no slot); lapses at its ttl.
   delegate advice [--json]
       Where work should go now (read-only): per account the runs to start now, urgency of burn-down 0..1, long-prompt
       and kind hints, plus declared resets. For schedulers; agents just submit work and delegate paces it.
-  delegate resets list [--json] | add TARGET 5h|weekly|fable EXPIRES [COUNT] | used TARGET KIND | remove TARGET [KIND]
+  delegate resets list [--json] | set TARGET KIND COUNT [EXPIRES] | add TARGET 5h|weekly|fable|full EXPIRES [COUNT] | used TARGET KIND | remove TARGET [KIND]
   delegate resets advice [TARGET] [--fresh] [--click-only] [--json]
       Usage-limit resets an account holds (declared: nothing reads them): click, wait or skip for each, and a declared
       reset about to expire counts as a lapse on another person's account. Delegate never clicks. references/resets.md
@@ -234,7 +239,8 @@ def committed_burn(target, own, now):
             pass
         except ValueError:  # unreadable deadline of a held slot: assume the longest
             total += LAPSE_BURN * SLOT_MAX_RUN / 60
-    return total
+    now_t = time.time()
+    return total + sum(LAPSE_BURN * (x["until"] - now_t) / 60 for x in leases_active(target, now_t))
 
 
 def take_slot(target, n=1):
@@ -273,9 +279,54 @@ def slot_held(target, k=0):
     return False
 
 
+LEASES = f"{b.HOME}/.cache/delegate/leases.json"
+LEASE_MAX_MIN = 120
+
+
+def leases_active(target, now=None):
+    """[{id, until}] of the unexpired leases on a target: slot holds a scheduler takes for sessions it starts itself (they
+    hold no slot file); `delegate lease` takes and releases them, and they lapse on their own at their ttl."""
+    now = time.time() if now is None else now
+    try:
+        os.makedirs(os.path.dirname(LEASES), exist_ok=True)
+        with open(LEASES + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)  # waits for a lease being taken: its check and write are one step under the lock
+            with open(LEASES) as f:
+                return [x for x in json.load(f).get(target, []) if isinstance(x.get("until"), (int, float)) and x["until"] > now]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+
+def lease_update(fn):
+    """Apply fn(dict of target -> list of leases) under a file lock; expired leases are dropped. -> the dict."""
+    os.makedirs(os.path.dirname(LEASES), exist_ok=True)
+    with open(LEASES + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(LEASES) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        now = time.time()
+        data = {t: [x for x in v if isinstance(x, dict) and isinstance(x.get("until"), (int, float)) and x["until"] > now]
+                for t, v in (data.items() if isinstance(data, dict) else ()) if isinstance(v, list)}
+        fn(data)
+        data = {t: v for t, v in data.items() if v}
+        tmp = LEASES + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, LEASES)
+        return data
+
+
+def held_slots_in(target, leases):
+    """held_slots with the leases given (inside lease_update, which holds the lock)."""
+    return sum(slot_held(target, k) for k in range(LAPSE_SLOTS_MAX)) + len(leases.get(target, []))
+
+
 def held_slots(target):
-    """How many runs hold another person's account now."""
-    return sum(slot_held(target, k) for k in range(LAPSE_SLOTS_MAX))
+    """How many runs (or leases) hold another person's account now."""
+    return sum(slot_held(target, k) for k in range(LAPSE_SLOTS_MAX)) + len(leases_active(target))
 
 
 def slots_busy(target, now, work=False):
@@ -2015,6 +2066,64 @@ def pick_from(tiers):
     return None
 
 
+def cmd_lease(argv):
+    """`delegate lease acquire TARGET --ttl MIN | release TARGET [ID] | list`: a slot hold on another person's account for
+    a session a scheduler starts itself, so `delegate run`, advice and the lapse loop count it in their slots."""
+    usage = "usage: delegate lease acquire TARGET --ttl MINUTES | release TARGET [ID] | list"
+    if not argv:
+        die(usage)
+    sub_, rest = argv[0], argv[1:]
+    if sub_ == "list":
+        for t in sorted({t for t in b.TARGETS if leases_active(t)}):
+            for x in leases_active(t):
+                print(f"{t} {x['id']} until {datetime.fromtimestamp(x['until'], timezone.utc):%H:%M}Z")
+        return 0
+    if not rest or rest[0] not in b.TARGETS:
+        die(usage)
+    target, rest = rest[0], rest[1:]
+    if not b.TARGETS[target].other:
+        die(f"{target}: leases are for another person's account; your own need none")
+    if sub_ == "release":
+        if len(rest) > 1:
+            die(usage)
+        if rest and rest[0] not in {x["id"] for x in leases_active(target)}:
+            print(f"no such lease on {target}: {rest[0]}", file=sys.stderr)
+            return 1
+        lease_update(lambda d: d.update({target: [x for x in d.get(target, []) if rest and x["id"] != rest[0]]}))
+        print(f"ok: released {rest[0] if rest else 'all leases on ' + target}")
+        return 0
+    if sub_ != "acquire" or len(rest) != 2 or rest[0] != "--ttl":
+        die(usage)
+    try:
+        ttl = int(rest[1])
+        if not 1 <= ttl <= LEASE_MAX_MIN:
+            raise ValueError
+    except ValueError:
+        die(f"--ttl is 1 to {LEASE_MAX_MIN} minutes")
+    if not b.available(target):
+        die(f"{target}: not available on this machine")
+    now = datetime.now(timezone.utc)
+    allowed = 1  # more only in a lapse, while other holds are already there to be counted against its 5h room
+    if held_slots(target):
+        good, why = shared_ok(target, now)
+        allowed = slots_allowed(why) if good else 1
+    lid = f"{int(time.time())}-{os.urandom(3).hex()}"
+    won = []
+
+    def take(d):  # under the lock, so two schedulers cannot both see a free slot: count after adding, and give back if over
+        d.setdefault(target, []).append({"id": lid, "until": time.time() + ttl * 60})
+        if held_slots_in(target, d) > allowed:
+            d[target] = [x for x in d[target] if x["id"] != lid]
+        else:
+            won.append(lid)
+    lease_update(take)
+    if not won:
+        print(f"busy: {target} has no slot free now", file=sys.stderr)
+        return 1
+    print(lid)
+    return 0
+
+
 def cmd_pick(argv):
     """Which account the next scheduled run should use: computed from live budget against time to reset, so a scheduler
     never hard-codes a pair or asks anyone. Prints `run PAIR ...` or `skip: reason (next reset ...)`; --json for scripts."""
@@ -2023,23 +2132,61 @@ def cmd_pick(argv):
     p.add_argument("--kind", required=True, choices=list(KINDS), metavar="{lookup,review,audit}")
     p.add_argument("--dir", default=os.getcwd())
     p.add_argument("--json", action="store_true")
+    p.add_argument("--baseline", action="store_true")
+    p.add_argument("--own-only", action="store_true")
+    p.add_argument("--probe-shared", action="store_true")
+    p.add_argument("--family")
+    p.add_argument("--in-flight", action="append", default=[], metavar="TARGET=N")
     a = p.parse_args(argv)
+    flying = {}
+    for spec in a.in_flight:
+        t, _, n = spec.partition("=")
+        if t not in b.TARGETS or not (n.isascii() and n.isdigit()):
+            die("usage: --in-flight TARGET=N (N sessions already started there)")
+        flying[t] = flying.get(t, 0) + int(n)
+    fams = {b.TARGETS[t].tool for t in b.TARGETS} | {pair_of(t) for t in b.TARGETS}
+    if a.family and a.family not in fams:
+        die(f"--family is a tool or an agent-start pair: {', '.join(sorted(fams))}")
     group, note = resolve_group(a.group, os.path.abspath(a.dir))
     now = datetime.now(timezone.utc)
     guessed = bool(note) and LEFT_OUT in note  # as `run` does: a guessed group never takes another person's account
-    tiers = [[x for x in b.here(t) if x and not left_out(x, None, False, guessed, ())] for t in b.group_tiers(group)]
+    skip_other = guessed or a.own_only
+    tiers = [[x for x in b.here(t) if x and not left_out(x, None, False, skip_other, ())
+              and (not a.family or a.family in (b.TARGETS[x].tool, pair_of(x)))] for t in b.group_tiers(group)]
     if group == "work":  # another person's account is the last resort for work: personal work comes first on it
         tiers = [[x for x in t if not b.TARGETS[x].other] for t in tiers] + [[x for t in tiers for x in t if b.TARGETS[x].other]]
     names = ["work accounts", "your own personal accounts", "another person's account (last: only when no earlier tier can start a run)"]
-    advice = [[{**account_advice(r, now), "tier": names[min(i, 2) if group == "work" else 0]}
-               for r in b.rows(t, now, work=group == "work")] for i, t in enumerate(tiers) if t]
+    if group != "work":
+        names = ["personal accounts"]
+
+    def advised(i, t):
+        """A tier's advice: a shared account is re-read first when --probe-shared and its reading is older than the bound (the
+        read is delegate's own, under the owner-first rule); sessions the scheduler already started count against its runs."""
+        probe = [x for x in t if b.TARGETS[x].shared] if a.probe_shared else ()
+        out = []
+        for r in b.rows(t, now, probe_shared=probe, reuse=b.SHARED_PROBE_MAX_AGE, work=group == "work"):
+            adv = {**account_advice(r, now), "tier": names[min(i, len(names) - 1)], "in_flight": flying.get(r["target"], 0)}
+            adv["runs_now"] = max(0, adv["runs_now"] - flying.get(r["target"], 0))
+            out.append(adv)
+        return out
+
+    advice = [advised(i, t) for i, t in enumerate(tiers) if t]
     got = pick_from(advice)
     flat = [x for t in advice for x in t]
+    baseline = None
+    if not got and a.baseline:  # a clock-driven run that must happen: the least-bad account that is not blocked
+        cands = [x for x in flat if x["verdict"] in ("ok", "spare", "surge", "metered", "hold")
+                 and (not b.TARGETS[x["target"]].other or x["verdict"] in ("ok", "spare", "surge"))  # never past a shared hold
+                 and not (b.TARGETS[x["target"]].other and not x["runs_now"])]  # held, or all its runs already going
+        if cands:
+            baseline = min(cands, key=lambda x: (b.RANK[x["verdict"]], -x["urgency"]))
+            got = {**baseline, "runs_now": 1}
     clicks = [{"target": x["target"], "pair": x["pair"], **c} for x in flat for c in x["clicks"]]
     if got:
         out = {"action": "run", "group": group, "kind": a.kind, "target": got["target"], "pair": got["pair"],
                "urgency": got["urgency"], "long_prompts": got["long_prompts"], "prefer_kind": got["prefer_kind"],
-               "runs_now": got["runs_now"], "reason": got["reason"], "tier": got["tier"]}
+               "runs_now": got["runs_now"], "reason": got["reason"], "tier": got["tier"], "room_min": got["room_min"],
+               "read_age_s": got["read_age_s"], "baseline": baseline is not None}
     else:
         soon = min((x["next_reset"] for x in flat if x["next_reset"]), default=None)
         why = "; ".join(f"{x['target']} {x['verdict']}" for x in flat) or "no account may take this group here"
@@ -2050,7 +2197,8 @@ def cmd_pick(argv):
         print(json.dumps({**out, "click": clicks, "note": note, "accounts": flat}, indent=1))
         return
     for c in clicks:  # delegate never clicks: a person does, in Settings > Usage
-        print(f"click: a {c['kind']} reset on {c['target']} now (expires {c['expires'][:16]}Z; Settings > Usage; the account's owner clicks): {c['text']}")
+        print(f"click now: ONE {c['kind']} reset on {c['target']}, by that account's owner, one at a time "
+              f"(Settings > Usage; this one expires {c['expires'][:16]}Z): {c['text']}")
     if got:
         print(f"run {out['pair']} urgency={out['urgency']:.2f} {'long prompts ' if out['long_prompts'] else ''}"
               f"kind={a.kind} ({out['reason'][:80]})")
@@ -2091,7 +2239,9 @@ def account_advice(row, now):
         import resets
         es = resets.active(resets.load(), t, now)
         if es and b.available(t):
-            extra, ru = resets.extra_pct(t, now, es), resets.expiry_urgency(t, now, b.TARGETS[t].shared, es)
+            wk = min(weeks, key=lambda p: p.left) if weeks else None
+            extra = resets.extra_pct(t, now, es, None if wk is None else 100 - b.fresh(wk, now).left)
+            ru = resets.expiry_urgency(t, now, b.TARGETS[t].shared, es)
             if not isinstance(pools, str):
                 clicks = [{"kind": x["kind"], "expires": x["expires"].isoformat(), "gain": x["gain"], "text": x["text"]}
                           for x in resets.advice(t, pools, now, es) if x["action"] == "click"]
@@ -2101,7 +2251,14 @@ def account_advice(row, now):
             urgency = max(urgency, ru) if v not in ("blocked",) else urgency
     except Exception:  # noqa: BLE001 - resets are optional
         pass
-    return {"target": t, "verdict": v, "pace": None if row["r"] is None else round(row["r"], 2),
+    room = None  # minutes a run starting now may last before the 5h window is down to its margin (others holding it counted)
+    five = [p for p in ([] if isinstance(pools, str) else pools) if p.model is None and p.window == b.H5 and p.reset]
+    if five:
+        left = b.fresh(min(five, key=lambda p: p.left), now).left
+        keep = b.SHARED_LAPSE_KEEP_5H if b.TARGETS[t].shared else 0
+        room = round(max(0.0, left - keep - (committed_burn(t, None, now.timestamp()) if b.TARGETS[t].other else 0.0))
+                     / LAPSE_BURN)
+    return {"target": t, "verdict": v, "pace": None if row["r"] is None else round(row["r"], 2), "room_min": room,
             "pace_with_resets": pace2, "reset_extra_pct": round(extra, 1), "clicks": clicks,
             "pair": pair_of(t), "reason": row["why"], "runs_now": runs, "urgency": urgency,
             "next_reset": min(nexts).isoformat() if nexts else None,
@@ -2209,6 +2366,10 @@ def main():
         if nested():
             die("not available inside a delegated run")
         cmd_advice(rest)
+    elif cmd == "lease":
+        if nested():
+            die("not available inside a delegated run")
+        sys.exit(cmd_lease(rest))
     elif cmd == "pick":
         if nested():
             die("not available inside a delegated run")

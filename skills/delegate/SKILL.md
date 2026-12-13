@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.42.0
+version: 0.43.0
 argument-hint: "budget | [--kind lookup|review|audit] [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -42,7 +42,9 @@ delegate budget [--json] [--fresh] [--legend] who has room, what resets when (ca
 delegate tokens [--json] [--fresh]                  every account this machine should use, tokens left, and resets
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
 delegate limits list|get|set|reset [NAME [VALUE]]  the tunable limits (runs at once, pacing, timeouts, caps): references/limits.md
-delegate pick --group G --kind K [--json]      the account for a scheduled run (agent-start pair), or skip with the next reset
+delegate pick --group G --kind K [--json]      the account for a scheduled run (agent-start pair), or skip with the next reset;
+                                            --baseline --family F --own-only --in-flight T=N --probe-shared: references/accounts.md
+delegate lease acquire|release TARGET [--ttl MIN]   a slot hold on another person's account for a session you start yourself
 delegate advice [--json]                    where work should go now: runs to start, urgency, prompt kind (read-only, for schedulers)
 delegate resets add|list|used|remove|advice          declared usage resets and when each is worth a click: references/resets.md
 delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]

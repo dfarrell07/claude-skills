@@ -58,8 +58,10 @@ above; after clicking or when the app shows a different number, run `delegate re
 
 `delegate pick` and `delegate advice` fold them in: each banked reset adds about one window of budget
 (`reset_extra_pct`, `pace_with_resets`), urgency rises as the nearest expiry nears (another person's account over
-`RESET_LAPSE_HOURS`; one's own mild until `RESET_RAMP_DAYS` before it), and a reset worth a click is named with its expiry
-(`click:` lines, a `click` list in `--json`) for a person to act on.
+`RESET_LAPSE_HOURS`; one's own mild until `RESET_RAMP_DAYS` before it). The first reset that refills the week (weekly or
+full) is worth the lesser of the week used and what the 5h windows left before its expiry can spend; the rest are one
+window each. A reset worth a click is named with its expiry (`click:` lines, a `click` list in `--json`) for a person to
+act on.
 
 ## On another person's account
 

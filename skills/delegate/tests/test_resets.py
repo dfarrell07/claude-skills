@@ -70,6 +70,14 @@ class Store(unittest.TestCase):
         self.assertNotEqual(self.run_cli("set", T, "full", "1").returncode, 0, "two expiry times: not merged unasked")
         self.assertEqual(len(r.load()), 2)
 
+    def test_the_first_week_refilling_reset_is_worth_the_lesser_of_the_week_used_and_what_the_windows_can_spend(self):
+        w = r.RESET_WINDOW_WEEK
+        es = [entry("full", 3, exp=NOW + timedelta(hours=36))]  # 7 windows before the expiry
+        self.assertEqual(r.extra_pct(T, NOW, es), 3 * w, "week used unknown: a window each")
+        self.assertEqual(r.extra_pct(T, NOW, es, week_used=20), 20 + 2 * w)
+        self.assertEqual(r.extra_pct(T, NOW, es, week_used=90), 7 * w + 2 * w, "windows can spend only 7 x the window share")
+        self.assertEqual(r.extra_pct(T, NOW, [entry("5h", 2)], week_used=90), 2 * w, "a 5h reset never refills the week")
+
     def test_a_full_reset_takes_the_better_of_a_window_and_a_week_refill(self):
         a = r.one(entry("full"), pools(left5=8), NOW)  # the window is nearly spent with hours to go
         self.assertEqual((a["kind"], a["action"]), ("full", "click"))
