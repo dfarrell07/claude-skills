@@ -29,8 +29,11 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   belongs to, so the caps below stop. Any content may use each 5h window down to 5% left (the owner's own use counts
   too), the owner-active test and the work maximum no longer apply, the account is picked first (`spare`, reason
   `shared lapse`), and a run may use the best model for its kind (Opus for reviews and audits), high effort, 30 minutes
-  and $5. A reading within 15 minutes of the reset still takes no run. Still read-only, one run at a time, and only on a
-  personal machine. `delegate run --lapse-only --target claude:personal2 ...` (for a scheduled job) starts only in a
+  and $5. A reading within 15 minutes of the reset still takes no run. Still read-only and only on a personal machine, but up
+  to 3 runs may hold the account at once while its 5h window has room (a second at 20% left or more, a third at 35%
+  or more on the reading taken as it starts). This limits how many start together; a started run can still take the
+  window below the 5% margin (Opus costs about 1% of the window a minute, up to 30). Outside a lapse it stays one
+  run at a time. `delegate run --lapse-only --target claude:personal2 ...` (for a scheduled job) starts only in a
   lapse and otherwise exits 1 with `not started: not in a lapse (...)`; outside it the normal owner-first rules apply.
   Constants: `SHARED_LAPSE_HOURS`, `SHARED_LAPSE_KEEP_5H` (budget.py).
 - **Work content** goes second: personal projects get a shared account first, and work may use what they leave. It may
