@@ -1890,6 +1890,11 @@ class Advice(unittest.TestCase):
         self.assertEqual((a["runs_now"], a["urgency"]), (0, 0.0))
         self.assertEqual(cli.account_advice(self.week_row("agy:personal", "hold", 5, 2), NOW)["runs_now"], 0)
 
+    def test_a_recorded_weekly_figure_that_shows_under_use_gets_a_run(self):
+        a = cli.account_advice({**row("codex:work", "ok", 2.0, "week's allowance 40% used"), "pools": "no usage source"}, NOW)
+        self.assertEqual(a["runs_now"], 1)
+        self.assertGreater(a["urgency"], 0)
+
     def test_a_lapsing_shared_account_offers_the_slots_its_window_allows_minus_those_held(self):
         why = "shared lapse: week 40% used, resets in 10h: use each 5h window down to 5% left [5h left 80%]"
         with unittest.mock.patch.object(cli, "held_slots", return_value=1):

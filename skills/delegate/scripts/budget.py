@@ -942,7 +942,8 @@ def save_used(target, entry):
 def recorded(target, now):
     """(verdict, R or None, reason) from the owner's figure, or None without one for the running month. Judged as of
     when it was taken: time passing must not clear an account other sessions may still be spending. A figure only
-    holds an account back: on pace, it ranks like no figure at all, so an old one can't promote the account."""
+    holds an account back: on pace, it ranks like no figure at all, so an old one can't promote the account. Only a
+    fresh weekly figure showing the week well under-used promotes it ("ok", RECORDED_FRESH_H)."""
     try:
         e = load_used()[target]
         used = int(e["used"])
