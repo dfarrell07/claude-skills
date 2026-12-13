@@ -378,11 +378,12 @@ def work_line(w, now):
     return min(max(top * work_share(x), catch_up_line(w, now)), SHARED_WORK_MAX, top)
 
 
-def shared_assess(pools, now, work=False):
+def shared_assess(pools, now, work=False, reset_lapse=None):
     """(verdict, R, reason) for another person's account, from a reading that succeeded. Totals only: usage can't be
     attributed, so the caps hold whoever spent it. A missing 5h window means none is open (the owner is idle).
     "spare" is "ok" while the week is behind the work line, or its share still opening: tried first then. `work`: the
-    content is work's, which may have it only behind the work line."""
+    content is work's, which may have it only behind the work line. `reset_lapse`: when a declared usage reset of the account
+    expires (resets.py): until then its 5h windows are used like a lapsing week's."""
     # The account-wide windows, plus the weekly window of the one model shared runs use (`seven_day_sonnet`).
     opus = [fresh(p, now) for p in pools if p.model == "opus" and p.window > H5]  # a lapsing run may use Opus
     pools = [fresh(p, now) for p in pools if p.model in (None, SHARED_MODEL)]
@@ -392,7 +393,8 @@ def shared_assess(pools, now, work=False):
     if any(w.reset - now < SURGE_RESET_MARGIN for w in weeks):  # a reading from before the reset: a run would spend the next week
         return "blocked", None, "shared: a weekly window is about to reset"
     acct = next(w for w in weeks if w.model is None)
-    if acct.reset - now <= timedelta(hours=SHARED_LAPSE_HOURS) and acct.left > 0:  # this week lapses: use it, keep a margin
+    week_lapses = acct.reset - now <= timedelta(hours=SHARED_LAPSE_HOURS)
+    if (week_lapses or reset_lapse) and acct.left > 0:  # this week lapses (or a reset expires): use it, keep a margin
         for p in pools:
             if is_short(p, pools) and (p.reset is None or p.left < SHARED_LAPSE_KEEP_5H):
                 return "blocked", None, f"shared lapse: {p.name} {100 - p.left:.0f}% used, keeping {SHARED_LAPSE_KEEP_5H}% left"
@@ -401,9 +403,9 @@ def shared_assess(pools, now, work=False):
                     w.model == "opus" or 100 - w.left > min(max(total_line(week_x(w, now), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)):
                 return "blocked", None, f"shared lapse: {w.name} does not lapse and is {100 - w.left:.0f}% used"
         left_5h = min((p.left for p in pools if is_short(p, pools)), default=100)  # no open window: all of it
-        return "spare", pace(acct, now), (f"shared lapse: {acct.name} {100 - acct.left:.0f}% used, resets in "
-                                         f"{until(acct.reset, now)}: use each 5h window down to {SHARED_LAPSE_KEEP_5H}% left "
-                                         f"[5h left {left_5h:.0f}%]")
+        what = (f"resets in {until(acct.reset, now)}" if week_lapses else f"a usage reset expires in {until(reset_lapse, now)}")
+        return "spare", pace(acct, now), (f"shared lapse: {acct.name} {100 - acct.left:.0f}% used, {what}: use each 5h window "
+                                         f"down to {SHARED_LAPSE_KEEP_5H}% left [5h left {left_5h:.0f}%]")
     behind = all(100 - w.left < work_line(w, now) for w in weeks)
     limit = SHARED_5H_SPARE_USED if behind else SHARED_5H_MAX_USED
     for p in pools:
@@ -950,6 +952,15 @@ def recorded(target, now):
     return ("hold", r, f"{why}: behind pace") if r < HOLD_BELOW else ("metered", None, why)
 
 
+def reset_lapse(target, now):
+    """When a declared usage reset of another person's account expires soon (resets.py), else None; never fails."""
+    try:
+        import resets
+        return resets.lapse_until(target, now)
+    except Exception:  # noqa: BLE001 - resets are optional
+        return None
+
+
 def judge(target, pools, now, own=None, learned=None, work=False):
     """-> (verdict, R, reason). `own`: the claude target the caller itself spends (its subagents too). `learned`: the
     target's window/week sums (learn_ratio) and whether its last reading surged ("on"), for the surge test. `work`: work content (shared_assess). "surge" is
@@ -963,7 +974,7 @@ def judge(target, pools, now, own=None, learned=None, work=False):
     if not mine and t.tool == "agy" and t.family != "gemini":  # judged only by those pools: none read, no run
         return "no Claude/GPT pool reported", None, ""
     if t.shared or t.other:  # another person's account: owner first, whatever the tool; it never surges
-        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, work)
+        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, work, reset_lapse(target, now))
         if verdict != "blocked" and target == own:  # the caller runs on the shared account: stricter rule wins
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why
@@ -1228,6 +1239,9 @@ def main(argv=None):
             print(LEGEND)
         for title, ts in groups:
             print_rows(title, [seen[title][t] for t in order_of(ts, seen[title])], now)
+        for t in targets:
+            for line in reset_lines(t, got[t], now):
+                print(line)
         hot = [t for t in targets if got[t]["verdict"] == "surge"]
         if hot:
             print(f"SURGE on {', '.join(hot)}: its week lapses unless used hard. Send real work there now (reviews, "
@@ -1238,6 +1252,18 @@ def main(argv=None):
             print(f"not on this work machine (another person's accounts, personal machines only): "
                   f"{', '.join(dict.fromkeys(away))}")
     sys.exit(1 if any(x["verdict"].startswith("error") for x in got.values()) else 0)
+
+
+def reset_lines(target, row, now):
+    """Lines saying what each declared usage reset of the account is worth now (resets.py); none when none declared."""
+    try:
+        import resets
+        if not resets.active(resets.load(), target, now) or not row["pools"]:
+            return []
+        return [f"reset  {target} {a['kind']} x{a['count']} (expires in {until(a['expires'], now)}): {a['action']}: {a['text']}"
+                for a in resets.advice(target, row["pools"], now)]
+    except Exception:  # noqa: BLE001 - resets are optional in the report
+        return []
 
 
 def order_of(ts, got):

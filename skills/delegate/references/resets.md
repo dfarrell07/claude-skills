@@ -1,0 +1,60 @@
+# Usage-limit resets
+
+A limit reset is a gift from the provider: one click refills a limit at once, and an unused one expires. They come up fairly
+often, and an expiring one is quota that lapses unless it is used. Delegate cannot see them (no reading or API lists them) and
+cannot click one, so they are **declared** and delegate says when each is worth a click and, on another person's account, uses
+the extra windows.
+
+## How each kind works (Anthropic, "What is a limit reset?")
+
+| Kind | What a click does | What it does not do |
+| --- | --- | --- |
+| 5h | Refills the 5h session window at once | Does not touch the weekly limit |
+| weekly | Refills the weekly limit at once | The weekly reset day and time stay unchanged |
+| Fable | Gives back weekly usage spent on Fable models; fully refills the 5h window | Other models' usage stays; the weekly total drops |
+
+- A reset is clicked only with "Reset for free" in Settings > Usage on web, desktop or mobile. Claude Code has no command
+  for it. It cannot be undone, an unused one expires at the time its offer shows, and it does not raise any limit.
+- Fable can spend up to 50% of the weekly limit, and that spend counts toward the weekly total. A Fable reset is
+  therefore worth two things: the refunded share of the week, and a fresh 5h window.
+- Not verified: whether a click restarts the 5h timer, and the Fable meter's own reset time.
+
+## What they are worth
+
+The binding limit is usually the 5h window, not the week. Measured on an Opus account, a full window spends about 7 to 11%
+of the week (`RESET_WINDOW_WEEK`, default 8; the plan figure is 15), so about 12 windows in a week fit under the weekly
+limit. That sets each kind's value:
+
+- **5h**: worth one extra window (about 8% of a week), but only the part left to the window's natural reset. Click when the
+  window has just run down (`RESET_5H_BELOW`) with hours still to go (`RESET_MIN_GAIN_H`).
+- **weekly**: worth the week's remaining room only if the windows before the weekly reset or the expiry would spend more
+  than the week holds. When the week resets soon anyway, its leftover lapses by itself and a reset adds nothing. Extra
+  weekly resets beyond what the windows can spend are marked skip.
+- **Fable**: the refund (`RESET_FABLE_CAP` x share spent) plus a window. Click when the Fable share is nearly spent
+  (`RESET_FABLE_BELOW`).
+- Any kind: in its last `RESET_LAST_H` hours it is used whatever else holds.
+
+## Declaring and reading
+
+```text
+delegate resets add TARGET KIND EXPIRES [COUNT]   KIND 5h|weekly|fable; EXPIRES ISO with its zone (2026-12-16T07:59:00Z)
+delegate resets list [--json]
+delegate resets used TARGET KIND                  after a click: one fewer (the soonest expiring)
+delegate resets remove TARGET [KIND]
+delegate resets advice [TARGET] [--fresh] [--click-only] [--json]   click, wait or skip for each, with the reason and gain
+```
+
+The file is `~/.config/delegate/resets.json` (`$DELEGATE_RESETS_FILE` moves it). Expired entries stop counting. `delegate
+budget` prints a `reset` line for each declared reset of an account it reads. Nothing here clicks: a person does, then
+runs `delegate resets used`.
+
+## On another person's account
+
+A declared reset that expires within `RESET_LAPSE_HOURS` (default 72) counts as a lapse: the account is used down to the
+owner's margin (`SHARED_LAPSE_KEEP_5H`, never below 5%) in each 5h window until the expiry, like a week that is about to
+reset. The reason starts with "shared lapse", so run slots and caps work as they do for a lapsing week. Only the owner can
+agree to that reach, so declare their resets only on their say-so; the range of `RESET_LAPSE_HOURS` is the limit.
+
+## Knobs
+
+`RESET_*` in the [limits table](limits.md).
