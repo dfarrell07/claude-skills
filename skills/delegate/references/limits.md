@@ -34,6 +34,8 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `FORK_TTL` | 2592000 | 60..31536000 | seconds a fork-parent answer is kept |
 | `KICK_COOLDOWN` | 900 | 60..7200 | seconds after starting an agy weekly clock before it is kicked again |
 | `KILL_GRACE` | 30 | 1..600 | seconds between the TERM and the KILL of a timed-out run |
+| `LAPSE_BURN` | 1.6 | 0.1..10.0 | percent of a 5h window one Opus run spends a minute (measured 1.1 to 1.6): sizes a lapse run's timeout |
+| `LAPSE_MIN_RUN` | 6 | 1..30 | minutes of 5h window a lapse run needs above the owner's margin to start; less is refused |
 | `LAPSE_SLOTS` | 3 | 1..8 | runs at once on a shared account whose week lapses |
 | `LAPSE_SLOT_STEP` | 15 | 10..90 | percent of the 5h window that must be left, above the owner's margin, for each extra slot |
 | `LIST_TIMEOUT` | 10 | 2..120 | seconds a model listing may take |
