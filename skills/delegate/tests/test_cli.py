@@ -32,6 +32,7 @@ b = cli.b
 NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
 b.USED_FILE = os.devnull  # never the owner's recorded figures
 b.unmade = lambda t: t == "codex:personal2"  # which optional homes exist is the machine's: here only claude's does
+cli.box_usable = lambda: True  # bubblewrap works here, whatever this machine has
 
 
 def row(target, verdict="ok", r=1.0, why="", age=0):
@@ -990,6 +991,13 @@ class WorkDelegation(unittest.TestCase):
         self.assertFalse([t for t in got if b.TARGETS[t].other], got)
         got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=False)
         self.assertIn("claude:personal2", got)  # said to be personal: the owner-first rule decides
+
+    def test_where_says_agy_cannot_run_where_there_is_no_bubblewrap(self):
+        cli.box_usable = lambda: False
+        self.addCleanup(setattr, cli, "box_usable", lambda: True)
+        out = "\n".join(cli.where_lines(NOW))
+        self.assertIn("agy:personal (agy needs bubblewrap, not usable here", out)
+        self.assertNotIn("usable now: agy:personal", out)
 
     def test_where_says_work_accounts_come_first(self):
         saved = b.load_cache, b.here

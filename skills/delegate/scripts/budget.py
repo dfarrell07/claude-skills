@@ -1271,7 +1271,8 @@ def new_models():
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     as_json, refresh, legend = "--json" in args, "--fresh" in args, "--legend" in args
-    args = [a for a in args if a not in ("--json", "--fresh", "--legend")] or ["personal", "work"]
+    probe = "--probe-shared" in args  # also read the shared accounts: a real request on each
+    args = [a for a in args if a not in ("--json", "--fresh", "--legend", "--probe-shared")] or ["personal", "work"]
     groups = []  # (title, targets)
     for a in args:
         if a in GROUPS:
@@ -1279,12 +1280,13 @@ def main(argv=None):
         elif a in TARGETS:
             groups.append((a, [a]))
         else:
-            sys.exit(f"bad argument {a}: use --json, --fresh, personal, work or one of {', '.join(TARGETS)}")
+            sys.exit(f"bad argument {a}: use --json, --fresh, --probe-shared, personal, work or one of {', '.join(TARGETS)}")
     away = [t for _, ts in groups for t in ts if not available(t)]
     groups = [(title, here(ts)) for title, ts in groups]
     now = datetime.now(timezone.utc)
     targets = list(dict.fromkeys(t for _, ts in groups for t in ts))
-    got = {x["target"]: x for x in with_models(rows(targets, now, refresh))}
+    got = {x["target"]: x for x in with_models(rows(targets, now, refresh,
+                                                      probe_shared=[t for t in targets if TARGETS[t].shared] if probe else ()))}
     news = new_models()  # after with_models, which refreshes lists past their TTL
     seen = {title: got for title, _ in groups}
     for title, ts in groups:

@@ -40,7 +40,7 @@ delegate subagent-gate                      the plugin's PreToolUse hook: an unn
                                             lifts it
 delegate group [--dir D] [--strict]         work or personal: what `run --group auto` decides there (for launchers;
                                             --strict exits 4 when personal is not confirmed there)
-delegate budget [--json] [--fresh] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
+delegate budget [--json] [--fresh] [--probe-shared] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
 delegate tokens [--json] [--fresh]                  every account this machine should use, tokens left, and resets
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
 delegate limits list|get|set|reset [NAME [VALUE]]  the tunable limits (runs at once, pacing, timeouts, caps): references/limits.md
