@@ -14,6 +14,10 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+if sys.version_info < (3, 10):  # before the modules below, which use 3.10 syntax: say so instead of a traceback
+    sys.exit(f"delegate: needs python 3.10 or newer, found {sys.version_info[0]}.{sys.version_info[1]} ({sys.executable}); "
+             "put a newer python3 first on PATH (a scheduled job's PATH may lack Homebrew's)")
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import budget as b  # noqa: E402
