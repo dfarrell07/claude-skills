@@ -193,7 +193,8 @@ class Kinds(Base):
 
     def setUp(self):
         super().setUp()
-        self.lists = {"work": list(TODAY_CODEX_WORK), "personal": list(TODAY_CODEX_PERSONAL)}
+        self.lists = {"work": list(TODAY_CODEX_WORK), "personal": list(TODAY_CODEX_PERSONAL),
+                      "personal2": list(TODAY_CODEX_WORK)}
         m.codex_list = lambda account: list(self.lists[account])
         self.saved_claude_list = m.agy_claude_list
         m.agy_claude_list = lambda: m.agy_claude_ids(AGY_CLAUDE_TEXT)
@@ -218,6 +219,7 @@ class Kinds(Base):
             "agy:personal": ("gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"),
             "agy-claude:personal": ("claude-sonnet-5-5", "claude-sonnet-5-5", "claude-opus-5-5"),
             "claude:personal2": ("haiku", "sonnet", "sonnet"),  # shared: balanced at most
+            "codex:personal2": ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-sol"),  # shared: balanced at most
         }
         for target, models in want.items():
             self.assertEqual([self.models(target, k)[0] for k in ("lookup", "review", "audit")], list(models), target)

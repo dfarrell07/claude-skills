@@ -48,8 +48,8 @@ Per tool, a tier is:
 
 A tier a target lacks takes the nearest lower tier's model (else the nearest higher). A model the account refuses falls
 through to the tiers below it (an audit that cannot have the top model runs the balanced one, and says which in the run's
-status). The shared `claude:personal2` is capped at balanced and medium. A work account behind pace on its budget runs at
-medium effort at most. `--effort` still overrides the effort (undocumented); the caller's environment does not.
+status). The shared `claude:personal2` and `codex:personal2` are capped at balanced and medium. A work account behind pace on its
+budget runs at medium effort at most. `--effort` still overrides the effort (undocumented); the caller's environment does not.
 
 **claude:work** has a monthly quota (a calendar month): while it lasts, Opus and Sonnet may work (Opus answered
 on 2026-12-12; Sonnet was refused on 2026-12-04); once it is used up only Haiku is expected to answer. A refusal of Opus
@@ -111,7 +111,7 @@ since `claude -p /usage` stopped printing limits in late 2026.
 
 ```bash
 echo "Reply with exactly: ok" > /tmp/p.md
-DELEGATE_MODEL=<model> DELEGATE_EFFORT=low bash scripts/delegate.sh <tool>:<account> /tmp/p.md   # not claude:personal2
+DELEGATE_MODEL=<model> DELEGATE_EFFORT=low bash scripts/delegate.sh <tool>:<account> /tmp/p.md   # not claude:personal2 or codex:personal2
 ```
 
 Work accounts spend real budget, so probe a model once rather than sweeping.

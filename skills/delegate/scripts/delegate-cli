@@ -87,7 +87,7 @@ Exit 3 from run: no usable target: use your built-in subagents, never another gr
   work_dirs folder, in a repository with a remote, submodule, superproject, enclosing repository or
   GitHub fork parent in work_orgs (or a fork gh cannot check), in a repository git cannot read,
   and with AGENT_DATA_GROUP=work. Work content goes to the work accounts first, then to your own
-  personal accounts (a personal machine has no work ones) and claude:personal2, another person's. `auto`
+  personal accounts (a personal machine has no work ones) and claude:personal2 and codex:personal2, another person's. `auto`
   decides from AGENT_DATA_GROUP and that repository signal, refusing when they disagree; with
   neither, this machine's profile (none: work), and then never another person's account, nor for
   work nothing confirmed. For personal content that account needs a personal_owners repository,
@@ -105,7 +105,7 @@ Exit 3 from run: no usable target: use your built-in subagents, never another gr
   calling Claude session's own pool is not behind pace: use a built-in subagent. claude:personal2 and codex:personal
   never take the best tier. claude:work's monthly quota: once Sonnet and Opus are refused it runs Haiku until the
   month resets, so it takes lookups first and no audits. Accounts are picked best pace first, so they drain evenly.
-Targets: agy:personal agy:personal2 agy-claude:personal codex:personal claude:personal claude:personal2 codex:work
+Targets: agy:personal agy:personal2 agy-claude:personal codex:personal codex:personal2 claude:personal claude:personal2 codex:work
   claude:work. A Claude Code session's own personal account is never picked; a Codex or agy
   caller gets another family first. The personal2 accounts are another person's and exist only on personal
   machines; each runs only while its owner is idle and within a share of the week. Org-billed (metered)
@@ -712,9 +712,11 @@ def know_shared(targets, now, work=False):
 
 def left_out(target, own, exclude_agy, exclude_shared, skip):
     """Whether a run never takes this target: the caller's own account, one already tried, agy for a read-only run, another
-    person's account for a run that may not use it. Decided before any reading: a reading is a probe on the account."""
+    person's account for a run that may not use it, a shared one whose home is not made here. Decided before any
+    reading: a reading is a probe on the account."""
     t = b.TARGETS[target]
-    return target == own or target in skip or (exclude_agy and t.tool == "agy") or (exclude_shared and t.other)
+    return (target == own or target in skip or (exclude_agy and t.tool == "agy") or (exclude_shared and t.other)
+            or b.unmade(target))
 
 
 def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False, skip=(), cheap_first=()):
@@ -1265,6 +1267,8 @@ def why_none(group, now, exclude_agy, exclude_shared, no_box=False):
             left[t] = "agy needs bubblewrap in a snapshot, and it is not usable here" if no_box else "agy has no read-only mode"
         elif exclude_shared and b.TARGETS[t].other:
             left[t] = "another person's account: not for --write or content not confirmed yours"
+        elif b.unmade(t):
+            left[t] = f"not set up (~/{b.SHARED_HOMES[t]} missing)"
     read = {r["target"]: r["why"] or r["verdict"]
             for r in b.rows([t for t in targets if t not in left], now, work=group == "work")}
     parts = [f"{t}: left out ({left[t]})" if t in left else f"{t}: {read[t]}" for t in targets if t in left or t in read]
@@ -1510,6 +1514,8 @@ def where_lines(now):
         usable, unchecked = [], []
         extra = []
         for t in b.here(b.group_targets(group)):
+            if b.unmade(t):  # not enabled on this machine: nothing to check
+                continue
             if t == own:
                 extra.append(t + " (this session's own account)")
                 continue
@@ -1952,13 +1958,16 @@ def cmd_tokens(argv):
     p = argparse.ArgumentParser(prog="delegate tokens")
     p.add_argument("--json", action="store_true")
     p.add_argument("--fresh", action="store_true")
+    p.add_argument("--probe-shared", action="store_true",
+                   help="also read the shared accounts (claude:personal2, codex:personal2): a real request on each")
     a = p.parse_args(argv)
     now = datetime.now(timezone.utc)
     profile = b.machine_profile()
     targets = [t for t, x in b.TARGETS.items()
                if b.available(t) and not (profile == "personal" and x.group == "work")]
     caller = b.caller()[1]
-    rs = b.with_models(b.rows(targets, now, refresh=a.fresh))
+    rs = b.with_models(b.rows(targets, now, refresh=a.fresh,
+                              probe_shared=[t for t in targets if b.TARGETS[t].shared] if a.probe_shared else ()))
     # Another person's account whose home doesn't exist here ("not set up") is not used here: personal2 is optional.
     # Unless machine.json lists it in personal2_accounts: then its missing home is a fault, shown like a lost login.
     rs = [x for x in rs if not (b.TARGETS[x["target"]].other and x["verdict"].startswith("not set up")
