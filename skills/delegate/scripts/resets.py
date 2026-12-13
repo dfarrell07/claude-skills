@@ -27,7 +27,7 @@ KINDS = ("5h", "weekly", "fable")
 H5 = timedelta(hours=5)
 
 RESET_WINDOW_WEEK = knob("RESET_WINDOW_WEEK", 8.0, 1.0, 30.0,
-    "percent of a week one full 5h window spends (measured 6 to 10 on Opus; plan figure 15)")
+    "percent of a week one full 5h window spends (measured 7 to 11 on Opus; plan figure 15)")
 RESET_5H_BELOW = knob("RESET_5H_BELOW", 10, 5, 50, "5h reset: worth a click when the window has this percent left or less")
 RESET_MIN_GAIN_H = knob("RESET_MIN_GAIN_H", 1.5, 0.5, 5.0,
     "5h reset: not worth a click with less than this many hours left in the window")
@@ -36,7 +36,7 @@ RESET_FABLE_BELOW = knob("RESET_FABLE_BELOW", 10, 1, 50,
     "Fable reset: worth a click when the Fable share has this percent left or less")
 RESET_FABLE_CAP = knob("RESET_FABLE_CAP", 50, 10, 100, "percent of a week the Fable share may spend (Anthropic: up to 50%)")
 RESET_LAST_H = knob("RESET_LAST_H", 1.5, 0.25, 12.0, "hours before a reset expires that it is used whatever else holds")
-RESET_LAPSE_HOURS = knob("RESET_LAPSE_HOURS", 72, 0, 168,
+RESET_LAPSE_HOURS = knob("RESET_LAPSE_HOURS", 36, 0, 36,
     "another person's account: a reset expiring within this many hours is a lapse")
 
 
@@ -135,16 +135,18 @@ def one(e, pools, now):
         return {**base, "action": action, "gain": round(gain, 1), "text": text}
 
     if e["kind"] in ("5h", "fable"):
-        if s5 is None:
-            return out("wait", "no 5h reading")
+        if s5 is None:  # no window open (the owner is idle): all of it is there
+            return out("wait", "no 5h window open: nothing to refill")
         to_reset = hours(s5.reset - now) if s5.reset else 0.0
         room = week.left if week else 100.0  # a refilled window can only be spent while the week has room
-        gain = min(w, room) * (100 - s5.left) / 100
+        refund = 0.0
         if e["kind"] == "fable":
             if fable is None:
                 return out("wait", "no Fable meter in the reading: use it when Fable answers with its limit")
-            refund = (100 - fable.left) / 100 * RESET_FABLE_CAP
-            gain += refund
+            refund = min((100 - fable.left) / 100 * RESET_FABLE_CAP, 100 - room)
+            room += refund  # the refunded share is room for the refilled window too
+        gain = min(w, room) * (100 - s5.left) / 100 + refund
+        if e["kind"] == "fable":
             if fable.left > RESET_FABLE_BELOW and left_h > RESET_LAST_H:
                 return out("wait", f"Fable share {fable.left:.0f}% left: wait until it is at {RESET_FABLE_BELOW}% (a click gives "
                            f"back {refund:.0f}% of the week and refills the 5h window)")
@@ -165,24 +167,28 @@ def one(e, pools, now):
     if week is None:
         return out("wait", "no weekly reading")
     first, after = week_deficits(week, e["expires"], now)
+    if first <= 0 and after > 0:
+        return out("wait", f"the week's {week.left:.0f}% covers the windows until it resets; a click is for after that")
     if first <= 0:
         return out("skip", f"not needed now: the week's {week.left:.0f}% covers every window until it resets or this expires "
                    f"({RESET_WINDOW_WEEK:g}% of a week a window)")
     if week.left <= RESET_WEEKLY_BELOW or left_h <= RESET_LAST_H:
         return out("click", f"click a weekly reset: the week has {week.left:.0f}% left and the windows before the weekly "
-                   f"reset or expiry could spend {first + week.left:.0f}%", min(100.0, first))
+                   f"reset or expiry could spend {first + week.left:.0f}%", min(100 - week.left, first))
     return out("wait", f"wait until the week has {RESET_WEEKLY_BELOW}% left (now {week.left:.0f}%); then a click is worth "
-               f"{min(100.0, first):.0f}% of a week")
+               f"{min(100 - week.left, first):.0f}% of a week")
 
 
 def advice(target, pools, now, entries=None):
     """One advice dict per active reset of the target (soonest expiry first); extra weekly resets beyond what the
     windows can spend are marked skip."""
-    out, spare_weekly = [], None
+    out = []
     s5, week, fable = pick(pools, now)
     for e in active(load() if entries is None else entries, target, now):
-        for _ in range(e["count"] if e["kind"] == "weekly" else 1):
+        for i in range(e["count"] if e["kind"] == "weekly" else 1):
             a = one(e, pools, now)
+            if i and a["action"] == "click":  # one click at a time: the next after the week has run down again
+                a = {**a, "action": "wait", "gain": 0.0, "text": "after the first: click one at a time, as the week runs down again"}
             if e["kind"] == "weekly" and week is not None:
                 first, after = week_deficits(week, e["expires"], now)
                 useful = math.ceil(first / 100) + math.ceil(after / 100)
@@ -228,8 +234,10 @@ def main(argv):
             if kind not in KINDS or n < 1 or n > 20:
                 raise ValueError(f"KIND is one of {', '.join(KINDS)}; COUNT 1 to 20")
             import budget
-            if target not in budget.TARGETS:
-                raise ValueError(f"unknown target {target}")
+            if target not in budget.TARGETS or budget.TARGETS[target].tool != "claude":
+                raise ValueError(f"{target}: usage resets are for claude targets")
+            if when <= now:
+                raise ValueError("that time has passed")
         except ValueError as e:
             sys.exit(f"delegate resets: {e}")
         entries = load()
@@ -245,6 +253,8 @@ def main(argv):
     if cmd in ("used", "remove"):
         if not rest or (cmd == "used" and len(rest) != 2):
             sys.exit(f"usage: delegate resets {'used TARGET KIND' if cmd == 'used' else 'remove TARGET [KIND]'}")
+        if len(rest) > 1 and rest[1] not in KINDS:
+            sys.exit(f"delegate resets: KIND is one of {', '.join(KINDS)}")
         entries, left = load(), []
         done = False
         for e in sorted(entries, key=lambda e: e["expires"]):
@@ -263,6 +273,8 @@ def main(argv):
     if cmd == "advice":
         import budget
         flags = {a for a in rest if a.startswith("--")}
+        if flags - {"--fresh", "--json", "--click-only"}:
+            sys.exit(f"delegate resets: unknown option {', '.join(sorted(flags - {'--fresh', '--json', '--click-only'}))}")
         targets = [a for a in rest if not a.startswith("--")] or sorted({e["target"] for e in load()})
         res = []
         for t in targets:

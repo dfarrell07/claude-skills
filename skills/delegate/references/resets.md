@@ -27,9 +27,9 @@ limit. That sets each kind's value:
 
 - **5h**: worth one extra window (about 8% of a week), but only the part left to the window's natural reset. Click when the
   window has just run down (`RESET_5H_BELOW`) with hours still to go (`RESET_MIN_GAIN_H`).
-- **weekly**: worth the week's remaining room only if the windows before the weekly reset or the expiry would spend more
-  than the week holds. When the week resets soon anyway, its leftover lapses by itself and a reset adds nothing. Extra
-  weekly resets beyond what the windows can spend are marked skip.
+- **weekly** (an upper bound: windows are taken back to back from now): worth the week's used share only if the windows
+  before the weekly reset or the expiry would spend more than the week holds. When the week resets soon anyway, its
+  leftover lapses by itself and a reset adds nothing. Extra weekly resets beyond what the windows can spend are marked skip.
 - **Fable**: the refund (`RESET_FABLE_CAP` x share spent) plus a window. Click when the Fable share is nearly spent
   (`RESET_FABLE_BELOW`).
 - Any kind: in its last `RESET_LAST_H` hours it is used whatever else holds.
@@ -50,10 +50,12 @@ runs `delegate resets used`.
 
 ## On another person's account
 
-A declared reset that expires within `RESET_LAPSE_HOURS` (default 72) counts as a lapse: the account is used down to the
-owner's margin (`SHARED_LAPSE_KEEP_5H`, never below 5%) in each 5h window until the expiry, like a week that is about to
-reset. The reason starts with "shared lapse", so run slots and caps work as they do for a lapsing week. Only the owner can
-agree to that reach, so declare their resets only on their say-so; the range of `RESET_LAPSE_HOURS` is the limit.
+A declared reset that expires within `RESET_LAPSE_HOURS` (default and maximum 36, the owner's agreed lapse term) opens
+a lapse: each 5h window is used down to the owner's margin (`SHARED_LAPSE_KEEP_5H`, never below 5%) until the expiry. The
+reason starts with "shared lapse", so run slots and caps work as they do for a lapsing week. Unlike a week that is about to
+reset, nothing lapses on its own: the extra room exists only once the owner clicks. So the lapse opens only while their week
+keeps more than `RESET_KEEP_WEEK` percent (default 40, never below 20), and a model's own week that does not lapse keeps
+its caps. Reaching further than 36 hours before an expiry needs the owner's agreement and a change to that range.
 
 ## Knobs
 

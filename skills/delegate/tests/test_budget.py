@@ -1185,6 +1185,28 @@ class Recorded(unittest.TestCase):
         b.save_used("codex:work", None)
         self.assertEqual(self.judged(self.at), ("metered", None, "no usage source: API-key auth"))
 
+    def record_week(self, used, reset=None):
+        reset = reset or self.at + timedelta(days=2)
+        b.save_used("codex:work", {"used": used, "at": self.at.timestamp(), "reset": reset.timestamp(), "period": "week"})
+
+    def test_a_weekly_figure_under_the_line_is_spent_while_fresh_and_is_ignored_when_old(self):
+        self.record_week(40)  # 60% left with two days to go: far behind the front-loaded line
+        verdict, r, why = self.judged(self.at)
+        self.assertEqual(verdict, "ok")
+        self.assertGreater(r, 1.5)
+        self.assertIn("week's allowance 40% used", why)
+        self.assertIn("under-used", why)
+        old = self.judged(self.at + timedelta(hours=b.RECORDED_FRESH_H + 1))
+        self.assertEqual(old[:2], ("metered", None))  # too old to promote an account
+        self.assertIn("refresh it with `delegate used`", old[2])
+
+    def test_a_weekly_figure_ahead_of_the_line_holds_and_one_on_it_ranks_as_no_figure(self):
+        self.record_week(95, self.at + timedelta(days=5))  # only 5% left with five days to go
+        self.assertEqual(self.judged(self.at)[0], "hold")
+        line = b.total_line(2 / 7)  # two days into the week
+        self.record_week(line, self.at + timedelta(days=5))
+        self.assertEqual(self.judged(self.at)[:2], ("metered", None))
+
     def test_a_figure_leaves_a_login_problem_and_other_accounts_alone(self):
         self.record(60)
         self.assertEqual(b.judge("codex:work", "logged out", self.at)[0], "logged out")

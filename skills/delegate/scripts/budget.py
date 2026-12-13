@@ -378,6 +378,10 @@ def work_line(w, now):
     return min(max(top * work_share(x), catch_up_line(w, now)), SHARED_WORK_MAX, top)
 
 
+RESET_KEEP_WEEK = knob("RESET_KEEP_WEEK", 40, 20, 100,
+    "another person's account: a declared reset opens a lapse only above this percent of week left")
+
+
 def shared_assess(pools, now, work=False, reset_lapse=None):
     """(verdict, R, reason) for another person's account, from a reading that succeeded. Totals only: usage can't be
     attributed, so the caps hold whoever spent it. A missing 5h window means none is open (the owner is idle).
@@ -394,13 +398,15 @@ def shared_assess(pools, now, work=False, reset_lapse=None):
         return "blocked", None, "shared: a weekly window is about to reset"
     acct = next(w for w in weeks if w.model is None)
     week_lapses = acct.reset - now <= timedelta(hours=SHARED_LAPSE_HOURS)
-    if (week_lapses or reset_lapse) and acct.left > 0:  # this week lapses (or a reset expires): use it, keep a margin
+    # A reset's extra room only exists once the owner clicks, so until then it opens the lapse only while the week keeps room.
+    reset_open = bool(reset_lapse) and acct.left > RESET_KEEP_WEEK
+    if (week_lapses or reset_open) and acct.left > 0:  # this week lapses (or a reset expires): use it, keep a margin
         for p in pools:
             if is_short(p, pools) and (p.reset is None or p.left < SHARED_LAPSE_KEEP_5H):
                 return "blocked", None, f"shared lapse: {p.name} {100 - p.left:.0f}% used, keeping {SHARED_LAPSE_KEEP_5H}% left"
         for w in [*opus, *(w for w in weeks if w.model is not None)]:  # a model's own week that does not lapse keeps its caps
             if w.reset is not None and w.reset - now > timedelta(hours=SHARED_LAPSE_HOURS) and (
-                    w.model == "opus" or 100 - w.left > min(max(total_line(week_x(w, now), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)):
+                    (w.model == "opus" and week_lapses) or 100 - w.left > min(max(total_line(week_x(w, now), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)):
                 return "blocked", None, f"shared lapse: {w.name} does not lapse and is {100 - w.left:.0f}% used"
         left_5h = min((p.left for p in pools if is_short(p, pools)), default=100)  # no open window: all of it
         what = (f"resets in {until(acct.reset, now)}" if week_lapses else f"a usage reset expires in {until(reset_lapse, now)}")
@@ -890,7 +896,10 @@ def collect(target, now):
         return f"error: {type(e).__name__}: {str(e)[:80]}"
 
 
-# Org-billed accounts report no usage, so the owner records it (`delegate used`): percent of the month's budget used.
+# Org-billed accounts report no usage, so the owner records it (`delegate used`): percent of the month's budget (or the
+# week's allowance) used.
+RECORDED_FRESH_H = knob("RECORDED_FRESH_H", 36, 1, 168,
+    "a recorded weekly figure this young, if it shows the week under-used, makes the account ok to spend")
 USED_FILE = ".local/state/delegate/used.json"
 
 
@@ -943,13 +952,25 @@ def recorded(target, now):
         return None
     if now >= reset:
         return None
-    why = f"budget {used}% used as of {at.astimezone():%m-%d}, resets in {until(reset, now)} (recorded figure)"
+    week = e.get("period") == "week"
+    what = "week's allowance" if week else "budget"
+    age = now - at
+    old = age > timedelta(hours=RECORDED_FRESH_H)
+    why = (f"{what} {used}% used as of {at.astimezone():%m-%d}, resets in {until(reset, now)} (recorded figure"
+           f"{f', {age.days}d old: refresh it with `delegate used`' if old else ''})")
     if used >= 100:
         return "blocked", None, why
-    # In local time, as next_month set it (UTC dates differ east of it), and a clock change in between must not move it.
-    start = month_before(reset.astimezone().replace(tzinfo=None)).astimezone()
-    r = pace(Pool("month", 100 - used, reset - start, reset), at)
-    return ("hold", r, f"{why}: behind pace") if r < HOLD_BELOW else ("metered", None, why)
+    if week:  # a weekly allowance follows the same front-loaded line as a read week
+        r = pace(Pool("week", 100 - used, WEEK, reset), at)
+    else:
+        # In local time, as next_month set it (UTC dates differ east of it), and a clock change in between must not move it.
+        start = month_before(reset.astimezone().replace(tzinfo=None)).astimezone()
+        r = pace(Pool("month", 100 - used, reset - start, reset), at)
+    if r < HOLD_BELOW:
+        return "hold", r, f"{why}: behind pace"
+    if week and r > 1.1 and not old:  # a week under-used on a fresh figure: the spare lapses unless used, so it is spent
+        return "ok", r, f"{why}: under-used, use it"
+    return "metered", None, why
 
 
 def reset_lapse(target, now):

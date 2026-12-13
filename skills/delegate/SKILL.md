@@ -42,6 +42,7 @@ delegate budget [--json] [--fresh] [--legend] who has room, what resets when (ca
 delegate tokens [--json] [--fresh]                  every account this machine should use, tokens left, and resets
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
 delegate limits list|get|set|reset [NAME [VALUE]]  the tunable limits (runs at once, pacing, timeouts, caps): references/limits.md
+delegate advice [--json]                    where work should go now: runs to start, urgency, prompt kind (read-only, for schedulers)
 delegate resets add|list|used|remove|advice          declared usage resets and when each is worth a click: references/resets.md
 delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
              [--in-place [--write]] [--lapse-only] (--prompt "text" | --prompt-file F)
@@ -75,7 +76,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   work (Vertex) Claude session, or a Codex or agy caller, can't tell its own account and may get it; Codex and agy
   callers get another family first. `budget` rows name the model each would run.
 - **Org-billed accounts** report no usage. Record the month's figure the owner gives: `delegate used codex:work 60`
-  (percent used; `--resets` if the month does not end on the 1st). Used faster than the month passes, the account is
+  (percent used; `--resets` if the month does not end on the 1st; a weekly allowance: `--week --resets DAY`, paced on
+  the front-loaded week line, and under-used on a figure under 36 h old it is spent). Used faster than the month passes, the account is
   on `hold`: work content goes to your own personal accounts first (a `--write` or high-effort run keeps work accounts
   first). While a Claude session's own pool has the most headroom (pace 0.8 or better), `nudge` and the panel note
   tell it to use built-in Opus subagents (beside a spare, surge or lapse line, only to leave the account out), and it does
@@ -117,9 +119,12 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   not your Claude subscription: a panel's Claude slot from quota that would otherwise lapse. Same account and data
   rules as `agy:personal`.
 - **Another person's accounts** (`*:personal2`): personal machines only, only for work content or content confirmed
-  yours, read-only, one run at a time (more in a lapse, see references/accounts.md) and within caps that leave their
-  owner room; their owner has given standing consent, so don't ask, and never set `AGENT_DATA_GROUP` yourself. Delegate
-  paces the shared one by itself, so don't ask about it or work it out: personal content uses it within its share of the
+  yours, read-only, and within caps that leave their owner room; their owner has given standing consent, so don't ask,
+  and never set `AGENT_DATA_GROUP` yourself. **Concurrency is delegate's call, never yours or the user's:** parallelize
+  productive work by default (start every independent run; one at a time on a normal week, several in a lapse as the 5h
+  window has room: references/accounts.md), and never ask the user whether to run N jobs, how fast, or how hard to
+  burn an account. A refusal ("room for N min", "busy with another delegated run") is delegate pacing: wait and resubmit,
+  don't ask. Delegate paces the shared one by itself, so don't ask about it or work it out: personal content uses it within its share of the
   week, and work content gets only what personal use is leaving to lapse (`spare`); in the last 36 hours before its week
   resets everything left lapses, so it is picked first and used down to 5% of each 5h window, Opus included. Details:
   [references/accounts.md](references/accounts.md).
