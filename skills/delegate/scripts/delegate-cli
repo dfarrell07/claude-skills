@@ -80,7 +80,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
                                                --strict exits 4 when personal is not confirmed there)
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 0 all ok, 1 some failed, 124 still running)
   delegate status <dir>                      (never blocks; same exit codes)
-Exit 3 from run: no usable target: use your built-in subagents, never another group.
+Exit 3 from run: no usable target: use your built-in subagents (unless it says your own week is nearly used up), never another group.
 
 --group: which accounts the children run on (never this session's own): `work` for work repositories
   and work data, `personal` otherwise. Work is a floor: `personal` is refused under a machine.json
@@ -1043,13 +1043,45 @@ def own_instead(target, named, now, group):
                      "implementation); do not retry on another target")
 
 
+OWN_SCARCE_LEFT = knob("OWN_SCARCE_LEFT", 10, 0, 50,
+    "percent of your own week left at or below which built-in subagents are refused (haiku excepted)")  # the own week is nearly used up
+
+
+def own_scarce(now):
+    """-> why, when the calling Claude session's own weekly pool is nearly used up (a recent cached reading; no
+    request), else None. Then built-in subagents are refused while delegate has room (subagent_steer), and nothing
+    advises them (builtin_fallback, behind_note)."""
+    cli_name, own = b.caller()
+    if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other:
+        return None
+    c = b.load_cache().get(own)
+    if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
+        return None
+    pools = b.from_json(c["pools"])
+    if isinstance(pools, str):
+        return None
+    for p in (b.fresh(p, now) for p in pools):
+        if p.model is None and p.window == b.WEEK and p.reset and p.reset > now and p.left <= OWN_SCARCE_LEFT:
+            return (f"your own {own} week is {100 - p.left:.0f}% used ({p.left:.0f}% left, resets in {b.until(p.reset, now)})")
+    return None
+
+
+def builtin_fallback(now=None):
+    """What to say when delegate has no target: the caller's built-in subagents, unless its own week is nearly used up."""
+    why = own_scarce(now or datetime.now(timezone.utc))
+    if why:
+        return (f"{why}, so built-in subagents are off too (only haiku lookups): do the smallest part yourself, "
+                "defer the rest and tell the user")
+    return "use your built-in subagents (the Agent tool)"
+
+
 def behind_note(now, group=None, floor=None, alone=True):
     """One line when a work account is behind pace and the calling Claude session's own pool has the most headroom:
     close to pace or better (`floor`, default NUDGE_PACE; no window near its floor), ahead of that account, and no personal target
     delegate could take has more. Built-in Opus subagents then take the work, and the own pool does not count as tight
     (nudge_parts), though it is "hold" below pace 1.00. None otherwise, and when a run's group cannot use that account."""
     cli_name, own = b.caller()
-    if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other:
+    if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other or own_scarce(now):
         return None
     held = [(t, got) for t in sorted(METERED_TARGETS)
             if (not group or t in b.group_targets(group)) and (got := b.recorded(t, now)) and got[0] in ("hold", "blocked")]
@@ -1083,6 +1115,8 @@ def own_spare(now, group=None):
     note = behind_note(now, group)
     if note:
         return note
+    if own_scarce(now):
+        return None
     c = b.load_cache().get(own)
     if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
         return None
@@ -1140,7 +1174,7 @@ def cmd_run(a):
                 die("agy needs bubblewrap in a snapshot, and it is not usable here; name another target" if no_box
                     else "agy cannot run read-only; drop --in-place, or add --write")
             if t == b.caller()[1]:
-                die(f"{t} is this session's own account: use your built-in subagents (the Agent tool) for that")
+                die(f"{t} is this session's own account: {builtin_fallback()}")
             if b.TARGETS[t].other and guessed:
                 die(f"{t} is another person's account, only for content confirmed yours ({auto}); drop --target {t} "
                     "and let delegate pick your own accounts")
@@ -1163,12 +1197,12 @@ def cmd_run(a):
         for r in b.rows([t for t in dict.fromkeys(a.target) if not b.TARGETS[t].other], now):
             if r["verdict"].startswith(("logged out", "not set up")):  # quota-blocked is the caller's call; this isn't
                 die(f"{r['target']} can't run here: {r['verdict']}. "
-                    + no_target(a.group, "named target unusable").split(". ", 1)[1], 3)
+                    + no_target_advice(a.group), 3)
         targets = a.target
         for t in dict.fromkeys(targets):  # a cheap model is no audit: a named account whose quota is spent is refused
             if a.kind == "audit" and mdl.quota_spent(t, tier="top"):
                 die(f"{t} not started: its quota is spent for the month, so only a cheap model answers; an audit needs a better one. "
-                    + no_target(a.group, "named target unusable").split(". ", 1)[1], 3)
+                    + no_target_advice(a.group), 3)
         if sum(1 for t in targets if t in METERED_TARGETS) > METERED_MAX:
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
@@ -1275,12 +1309,20 @@ def why_none(group, now, exclude_agy, exclude_shared, no_box=False):
     return "; ".join(parts) or "none set up on this machine"
 
 
-def no_target(group, why):
-    """The answer when a group has nothing usable: not an error to retry, and never a reason to switch groups."""
+def no_target_advice(group, now=None):
+    """What to do instead when a group has nothing usable (the sentence after the reason)."""
     other = (" Never use --group personal instead: work content goes only to the accounts delegate picks for it."
              if group == "work" else "")
-    return (f"no usable {group} target on this machine ({why}). Use your built-in subagents (the Agent tool) instead: "
-            f"they run on your own account, which may handle this data.{other}")
+    now = now or datetime.now(timezone.utc)
+    if own_scarce(now):
+        text = builtin_fallback(now)
+        return f"{text[:1].upper()}{text[1:]}.{other}"
+    return f"Use your built-in subagents (the Agent tool) instead: they run on your own account, which may handle this data.{other}"
+
+
+def no_target(group, why, now=None):
+    """The answer when a group has nothing usable: not an error to retry, and never a reason to switch groups."""
+    return f"no usable {group} target on this machine ({why}). {no_target_advice(group, now)}"
 
 
 NUDGE_MAX_AGE = knob("NUDGE_MAX_AGE", 6 * 3600, 60, 604800,
@@ -1298,6 +1340,11 @@ def nudge_line(now, alone=True):
         return note and f"delegate: {note}."
     tight, verdict, r, room = got
     where = "; ".join(room) if room else "nothing usable read recently (`delegate where` shows more)"
+    if verdict == "scarce":
+        return (f"delegate: {tight}. Do close to NO built-in subagent work on this account: a built-in subagent is refused "
+                f"(haiku lookups excepted) while delegate has room. Send every panel, review, audit, search and "
+                f"self-contained task through `delegate run --group auto --kind review --prompt-file F`, then `delegate wait DIR`. "
+                f"Room: {where}.")
     return (f"delegate: {tight} ({verdict}, pace {'-' if r is None else f'{r:.2f}'}, 1.00 is on pace). Room: {where}. Send "
             "panels, reviews, audits and self-contained side tasks through `delegate run --group auto --kind review --prompt-file F`"
             " (built-in subagents spend your own pool).")
@@ -1317,10 +1364,13 @@ def nudge_parts(now):
     if isinstance(pools, str):
         return None
     verdict, r, why = b.judge(own, pools, now, own)
-    if not (verdict in ("hold", "blocked") or (r is not None and r < NUDGE_PACE)) or behind_note(now):
+    scarce = own_scarce(now)
+    if not scarce and (not (verdict in ("hold", "blocked") or (r is not None and r < NUDGE_PACE)) or behind_note(now)):
         return None
     pool = next((p for p in pools if p.name == why), None)  # the pool the pace verdict came from, if it names one
-    if pool:
+    if scarce:
+        tight, verdict = scarce, "blocked" if verdict == "blocked" else "scarce"
+    elif pool:
         tight = (f"your {own} {pool.name} pool is at {pool.left:.0f}%"
                  + (f" with {b.until(pool.reset, now)} to reset" if pool.reset else "") + ", behind pace")
     else:  # blocked, or near a floor: judge's own reason says which limit
@@ -1392,9 +1442,9 @@ def subagent_steer(hook, now):
     if not named and not fork and not (env_model and kind in ENV_FOLLOWS):
         pick = STEER_ALWAYS.get(kind) or (STEER_BEHIND.get(kind) if got else None)
     runs_on = "" if fork else (named or pick or (env_model if kind in ENV_FOLLOWS else ""))
-    if got and got[1] == "blocked" and room and "haiku" not in runs_on:
+    if got and got[1] in ("blocked", "scarce") and room and "haiku" not in runs_on:
         return ("deny", None, f"Built-in subagents are off while {got[0]}: they would spend a pool that is already "
-                f"spent. {pointer} If it needs this conversation's context, do it yourself; a subagent with model "
+                f"{'spent' if got[1] == 'blocked' else 'nearly spent'}. {pointer} If it needs this conversation's context, do it yourself; a subagent with model "
                 f"haiku (not a fork) is still allowed for small lookups. The owner can lift this with "
                 f"DELEGATE_ALLOW_SUBAGENTS=1.")
     hot = None if fork or "haiku" in runs_on else surge_line(now)
@@ -1538,16 +1588,20 @@ def where_lines(now):
         if usable:
             line = ", ".join(usable)
         elif unchecked:
-            line = "none confirmed (`delegate run` checks the unchecked ones; if it exits 3, use built-in subagents)"
+            line = f"none confirmed (`delegate run` checks the unchecked ones; if it exits 3, {builtin_fallback(now)})"
         else:
-            line = "none: use built-in subagents (the Agent tool)"
+            line = f"none: {builtin_fallback(now)}"
         if group == "work" and not usable:
             line += ", never --group personal"
         label = "work (work accounts first, then personal ones)" if group == "work" else group
         out.append(f"{label}: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else "")
                    + (f"; not picked: {', '.join(extra)}" if extra else ""))
-    out.append("Built-in subagents share your account and model: use them for small work, work that needs your "
-               "context, or when delegate has no target; delegate for other model families or to spare your quota.")
+    if own_scarce(now):
+        out.append("Your own week is nearly spent: built-in subagents are refused (haiku lookups excepted); "
+                   "delegate takes the work, and what it cannot take is done in small parts or deferred.")
+    else:
+        out.append("Built-in subagents share your account and model: use them for small work, work that needs your "
+                   "context, or when delegate has no target; delegate for other model families or to spare your quota.")
     return out
 
 
@@ -1776,7 +1830,7 @@ def run_retrying(rundir, i, target, plan):
     except Exception:  # choosing again must not hide the first failure
         return res
     if not more or own_instead(more[0], False, now, plan["group"]):
-        return {**res, "hint": "no other usable target: use your built-in subagents (the Agent tool)"}
+        return {**res, "hint": f"no other usable target: {builtin_fallback()}"}
     if STOPPING.is_set():
         return res
     nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind}

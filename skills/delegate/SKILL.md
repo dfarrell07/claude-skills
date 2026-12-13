@@ -34,8 +34,10 @@ delegate subagent-gate                      the plugin's PreToolUse hook: an unn
                                             unnamed general-purpose on sonnet, unless CLAUDE_CODE_SUBAGENT_MODEL
                                             (which Explore ignores) picks one (Plan: sonnet while behind pace); a
                                             named model and a fork's model are kept; behind pace it adds a pointer
-                                            to `delegate run`; it never approves a call, and refuses one only while
-                                            your own pool is spent; DELEGATE_ALLOW_SUBAGENTS=1 lifts it
+                                            to `delegate run`; it never approves a call, and refuses one (haiku
+                                            excepted) only while your own pool is spent or your own week is down to
+                                            OWN_SCARCE_LEFT (10%) and delegate has room; DELEGATE_ALLOW_SUBAGENTS=1
+                                            lifts it
 delegate group [--dir D] [--strict]         work or personal: what `run --group auto` decides there (for launchers;
                                             --strict exits 4 when personal is not confirmed there)
 delegate budget [--json] [--fresh] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
@@ -106,7 +108,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   alone (named, or a picked org-billed account) exits 3 while your own Claude pool is not behind pace: spawn a
   built-in subagent (opus for review, sonnet for implementation) instead. A `--diverse` panel still includes it.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): use your built-in subagents (the Agent tool),
-  which run on your own account and may handle the same data. Don't retry, and for work content never switch to
+  which run on your own account and may handle the same data; but when your own week is nearly spent (OWN_SCARCE_LEFT)
+  do the smallest part yourself or defer the rest. Don't retry, and for work content never switch to
   `--group personal`.
 - **`--diverse N`** takes N targets from different model families (gemini, gpt, claude), filling families other than
   the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review panel

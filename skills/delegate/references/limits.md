@@ -49,6 +49,7 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `METERED_MAX` | 2 | 1..50 | org-billed (metered) runs per call: no quota stops them, so the count does |
 | `NUDGE_MAX_AGE` | 21600 | 60..604800 | seconds after which a reading of your own pool says nothing about now |
 | `NUDGE_PACE` | 0.8 | 0.1..2.0 | your own pool counts as tight below this pace ratio |
+| `OWN_SCARCE_LEFT` | 10 | 0..50 | percent of your own week left at or below which built-in subagents are refused (haiku excepted) |
 | `OWN_WORK_LINE` | 1 | 0..1 | 1: work content may use your own accounts only below the rising work share of the week; 0: off |
 | `PLAN_BAND` | 5 | 0..50 | points either side of the pacing line that still count as on it |
 | `PROBE_TIMEOUT` | 45 | 5..300 | seconds a Claude usage probe may take before the account reads as not answering |

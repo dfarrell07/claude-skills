@@ -615,7 +615,7 @@ class NoTarget(unittest.TestCase):
         msg = cli.no_target("work", "codex:work: logged out")
         self.assertIn("built-in subagents", msg)
         self.assertIn("Never use --group personal", msg)
-        self.assertNotIn("Never", cli.no_target("personal", "x"))
+        self.assertNotIn("Never", cli.no_target("personal", "x", NOW))
 
     def test_where_reads_only_the_cache(self):
         saved = b.load_cache, b.here, b.caller, b.collect
@@ -1010,7 +1010,7 @@ class WorkDelegation(unittest.TestCase):
         self.assertIn("none confirmed", cli.where_lines(NOW)[0])
         b.load_cache = lambda: {t: {"at": old, "pools": "logged out: x", "hold_until": NOW.timestamp() + 60}
                                 for t in ("agy:personal", "codex:personal")}
-        self.assertIn("none: use built-in subagents", cli.where_lines(NOW)[0])
+        self.assertIn("none: use your built-in subagents", cli.where_lines(NOW)[0])
 
 
 class StaleCopy(unittest.TestCase):
@@ -1558,6 +1558,94 @@ class Nudge(NudgeFixture, unittest.TestCase):
             except SystemExit as e:
                 self.assertIn(e.code, (0, None))
         self.assertEqual(out.getvalue(), "")
+
+
+class OwnScarce(NudgeFixture, unittest.TestCase):
+    """The caller's own week nearly used up: built-in subagents are off (haiku excepted), delegate takes everything."""
+    HOOK = {"tool_name": "Agent", "tool_input": {"description": "review", "prompt": "review it"}}
+
+    def setUp(self):
+        super().setUp()
+        self.saved_env = {v: os.environ.pop(v, None) for v in ("DELEGATE_ALLOW_SUBAGENTS", "CLAUDE_CODE_USE_VERTEX",
+                                                               "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY",
+                                                               "CLAUDE_CODE_SUBAGENT_MODEL")}
+        self.saved_resolve = cli.resolve_group
+        cli.resolve_group = lambda asked, cwd: ("personal", None)
+        self.spend(6.0)
+
+    def tearDown(self):
+        super().tearDown()
+        cli.resolve_group = self.saved_resolve
+        for v, value in self.saved_env.items():
+            os.environ.pop(v, None)
+            if value is not None:
+                os.environ[v] = value
+
+    def spend(self, left):
+        stamp = NOW.timestamp()
+        self.cache["claude:personal"] = {"at": stamp - 60, "pools": [
+            {"name": "week", "left": left, "window": 7 * 86400, "reset": stamp + 38 * 3600, "model": None}]}
+
+    def test_it_is_the_own_week_at_or_below_the_line_with_a_fresh_reading(self):
+        self.assertIn("94% used", cli.own_scarce(NOW))
+        self.spend(10.0)
+        self.assertIsNotNone(cli.own_scarce(NOW), "at the line")
+        self.spend(11.0)
+        self.assertIsNone(cli.own_scarce(NOW))
+        self.spend(6.0)
+        self.cache["claude:personal"]["at"] = NOW.timestamp() - 7 * 3600
+        self.assertIsNone(cli.own_scarce(NOW), "a reading that old says nothing about now")
+        self.spend(6.0)
+        b.caller = lambda: ("codex", None)
+        self.assertIsNone(cli.own_scarce(NOW))
+
+    def test_a_reset_in_the_past_an_other_persons_account_and_the_advice_tail(self):
+        self.cache["claude:personal"]["pools"][0]["reset"] = NOW.timestamp() - 60
+        self.assertIsNone(cli.own_scarce(NOW), "that week is over")
+        self.spend(6.0)
+        b.caller = lambda: ("claude", "claude:personal2")
+        self.cache["claude:personal2"] = self.cache["claude:personal"]
+        self.assertIsNone(cli.own_scarce(NOW), "not the owner's own account")
+        b.caller = lambda: ("claude", "claude:personal")
+        self.assertIsNone(cli.own_spare(NOW), "no built-in reviewer is suggested")
+        for group in ("personal", "work"):
+            tail = cli.no_target_advice(group, NOW)
+            self.assertTrue(tail.endswith(".") or "Never" in tail, tail)
+            self.assertIn("built-in subagents are off", tail)
+            self.assertTrue(tail[0].isupper(), tail)
+
+    def test_the_nudge_says_close_to_no_built_in_subagent_work_and_where_the_room_is(self):
+        self.verdicts["claude:personal"] = ("ok", 1.2, "week")  # even a pool the pace rule calls fine
+        line = cli.nudge_line(NOW)
+        self.assertNotIn("\n", line)
+        self.assertIn("NO built-in subagent", line)
+        self.assertIn("94% used", line)
+        self.assertIn("agy:personal", line.split("Room:")[1])
+        self.assertIn("delegate run --group auto", line)
+
+    def test_built_in_subagents_are_refused_except_haiku_while_delegate_has_room(self):
+        for kw in ({}, {"model": "opus"}, {"subagent_type": "fork"}, {"subagent_type": "fork", "model": "haiku"}):
+            got = cli.subagent_steer({**self.HOOK, "tool_input": {**self.HOOK["tool_input"], **kw}}, NOW)
+            self.assertEqual(got[0], "deny", kw)
+            self.assertIn("nearly spent", got[2])
+            self.assertIn("delegate run --group auto --kind review --prompt-file F", got[2])
+        got = cli.subagent_steer({**self.HOOK, "tool_input": {**self.HOOK["tool_input"], "model": "haiku"}}, NOW)
+        self.assertNotEqual(got and got[0], "deny", "a haiku lookup is still allowed")
+        os.environ["DELEGATE_ALLOW_SUBAGENTS"] = "1"
+        self.assertIsNone(cli.subagent_steer(self.HOOK, NOW), "the owner can lift it")
+
+    def test_with_no_room_anywhere_a_subagent_still_runs(self):
+        for t in ("agy:personal", "codex:personal"):
+            self.verdicts[t] = ("blocked", None, "week empty")
+        self.assertNotEqual(cli.subagent_steer(self.HOOK, NOW)[0], "deny")
+
+    def test_no_message_sends_the_caller_to_its_own_nearly_spent_account(self):
+        self.assertIn("94% used", cli.no_target("personal", "x", NOW))
+        self.assertNotIn("Use your built-in subagents", cli.no_target("personal", "x", NOW))
+        self.assertIn("defer the rest", cli.builtin_fallback(NOW))
+        self.spend(40.0)
+        self.assertIn("Use your built-in subagents", cli.no_target("personal", "x", NOW))
+        self.assertEqual(cli.builtin_fallback(NOW), "use your built-in subagents (the Agent tool)")
 
 
 class SubagentSteer(NudgeFixture, unittest.TestCase):
