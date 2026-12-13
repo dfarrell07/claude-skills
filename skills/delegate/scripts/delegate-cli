@@ -1569,6 +1569,9 @@ def where_lines(now):
             if t == own:
                 extra.append(t + " (this session's own account)")
                 continue
+            if b.TARGETS[t].tool == "agy" and not box_usable():  # a snapshot run needs it, and a read-only run has no other way
+                extra.append(t + " (agy needs bubblewrap, not usable here: only --in-place --write)")
+                continue
             held = cache.get(t, {}).get("hold_until", 0) > stamp
             if t in b.LOCAL and not held:  # this session's own settings decide it: checked now, locally (no request)
                 c = {"at": stamp, "pools": b.to_json(b.collect(t, now))}
