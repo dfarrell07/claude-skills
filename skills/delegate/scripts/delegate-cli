@@ -161,6 +161,12 @@ CLI_FAMILY = {"agy": "gemini", "codex": "gpt"}
 METERED_TARGETS = {t for t, x in b.TARGETS.items() if x.group == "work"}  # personal targets have quotas, not bills
 
 
+LAPSE_BURN = knob("LAPSE_BURN", 1.6, 0.1, 10.0,
+    "percent of a 5h window one Opus run spends a minute (measured 1.1 to 1.6): sizes a lapse run's timeout")
+# The longest a run on another person's account can last: the top of its timeout range plus the kill grace.
+SLOT_MAX_RUN = limits.KNOBS["TIMEOUT_LAPSE"].hi + limits.lookup(limits.KNOBS["KILL_GRACE"])[0]
+LAPSE_MIN_RUN = knob("LAPSE_MIN_RUN", 6, 1, 30,
+    "minutes of 5h window a lapse run needs above the owner's margin to start; less is refused")
 LAPSE_SLOTS_MAX = 8  # slot files probed, whatever LAPSE_SLOTS says now: runs already going may hold higher ones
 LAPSE_SLOTS = knob("LAPSE_SLOTS", 3, 1, LAPSE_SLOTS_MAX,
     "runs at once on a shared account whose week lapses")  # runs at once on a shared account whose week lapses (one at a time otherwise)
@@ -174,8 +180,8 @@ def slot_file(target, k):
 
 def slots_allowed(why):
     """How many runs may hold a shared account at once: one, or in a lapse more while its 5h window has room. This
-    limits how many start together on one reading; a run already started can still take the window below the margin
-    (about 1% of the window per minute of Opus, up to 30 minutes)."""
+    limits how many start together on one reading; run_one then sizes each run's timeout so the runs end before the
+    window is below the margin (lapse_minutes)."""
     if not why.startswith("shared lapse"):
         return 1
     m = re.search(r"\[5h left (\d+)%\]", why)
@@ -183,16 +189,59 @@ def slots_allowed(why):
     return max(1, min(LAPSE_SLOTS, 1 + room // LAPSE_SLOT_STEP))
 
 
+def lapse_left(why):
+    """-> the percent of the 5h window a lapse reason says is left, or None."""
+    m = re.search(r"\[5h left (\d+)%\]", why)
+    return int(m.group(1)) if m else None
+
+
+def lapse_minutes(why, committed=0.0):
+    """-> how many minutes a run starting now may last without the window going below the owner's margin, once the
+    runs already going have spent what they may still spend (`committed`, percent of the window); None when the reason
+    carries no figure."""
+    left = lapse_left(why)
+    return None if left is None else (left - b.SHARED_LAPSE_KEEP_5H - committed) / LAPSE_BURN
+
+
+def committed_burn(target, own, now):
+    """Percent of the 5h window the other runs holding this account may still spend before their own deadlines (each
+    run writes its deadline, epoch seconds, into its slot file when it starts)."""
+    total = 0.0
+    for k in range(LAPSE_SLOTS_MAX):
+        path = slot_file(target, k)
+        if path == own or not slot_held(target, k):
+            continue
+        try:
+            with open(path) as f:
+                text = f.read().strip()
+            total += LAPSE_BURN * max(0.0, (float(text) if text else now + SLOT_MAX_RUN) - now) / 60  # empty: being written
+        except OSError:
+            pass
+        except ValueError:  # unreadable deadline of a held slot: assume the longest
+            total += LAPSE_BURN * SLOT_MAX_RUN / 60
+    return total
+
+
 def take_slot(target, n=1):
     """-> an open flocked slot file for another person's account, or None when runs hold all n slots."""
     for k in range(n):
-        lock = open(slot_file(target, k), "w")
+        lock = open(slot_file(target, k), "a")  # not "w": a held slot keeps the deadline its run wrote
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock.truncate(0)  # the last run's deadline is gone: until mark_slot writes this run's, the slot counts as the longest
             return lock
         except OSError:
             lock.close()
     return None
+
+
+def mark_slot(lock, secs):
+    """Write the time (epoch seconds) this run's slot may last until, so the runs that start next count what it may
+    still spend. A fresh slot gets the longest a run can last (the 1800 s cap and its kill grace) until its cut is known."""
+    lock.seek(0)
+    lock.truncate()
+    lock.write(str(time.time() + secs))
+    lock.flush()
 
 
 def slot_held(target, k=0):
@@ -1568,6 +1617,7 @@ def run_one(rundir, i, target, prompt_file, plan):
         if not lock:
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
+        mark_slot(lock, SLOT_MAX_RUN)  # at once: a run starting meanwhile must not count this one as spending nothing
         good, why = owner_ok(target, datetime.now(timezone.utc), plan["group"] == "work")  # re-read now: a chain step may start late
         if not good:
             lock.close()
@@ -1584,6 +1634,19 @@ def run_one(rundir, i, target, prompt_file, plan):
             env["DELEGATE_SHARED_OK"] = "1"
             if why.startswith("shared lapse"):  # its week lapses: the run may use the best model (delegate.sh, models.py)
                 env["DELEGATE_SHARED_LAPSE"] = "1"
+                own = lock.name
+                mins = lapse_minutes(why, committed_burn(target, own, time.time()))
+                if mins is not None:  # a run is not cut at the margin by the CLI: size its timeout so it ends there
+                    if mins < LAPSE_MIN_RUN:
+                        lock.close()
+                        return {"target": target, "ok": False, "secs": 0,
+                                "line": f"FAIL {target}: not started: the 5h window has room for {mins:.0f} min above the "
+                                        f"owner's margin, a run needs {LAPSE_MIN_RUN}"}
+                    cut = int(mins * 60)
+                    if re.fullmatch(r"[1-9][0-9]*", env.get("DELEGATE_TIMEOUT") or ""):
+                        cut = min(cut, int(env["DELEGATE_TIMEOUT"]))  # (delegate.sh rejects any other value itself)
+                    env["DELEGATE_TIMEOUT"] = str(cut)
+                    mark_slot(lock, cut + limits.lookup(limits.KNOBS["KILL_GRACE"])[0])
     start = time.time()
     out = f"{rundir}/{i}.md"
     with CHILD_LOCK:  # never start once the supervisor is stopping

@@ -31,12 +31,14 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   and a run may use the best model for its kind (Opus for reviews and audits), high effort, 30 minutes and $5. A reading
   within 15 minutes of the reset still takes no run. Still read-only and only on a personal machine, but up to 3 runs
   (`LAPSE_SLOTS`, see [limits.md](limits.md)) may hold the account at once while its 5h window has room (a second at 20%
-  left or more, a third at 35% or more on the reading taken as it starts). This limits how many start together; a
-  started run can still take the window below the 5% margin (Opus costs about 1% of the window a minute, up to 30).
-  Outside a lapse it stays one run at a time. `delegate run --lapse-only --target claude:personal2 ...` (for a scheduled
-  job) starts only in a lapse and otherwise exits 1 with `not started: not in a lapse (...)`; outside it the normal
-  owner-first rules apply. Knobs: `SHARED_LAPSE_HOURS`, `SHARED_LAPSE_KEEP_5H`, `LAPSE_SLOTS`, `LAPSE_SLOT_STEP`
-  (`delegate limits list`).
+  left or more, a third at 35% or more on the reading taken as it starts). A run is also cut so that it ends before the
+  window reaches the 5% margin: its timeout is the window room above the margin, less what the runs already going may
+  still spend (each writes its deadline into its slot file), divided by `LAPSE_BURN` (1.6% of the window a minute for
+  Opus), and with less than `LAPSE_MIN_RUN` (6) minutes of room it is not started (`not started: the 5h window has room
+  for N min`). The CLI itself stops nothing at the margin, so this timeout is the guard. Outside a lapse it stays one
+  run at a time. `delegate run --lapse-only --target claude:personal2 ...` (for a scheduled job) starts only in a lapse
+  and otherwise exits 1 with `not started: not in a lapse (...)`; outside it the normal owner-first rules apply. Knobs:
+  `SHARED_LAPSE_HOURS`, `SHARED_LAPSE_KEEP_5H`, `LAPSE_SLOTS`, `LAPSE_SLOT_STEP` (`delegate limits list`).
 - **Work content** goes second: personal projects get a shared account first, and work may use what they leave. It may
   start only while every weekly window's use, whoever spent it, is under the **work line**. The line is the work share
   of the front-loaded line: the share is zero at the start and rises roughly exponentially to all of it at the reset.

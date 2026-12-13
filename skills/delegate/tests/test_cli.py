@@ -398,6 +398,33 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal"])
         self.assertEqual(asked, ["claude:personal2"])
 
+    def test_a_run_counts_what_the_runs_already_going_may_still_spend(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        saved = b.HOME
+        self.addCleanup(setattr, b, "HOME", saved)
+        b.HOME = home
+        os.makedirs(f"{home}/.cache/delegate")
+        t = "claude:personal2"
+        a = cli.take_slot(t, 3)
+        a.write(str(1000.0 + 600))  # runs until t=1600
+        a.flush()
+        mine = cli.take_slot(t, 3)
+        cli.slot_held = self.saved[4]
+        self.assertEqual(cli.committed_burn(t, mine.name, 1000.0), cli.LAPSE_BURN * 10)  # 10 minutes still to go
+        self.assertEqual(cli.committed_burn(t, mine.name, 2000.0), 0.0)  # its deadline has passed
+        self.assertGreater(cli.committed_burn(t, a.name, 1000.0), cli.LAPSE_BURN * 30)  # mine has written none: the longest
+        a.close()
+        self.assertEqual(cli.committed_burn(t, mine.name, 1000.0), 0.0)  # released: not held, so not counted
+        cli.mark_slot(mine, cli.SLOT_MAX_RUN)  # a run that has only taken its slot counts at once, at its longest
+        other = cli.take_slot(t, 3)
+        self.assertGreater(cli.committed_burn(t, other.name, time.time()), cli.LAPSE_BURN * 30)  # 30+ minutes
+        other.close()
+        again = cli.take_slot(t, 3)  # just taken, deadline not yet written: counted at the longest, not at 0
+        self.assertGreater(cli.committed_burn(t, mine.name, time.time()), cli.LAPSE_BURN * 30)
+        again.close()
+        mine.close()
+
     def test_a_lapse_allows_more_runs_while_its_5h_window_has_room(self):
         lapse = lambda left: f"shared lapse: week 20% used, resets in 20h: use each 5h window down to 5% left [5h left {left}%]"
         self.assertEqual([cli.slots_allowed(lapse(x)) for x in (4, 19, 20, 34, 35, 90)], [1, 1, 2, 2, 3, 3])
@@ -2419,6 +2446,7 @@ case "$FAKE_MODE" in
   quota) echo "FAIL $1: You have hit your limit delegate: codex x exited 1" >&2; exit 1 ;;
   timeout) echo "FAIL $1: delegate: codex x exited 124" >&2; exit 1 ;;
   signin) echo "signin failed: $1 (ERROR: 401 Unauthorized)" >&2; exit 1 ;;
+  timeout_env) printf "VERDICT: timeout=${DELEGATE_TIMEOUT-unset}\\n" > "$out" ;;
   kind) printf "VERDICT: tier=${DELEGATE_TIER-unset} effort=${DELEGATE_EFFORT-unset}\\n" > "$out" ;;
   question) printf 'Shall I go ahead?\\n' > "$out" ;;
   silent) exit 3 ;;
@@ -2523,6 +2551,28 @@ esac
         self.assertTrue(res["line"].endswith("VERDICT: shared=1"), res["line"])
         self.assertTrue(lock.closed)
         self.assertEqual(reads, [t])
+
+    def test_a_lapse_run_is_cut_before_the_window_reaches_the_owners_margin(self):
+        t = "claude:personal2"
+        self.assertEqual(cli.lapse_minutes("shared lapse: x [5h left 13%]"), 5.0)  # (13 - 5) / 1.6
+        self.assertEqual(cli.lapse_minutes("shared lapse: x [5h left 45%]", 8.0), 20.0)  # another run may still spend 8%
+        self.assertIsNone(cli.lapse_minutes("shared lapse: no figure"))
+        for left, ran, timeout in ((13, False, None), (45, True, "1500")):
+            lock = open(f"{self.tmp}/slot", "w")
+            with unittest.mock.patch.object(b, "available", lambda t: True), \
+                    unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
+                    unittest.mock.patch.object(cli, "held_slots", lambda t: 1), \
+                    unittest.mock.patch.object(cli, "committed_burn", lambda t, own, now: 0.0), \
+                    unittest.mock.patch.object(cli, "owner_ok",
+                                               lambda t, now, work=False, left=left: (True, f"shared lapse: x [5h left {left}%]")):
+                res = self.run_one("timeout_env", t)
+            self.assertEqual(res["ok"], ran, res["line"])
+            if ran:
+                self.assertTrue(res["line"].endswith(f"VERDICT: timeout={timeout}"), res["line"])
+            else:
+                self.assertIn("room for 5 min above the owner's margin, a run needs 6", res["line"])
+                self.assertEqual(cli.fail_class(res["line"]), "shared")
+                self.assertTrue(lock.closed)
 
     def test_a_free_slot_does_not_start_a_run_the_window_has_no_room_for(self):
         t = "claude:personal2"
