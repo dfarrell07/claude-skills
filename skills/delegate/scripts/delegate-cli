@@ -1939,7 +1939,7 @@ def main():
         if not a.kind:
             die("--kind is required: what is this run for?\n"
                 + "\n".join(f"  {k:<7} {use}" for k, (_, _, use) in KINDS.items()))
-        if a.lapse_only and not (a.target and all(t in b.TARGETS and b.TARGETS[t].shared for t in a.target)):
+        if a.lapse_only and not (a.target and all(t not in b.TARGETS or b.TARGETS[t].shared for t in a.target)):
             die("--lapse-only needs --target naming only shared accounts (it refuses unless the account's week is lapsing)")
         if a.diverse and a.target:
             die("use --diverse or --target, not both")

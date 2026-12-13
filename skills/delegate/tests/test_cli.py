@@ -1702,6 +1702,11 @@ class Kinds(unittest.TestCase):
             self.assertEqual(p.returncode, 2, p.stderr)
             self.assertIn("--lapse-only needs --target naming only shared accounts", p.stderr)
 
+    def test_lapse_only_with_a_mistyped_target_says_unknown_target(self):
+        p = self.run_cli("run", "--group", "personal", "--kind", "audit", "--lapse-only", "--target", "claude:persnal2",
+                         "--prompt", "x")
+        self.assertIn("unknown target claude:persnal2", p.stderr)
+
     def test_a_run_needs_a_kind_and_the_error_says_what_each_is_for(self):
         p = self.run_cli("run", "--group", "personal", "--prompt", "x")
         self.assertEqual(p.returncode, 2)
