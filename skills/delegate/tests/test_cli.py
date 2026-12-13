@@ -2643,5 +2643,15 @@ class NudgeParts(NudgeFixture, unittest.TestCase):
         self.assertEqual(tight, "your claude:personal pool is blocked: 5h window at 5%, under the 25% floor")
 
 
+class OldPython(unittest.TestCase):
+    def test_python_3_9_gets_a_clear_message_not_a_traceback(self):
+        code = "import runpy, sys; sys.version_info = (3, 9, 6); runpy.run_path(sys.argv[1], run_name='__main__')"
+        r = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(SCRIPTS, "delegate-cli"), "group"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("needs python 3.10 or newer, found 3.9", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
