@@ -2005,7 +2005,10 @@ def account_advice(row, now):
     weeks = [] if isinstance(pools, str) else [p for p in pools if p.model is None and p.window == b.WEEK and p.reset]
     plans = [x for x in (b.plan(p, now) for p in weeks) if x]
     behind = max((x["line"] - x["used"] for x in plans if x["state"] == "behind"), default=0)
-    days = min(((p.reset - now).total_seconds() / 86400 for p in weeks), default=7.0)
+    days = max(0.0, min(((p.reset - now).total_seconds() / 86400 for p in weeks), default=7.0))
+    r = row["r"]
+    if not plans and v == "ok" and r and r > 1.1:  # a recorded weekly figure (no pools): the pace says how far behind
+        behind = min(30.0, (r - 1) * 30)
     urgency = round(min(1.0, behind / 30) * (1 + (1 - min(days, 7) / 7)) / 2, 2) if behind else 0.0
     lapse = row["why"].startswith("shared lapse")
     if b.TARGETS[t].shared:
@@ -2024,9 +2027,11 @@ def account_advice(row, now):
 
 def cmd_advice(argv):
     """Where work should go now, for a scheduler or any agent choosing what to do next: per account, how many more runs
-    to start, how urgent burn-down is, and the kind of prompt that fits. Read-only and cheap. Callers just submit work:
+    to start, how urgent burn-down is, and the kind of prompt that fits. Read-only: it never probes a shared account. Callers just submit work:
     `delegate run` still decides concurrency and refuses what the margin or window cannot take."""
     as_json = "--json" in argv
+    if [a for a in argv if a != "--json"]:
+        die("usage: delegate advice [--json]")
     now = datetime.now(timezone.utc)
     targets = b.here(list(dict.fromkeys(t for g in ("personal", "work") for t in b.group_targets(g))))
     out = [account_advice(r, now) for r in b.rows(targets, now)]
@@ -2083,7 +2088,7 @@ def cmd_used(argv):
             reset = (datetime.fromisoformat(a.resets) if "T" in a.resets else datetime.strptime(a.resets, "%Y-%m-%d"))
             reset = reset.astimezone() if reset.tzinfo is None else reset.astimezone(timezone.utc)
         except ValueError:
-            die("--resets takes YYYY-MM-DD (or an ISO time with its zone)")
+            die("--resets takes YYYY-MM-DD (or an ISO time, local unless it has a zone)")
         if a.week and not now < reset <= now + timedelta(days=7):
             die("--resets must be within the next 7 days for --week")
         if not a.week and (reset <= now or b.month_before(reset.astimezone()) > now):  # the month that ends then must be running

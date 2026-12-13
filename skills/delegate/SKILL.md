@@ -121,7 +121,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **Another person's accounts** (`*:personal2`): personal machines only, only for work content or content confirmed
   yours, read-only, and within caps that leave their owner room; their owner has given standing consent, so don't ask,
   and never set `AGENT_DATA_GROUP` yourself. **Concurrency is delegate's call, never yours or the user's:** parallelize
-  productive work by default (start every independent run; one at a time on a normal week, several in a lapse as the 5h
+  productive work by default (start every independent run the task needs; one at a time on a normal week, several in a lapse as the 5h
   window has room: references/accounts.md), and never ask the user whether to run N jobs, how fast, or how hard to
   burn an account. A refusal ("room for N min", "busy with another delegated run") is delegate pacing: wait and resubmit,
   don't ask. Delegate paces the shared one by itself, so don't ask about it or work it out: personal content uses it within its share of the
