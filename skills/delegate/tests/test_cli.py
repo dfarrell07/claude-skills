@@ -135,6 +135,26 @@ class Tokens(unittest.TestCase):
         self.assertIn("now", data)
         self.assertIn("verdict", data["accounts"][0])
 
+    def test_unmade_home_is_shown_when_machine_json_lists_the_account(self):
+        self.profile = "personal"
+        patcher = unittest.mock.patch.object(b, "machine_facts", lambda: {"profile": "personal", "personal2_accounts": ["agy"]})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.rs = [row("agy:personal2", "not set up (no agy login for this account)")]
+        out = self.output()
+        self.assertIn("agy:personal2", out)
+        self.assertIn("not set up", out)
+
+    def test_personal2_expected_needs_a_personal_machine_and_a_list(self):
+        for facts, tool, want in (({"profile": "personal", "personal2_accounts": ["agy"]}, "agy", True),
+                                  ({"profile": "personal", "personal2_accounts": ["agy"]}, "claude", False),
+                                  ({"profile": "personal"}, "agy", False),
+                                  ({"profile": "work", "personal2_accounts": ["agy"]}, "agy", False),
+                                  ({"profile": "personal", "personal2_accounts": "agy"}, "agy", False)):
+            with unittest.mock.patch.object(b, "machine_facts", lambda facts=facts: facts), \
+                    unittest.mock.patch.object(b, "machine_profile", lambda facts=facts: facts.get("profile")):
+                self.assertEqual(b.personal2_expected(tool), want, (facts, tool))
+
     def test_unmade_home_of_another_persons_account_is_left_out(self):
         self.profile = "personal"
         self.rs = [row("agy:personal2", "not set up (no agy login for this account)"),
@@ -213,7 +233,7 @@ class Pick(unittest.TestCase):
                 row("claude:personal2", "unread: x"), row("agy:personal2", "unread: x")]
         b.rows = lambda targets, now, *a, **k: asked.extend(targets) or [r for r in rows if r["target"] in targets]
         self.assertEqual(cli.pick("personal", 0, NOW, skip={"codex:personal"})[0], ["agy:personal"])
-        self.assertEqual(sorted(set(asked)), ["agy-claude:personal", "agy:personal", "claude:personal2"])
+        self.assertEqual(sorted(set(asked)), ["agy-claude:personal", "agy:personal", "agy:personal2", "claude:personal2"])
         del asked[:]
         self.assertEqual(cli.pick("personal", 0, NOW, exclude_agy=True, exclude_shared=True)[0], ["codex:personal"])
         self.assertEqual(sorted(set(asked)), ["codex:personal"])
@@ -451,9 +471,28 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal"] * 3)
         self.assertEqual(calls, [])
 
-    def test_agy_personal2_only_when_named(self):
-        self.readings([row("agy:personal", r=2), row("agy:personal2", r=0.1)])
-        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal"])
+    def test_agy_personal2_is_a_personal_target_when_it_has_room_and_no_run_holds_it(self):
+        b.machine_profile = lambda: "personal"
+        self.readings([row("agy:personal", "blocked"), row("agy:personal2", r=0.1)])
+        with unittest.mock.patch.object(cli, "held_slots", lambda t: 0):
+            self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal2"])
+        with unittest.mock.patch.object(cli, "held_slots", lambda t: 1):  # a run holds its one slot: skipped now, not failed after
+            got, notes = cli.pick("personal", 0, NOW)
+        self.assertEqual(got, [])
+        self.assertTrue(any("agy:personal2: busy" in n for n in notes), notes)
+
+    def test_a_panel_never_repeats_agy_personal2_and_a_held_hold_is_not_picked(self):
+        b.machine_profile = lambda: "personal"
+        self.readings([row("agy:personal2", r=0.1)])
+        with unittest.mock.patch.object(cli, "held_slots", lambda t: 0):
+            self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal2"])  # one run, not three on one slot
+        self.readings([row("agy:personal2", "hold", 0.5, "behind")])
+        with unittest.mock.patch.object(cli, "held_slots", lambda t: 1):
+            self.assertEqual(cli.pick("personal", 0, NOW)[0], [])
+
+    def test_work_content_never_goes_to_agy_personal2(self):
+        self.assertNotIn("agy:personal2", b.group_targets("work"))
+        self.assertIn("agy:personal2", b.group_targets("personal"))
 
     def test_hold_only_when_nothing_else_and_once(self):
         self.readings([row("agy:personal", "blocked"), row("codex:personal", "hold", 0.5, "behind")])
@@ -1970,8 +2009,7 @@ class Advice(unittest.TestCase):
         self.assertGreater(a["urgency"], 0)
 
     def test_pick_applies_the_run_guards_for_another_persons_accounts(self):
-        # a scheduler's pick must not hand out what `run` refuses: agy:personal2 (named only) and, for a guessed group, any
-        # of another person's accounts
+        # a scheduler's pick must not hand out what `run` refuses: for a guessed group, any of another person's accounts
         rows = [self.week_row("agy:personal2", "ok", 20, 2), self.week_row("claude:personal2", "ok", 20, 2)]
         def picked(note):
             out = io.StringIO()
@@ -1982,7 +2020,7 @@ class Advice(unittest.TestCase):
                     contextlib.redirect_stdout(out):
                 cli.cmd_pick(["--group", "personal", "--kind", "review", "--json"])
             return json.loads(out.getvalue())
-        self.assertEqual(picked(None)["target"], "claude:personal2", "confirmed content: not agy:personal2, which is named only")
+        self.assertIn(picked(None)["target"], ("claude:personal2", "agy:personal2"), "confirmed content: another person's account")
         self.assertEqual(picked(cli.LEFT_OUT)["action"], "skip", "guessed group: no other person's account")
 
     def pick_json(self, rows, tiers, *args, group="personal", asked=None):

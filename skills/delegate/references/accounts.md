@@ -6,15 +6,16 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
 
 - **Another person's accounts** (`*:personal2`) exist only on personal machines: laptop-setup records the machine's
   `profile` in `~/.local/share/laptop-setup/machine.json`, and anything but `personal` counts as a work machine, where
-  `budget` hides them and `run` refuses them. Both follow the owner-first rule below; `agy:personal2` runs only when
-  named with `--target`. Their owner has given standing consent for agents to use them within these caps: don't ask.
-  They take only work content (the shared account alone) or content confirmed yours: a `personal_owners` repository
-  that is not a fork of anyone else's, a
-  session started with `AGENT_DATA_GROUP=personal` (except in a repository nobody owns), or `--group personal`
-  outside any repository with remotes, for a prompt that names no repository's files (for those, run from inside
-  that repository so its remotes decide). In any other repository (an upstream project, a work one whose org isn't in
-  `work_orgs`), personal runs use your own accounts only. Never set `AGENT_DATA_GROUP` yourself: only whoever started
-  the session sets it.
+  `budget` hides them and `run` refuses them. Both follow the owner-first rule below; `agy:personal2` takes personal
+  content only, never work content. A personal2 account whose home is missing here is hidden, unless machine.json lists
+  its tool in `personal2_accounts` (laptop-setup writes it): then `budget` shows it as "not set up". Their owner has
+  given standing consent for agents to use them within these caps: don't ask. They take only work content (the shared
+  account alone) or content confirmed yours: a `personal_owners` repository that is not a fork of anyone else's, a
+  session started with `AGENT_DATA_GROUP=personal` (except in a repository nobody owns), or `--group personal` outside
+  any repository with remotes, for a prompt that names no repository's files (for those, run from inside that repository
+  so its remotes decide). In any other repository (an upstream project, a work one whose org isn't in `work_orgs`),
+  personal runs use your own accounts only. Never set `AGENT_DATA_GROUP` yourself: only whoever started the session sets
+  it.
 - **The shared account** (`claude:personal2`) is read and used only when a run is about to start. Its week is paced
   on a **front-loaded line**: use is spread over the week from the first hour, the rate falling off roughly
   logarithmically as the reset nears (about 28% of the week after day one, 47% after day two, 68% by mid-week, 92%
@@ -51,7 +52,7 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   could (about 13% on Tuesday, 50% on Thursday for a Monday reset) and still ends near 60%; sooner when a weekend
   falls before its reset. A week within 15 minutes of its reset takes no shared
   run. It never passes 75%: the owner keeps the rest. A week personal use keeps on its line stays above the work line
-  and work never touches it. Never on a work machine, never `agy:personal2`.
+  and work never touches it. Never on a work machine; work content never goes to `agy:personal2`.
 - **Spare**: `spare` means tried first, for a single run ahead of the work accounts too, and in the Claude slot of a
   panel: while the week is behind the work line, or, for personal content, behind the front-loaded line. `--write`
   never goes there; a high-effort run gives it no priority, though it may fill a slot nothing else can, at its own
