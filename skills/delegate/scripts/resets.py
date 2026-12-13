@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Usage-limit resets: declare the ones an account holds, and say when each is worth using.
+
+A limit reset is a gift from the provider that expires: Anthropic's "Reset for free" button (Settings > Usage on the
+web, desktop or mobile; not Claude Code, no API) refills one limit at once and the account's usual reset day and time
+stay as they are. Three kinds exist:
+  5h      refills the 5h session window.
+  weekly  refills the weekly limit (usage back to zero; the weekly reset keeps its day and time).
+  fable   gives back the weekly usage spent on Fable models (usage on other models stays) and refills the 5h window.
+Nothing reads a reset's existence from the provider, so they are declared here (`delegate resets add`), and a click is a
+person's (or a browser session's): this module only computes when one is worth it. See references/resets.md.
+
+Usage: resets.py list [--json] | add TARGET KIND EXPIRES [COUNT] | used TARGET KIND | remove TARGET [KIND]
+       | advice [TARGET] [--fresh] [--json] [--click-only]
+"""
+import json
+import math
+import os
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from limits import knob  # noqa: E402
+
+KINDS = ("5h", "weekly", "fable")
+H5 = timedelta(hours=5)
+
+RESET_WINDOW_WEEK = knob("RESET_WINDOW_WEEK", 8.0, 1.0, 30.0,
+    "percent of a week one full 5h window spends (measured 6 to 10 on Opus; plan figure 15)")
+RESET_5H_BELOW = knob("RESET_5H_BELOW", 10, 5, 50, "5h reset: worth a click when the window has this percent left or less")
+RESET_MIN_GAIN_H = knob("RESET_MIN_GAIN_H", 1.5, 0.5, 5.0,
+    "5h reset: not worth a click with less than this many hours left in the window")
+RESET_WEEKLY_BELOW = knob("RESET_WEEKLY_BELOW", 10, 1, 50, "weekly reset: worth a click when the week has this percent left or less")
+RESET_FABLE_BELOW = knob("RESET_FABLE_BELOW", 10, 1, 50,
+    "Fable reset: worth a click when the Fable share has this percent left or less")
+RESET_FABLE_CAP = knob("RESET_FABLE_CAP", 50, 10, 100, "percent of a week the Fable share may spend (Anthropic: up to 50%)")
+RESET_LAST_H = knob("RESET_LAST_H", 1.5, 0.25, 12.0, "hours before a reset expires that it is used whatever else holds")
+RESET_LAPSE_HOURS = knob("RESET_LAPSE_HOURS", 72, 0, 168,
+    "another person's account: a reset expiring within this many hours is a lapse")
+
+
+def path():
+    return os.environ.get("DELEGATE_RESETS_FILE") or os.path.expanduser("~/.config/delegate/resets.json")
+
+
+def parse_time(s):
+    t = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError("a time needs its zone: 2026-12-16T07:59:00Z or +00:00 form")
+    return t.astimezone(timezone.utc)
+
+
+def load():
+    """[{target, kind, expires (aware UTC), count}]; a missing or broken file is no resets (named once on stderr)."""
+    try:
+        with open(path()) as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        print(f"delegate: ignoring {path()}: {e}", file=sys.stderr)
+        return []
+    out = []
+    for e in raw if isinstance(raw, list) else []:
+        try:
+            if e["kind"] not in KINDS or not isinstance(e["target"], str) or int(e["count"]) < 1:
+                continue
+            out.append({"target": e["target"], "kind": e["kind"], "expires": parse_time(e["expires"]), "count": int(e["count"])})
+        except (KeyError, ValueError, TypeError):
+            continue
+    return out
+
+
+def save(entries):
+    p = path()
+    os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix=".resets.")
+    with os.fdopen(fd, "w") as f:
+        json.dump([{**e, "expires": e["expires"].strftime("%Y-%m-%dT%H:%M:%SZ")} for e in entries], f, indent=1)
+        f.write("\n")
+    os.replace(tmp, p)
+
+
+def active(entries, target, now):
+    return sorted((e for e in entries if e["target"] == target and e["expires"] > now), key=lambda e: e["expires"])
+
+
+def lapse_until(target, now, entries=None):
+    """The soonest expiry of a declared reset of this target within RESET_LAPSE_HOURS, else None: until then the
+    account's windows are worth using down to the margin (shared_assess)."""
+    for e in active(load() if entries is None else entries, target, now):
+        if e["expires"] - now <= timedelta(hours=RESET_LAPSE_HOURS):
+            return e["expires"]
+    return None
+
+
+# ---- advice (pure: pools and now in, lines out) ----
+
+def hours(td):
+    return td.total_seconds() / 3600
+
+
+def pick(pools, now):
+    """(5h, week, fable) pools of the account as they stand now, any None when not read."""
+    def fresh(p):
+        if p.reset and p.reset <= now:  # a reading from before its reset: a full, unstarted pool
+            return type(p)(p.name, 100.0, p.window, now + p.window, p.model)
+        return p
+    pools = [fresh(p) for p in pools]
+    s5 = next((p for p in pools if p.window <= H5 and p.model is None), None)
+    week = next((p for p in pools if p.window > H5 and p.model is None and p.window >= timedelta(days=6)), None)
+    fable = next((p for p in pools if p.model == "fable"), None)
+    return s5, week, fable
+
+
+def week_deficits(week, until_exp, now):
+    """How many percent of a week the windows before `until_exp` could spend beyond what the weekly limit holds, per
+    weekly segment: [now to the weekly reset (or expiry), after it]. Each deficit above 100 needs one more weekly reset."""
+    w = RESET_WINDOW_WEEK
+    to_reset = min(week.reset - now, until_exp - now) if week.reset else until_exp - now
+    first = max(0.0, hours(to_reset) / 5 * w - week.left)
+    after = max(0.0, hours(until_exp - now - to_reset) / 5 * w - 100.0) if week.reset and week.reset < until_exp else 0.0
+    return first, after
+
+
+def one(e, pools, now):
+    """Advice for one entry: {kind, expires, count, action: click|wait|skip, gain (percent of a week), text}."""
+    s5, week, fable = pick(pools, now)
+    left_h = hours(e["expires"] - now)
+    base = {"kind": e["kind"], "expires": e["expires"], "count": e["count"], "gain": 0.0}
+    w = RESET_WINDOW_WEEK
+
+    def out(action, text, gain=0.0):
+        return {**base, "action": action, "gain": round(gain, 1), "text": text}
+
+    if e["kind"] in ("5h", "fable"):
+        if s5 is None:
+            return out("wait", "no 5h reading")
+        to_reset = hours(s5.reset - now) if s5.reset else 0.0
+        room = week.left if week else 100.0  # a refilled window can only be spent while the week has room
+        gain = min(w, room) * (100 - s5.left) / 100
+        if e["kind"] == "fable":
+            if fable is None:
+                return out("wait", "no Fable meter in the reading: use it when Fable answers with its limit")
+            refund = (100 - fable.left) / 100 * RESET_FABLE_CAP
+            gain += refund
+            if fable.left > RESET_FABLE_BELOW and left_h > RESET_LAST_H:
+                return out("wait", f"Fable share {fable.left:.0f}% left: wait until it is at {RESET_FABLE_BELOW}% (a click gives "
+                           f"back {refund:.0f}% of the week and refills the 5h window)")
+            return out("click", f"click a Fable reset: Fable share {fable.left:.0f}% left, gives back about {refund:.0f}% of the week "
+                       f"and refills the 5h window", gain)
+        if left_h <= RESET_LAST_H and s5.left < 100:
+            return out("click", f"last chance, it expires in {left_h:.1f}h: click a 5h reset now (window {s5.left:.0f}% left)", gain)
+        if room < 5 + w * (100 - s5.left) / 100:
+            return out("skip", f"week has {room:.0f}% left: a refilled window would run into the weekly limit; use a weekly "
+                       "reset first")
+        if s5.left <= RESET_5H_BELOW and to_reset >= RESET_MIN_GAIN_H:
+            return out("click", f"click a 5h reset now: the window has {s5.left:.0f}% left and {to_reset:.1f}h to its reset, "
+                       f"worth about {gain:.1f}% of the week", gain)
+        why = (f"window {s5.left:.0f}% left" if s5.left > RESET_5H_BELOW else
+               f"only {to_reset:.1f}h left in the window")
+        return out("wait", f"wait: {why}; click when it has {RESET_5H_BELOW}% left or less and {RESET_MIN_GAIN_H:g}h or more to go")
+    # weekly
+    if week is None:
+        return out("wait", "no weekly reading")
+    first, after = week_deficits(week, e["expires"], now)
+    if first <= 0:
+        return out("skip", f"not needed now: the week's {week.left:.0f}% covers every window until it resets or this expires "
+                   f"({RESET_WINDOW_WEEK:g}% of a week a window)")
+    if week.left <= RESET_WEEKLY_BELOW or left_h <= RESET_LAST_H:
+        return out("click", f"click a weekly reset: the week has {week.left:.0f}% left and the windows before the weekly "
+                   f"reset or expiry could spend {first + week.left:.0f}%", min(100.0, first))
+    return out("wait", f"wait until the week has {RESET_WEEKLY_BELOW}% left (now {week.left:.0f}%); then a click is worth "
+               f"{min(100.0, first):.0f}% of a week")
+
+
+def advice(target, pools, now, entries=None):
+    """One advice dict per active reset of the target (soonest expiry first); extra weekly resets beyond what the
+    windows can spend are marked skip."""
+    out, spare_weekly = [], None
+    s5, week, fable = pick(pools, now)
+    for e in active(load() if entries is None else entries, target, now):
+        for _ in range(e["count"] if e["kind"] == "weekly" else 1):
+            a = one(e, pools, now)
+            if e["kind"] == "weekly" and week is not None:
+                first, after = week_deficits(week, e["expires"], now)
+                useful = math.ceil(first / 100) + math.ceil(after / 100)
+                used = sum(1 for x in out if x["kind"] == "weekly" and x["expires"] == e["expires"])
+                if used >= useful:
+                    a = {**a, "action": "skip", "gain": 0.0, "text": "not worth a click: the windows before it expires "
+                         f"cannot spend more than the week plus {useful} refill(s)"}
+            out.append(a)
+    return out
+
+
+# ---- command line ----
+
+def fmt_entry(e, now):
+    d = e["expires"] - now
+    return f"{e['target']:<17} {e['kind']:<7} x{e['count']}  expires {e['expires']:%Y-%m-%dT%H:%MZ} (in {d.days}d{d.seconds // 3600:02d}h)"
+
+
+def main(argv):
+    now = datetime.now(timezone.utc)
+    args = list(argv)
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    cmd, rest = args[0], args[1:]
+    if cmd == "list":
+        entries = load()
+        if "--json" in rest:
+            print(json.dumps([{**e, "expires": e["expires"].isoformat()} for e in entries], indent=1))
+        else:
+            for e in sorted(entries, key=lambda e: e["expires"]):
+                print(fmt_entry(e, now) + ("" if e["expires"] > now else "  (expired)"))
+            if not entries:
+                print("no resets declared (delegate resets add TARGET KIND EXPIRES [COUNT])")
+        return 0
+    if cmd == "add":
+        if len(rest) not in (3, 4):
+            sys.exit("usage: delegate resets add TARGET KIND EXPIRES [COUNT]  (KIND: 5h|weekly|fable; EXPIRES with its zone)")
+        target, kind, exp = rest[:3]
+        try:
+            n = int(rest[3]) if len(rest) == 4 else 1
+            when = parse_time(exp)
+            if kind not in KINDS or n < 1 or n > 20:
+                raise ValueError(f"KIND is one of {', '.join(KINDS)}; COUNT 1 to 20")
+            import budget
+            if target not in budget.TARGETS:
+                raise ValueError(f"unknown target {target}")
+        except ValueError as e:
+            sys.exit(f"delegate resets: {e}")
+        entries = load()
+        for e in entries:
+            if (e["target"], e["kind"], e["expires"]) == (target, kind, when):
+                e["count"] = n
+                break
+        else:
+            entries.append({"target": target, "kind": kind, "expires": when, "count": n})
+        save(entries)
+        print(f"ok: {target} {kind} x{n} expires {when:%Y-%m-%dT%H:%MZ}")
+        return 0
+    if cmd in ("used", "remove"):
+        if not rest or (cmd == "used" and len(rest) != 2):
+            sys.exit(f"usage: delegate resets {'used TARGET KIND' if cmd == 'used' else 'remove TARGET [KIND]'}")
+        entries, left = load(), []
+        done = False
+        for e in sorted(entries, key=lambda e: e["expires"]):
+            hit = e["target"] == rest[0] and (len(rest) < 2 or e["kind"] == rest[1])
+            if hit and cmd == "used" and not done and e["expires"] > now:
+                done = True
+                if e["count"] > 1:
+                    left.append({**e, "count": e["count"] - 1})
+            elif not (hit and cmd == "remove"):
+                left.append(e)
+        if cmd == "used" and not done:
+            sys.exit(f"delegate resets: no unexpired {rest[0]} {rest[1]} reset declared")
+        save(left)
+        print("ok")
+        return 0
+    if cmd == "advice":
+        import budget
+        flags = {a for a in rest if a.startswith("--")}
+        targets = [a for a in rest if not a.startswith("--")] or sorted({e["target"] for e in load()})
+        res = []
+        for t in targets:
+            if t not in budget.TARGETS:
+                sys.exit(f"delegate resets: unknown target {t}")
+            if not budget.available(t) or not active(load(), t, now):
+                continue
+            pools, _ = budget.readings([t], now, "--fresh" in flags)[t]
+            if isinstance(pools, str):
+                res.append({"target": t, "kind": "-", "action": "wait", "text": f"no reading: {pools}", "gain": 0.0,
+                            "count": 0, "expires": None})
+                continue
+            res += [{"target": t, **a} for a in advice(t, pools, now)]
+        if "--click-only" in flags:
+            res = [a for a in res if a["action"] == "click"]
+        if "--json" in flags:
+            print(json.dumps([{**a, "expires": a["expires"] and a["expires"].isoformat()} for a in res], indent=1))
+        else:
+            for a in res:
+                exp = f" (expires in {hours(a['expires'] - now):.0f}h)" if a["expires"] else ""
+                print(f"{a['action']:<5} {a['target']} {a['kind']}{exp}: {a['text']}")
+        return 0
+    sys.exit(f"delegate resets: unknown command {cmd} (list, add, used, remove, advice)")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

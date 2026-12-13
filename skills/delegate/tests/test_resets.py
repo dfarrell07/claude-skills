@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Usage-limit resets: the declared file, the advice, and the lapse they cause on another person's account."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(HERE, "..", "scripts")
+sys.path.insert(0, SCRIPTS)
+for k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:
+    del os.environ[k]
+os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
+import budget as b  # noqa: E402
+import resets as r  # noqa: E402
+
+NOW = datetime(2026, 12, 13, 16, 40, tzinfo=timezone.utc)
+EXP = datetime(2026, 12, 16, 7, 59, tzinfo=timezone.utc)
+WEEK_RESET = datetime(2026, 12, 14, 4, 0, tzinfo=timezone.utc)
+T = "claude:personal2"
+
+
+def pools(left5=8, week=65, reset5=timedelta(hours=4, minutes=50), week_reset=WEEK_RESET, fable=None):
+    ps = [b.Pool("session 5h", left5, b.H5, NOW + reset5), b.Pool("week", week, b.WEEK, week_reset)]
+    if fable is not None:
+        ps.append(b.Pool("week fable", fable, b.WEEK, week_reset, "fable"))
+    return ps
+
+
+def entry(kind, count=1, exp=EXP):
+    return {"target": T, "kind": kind, "expires": exp, "count": count}
+
+
+class Store(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp)
+        self.file = f"{self.tmp}/resets.json"
+        os.environ["DELEGATE_RESETS_FILE"] = self.file
+        self.addCleanup(os.environ.pop, "DELEGATE_RESETS_FILE")
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "resets", *args],
+                              capture_output=True, text=True, env={**os.environ})
+
+    def test_add_list_used_remove(self):
+        self.assertEqual(self.run_cli("add", T, "weekly", "2026-12-16T07:59:00Z", "3").returncode, 0)
+        self.assertEqual(self.run_cli("add", T, "5h", "2026-12-16T07:59:00-08:00").returncode, 0)  # a zone, any form
+        got = {(e["kind"], e["count"]) for e in r.load()}
+        self.assertEqual(got, {("weekly", 3), ("5h", 1)})
+        self.assertEqual(self.run_cli("used", T, "weekly").returncode, 0)
+        self.assertEqual([e["count"] for e in r.load() if e["kind"] == "weekly"], [2])
+        self.assertEqual(self.run_cli("used", T, "5h").returncode, 0)  # the last one: the entry goes
+        self.assertEqual([e["kind"] for e in r.load()], ["weekly"])
+        self.assertEqual(self.run_cli("remove", T).returncode, 0)
+        self.assertEqual(r.load(), [])
+
+    def test_bad_input_is_refused_and_a_broken_file_is_no_resets(self):
+        for args in (("add", T, "monthly", "2026-12-16T07:59:00Z"), ("add", T, "5h", "2026-12-16T07:59:00"),
+                     ("add", "claude:nobody", "5h", "2026-12-16T07:59:00Z"), ("add", T, "5h", "x"),
+                     ("add", T, "5h", "2026-12-16T07:59:00Z", "0"), ("used", T, "5h")):
+            p = self.run_cli(*args)
+            self.assertNotEqual(p.returncode, 0, args)
+            self.assertNotIn("Traceback", p.stderr, args)
+        with open(self.file, "w") as f:
+            f.write("{not json")
+        self.assertEqual(r.load(), [])
+
+    def test_the_cli_is_refused_inside_a_delegated_run(self):
+        p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "resets", "list"],
+                           capture_output=True, text=True, env={**os.environ, "DELEGATE_DEPTH": "1"})
+        self.assertNotEqual(p.returncode, 0)
+
+    def test_expired_entries_are_not_active_and_lapse_until_is_the_soonest(self):
+        es = [entry("5h", exp=NOW - timedelta(hours=1)), entry("weekly", exp=NOW + timedelta(hours=60)),
+              entry("5h", exp=NOW + timedelta(hours=100))]
+        self.assertEqual(len(r.active(es, T, NOW)), 2)
+        self.assertEqual(r.lapse_until(T, NOW, es), NOW + timedelta(hours=60))
+        self.assertIsNone(r.lapse_until(T, NOW, [entry("5h", exp=NOW + timedelta(hours=100))]))  # beyond RESET_LAPSE_HOURS
+        self.assertIsNone(r.lapse_until("claude:personal", NOW, es))
+
+
+class Advice(unittest.TestCase):
+    def go(self, kind, ps, count=1, exp=EXP, now=NOW):
+        return r.advice(T, ps, now, [entry(kind, count, exp)])
+
+    def test_a_5h_reset_is_clicked_when_the_window_is_nearly_spent_with_hours_to_go(self):
+        a = self.go("5h", pools())[0]
+        self.assertEqual(a["action"], "click")
+        self.assertAlmostEqual(a["gain"], r.RESET_WINDOW_WEEK * 0.92, places=1)
+
+    def test_a_5h_reset_waits_while_the_window_has_room_and_when_its_reset_is_near(self):
+        self.assertEqual(self.go("5h", pools(left5=60))[0]["action"], "wait")
+        self.assertEqual(self.go("5h", pools(left5=5, reset5=timedelta(minutes=40)))[0]["action"], "wait")
+
+    def test_a_5h_reset_expiring_is_used_in_its_last_hours(self):
+        a = self.go("5h", pools(left5=50, reset5=timedelta(hours=1)), exp=NOW + timedelta(hours=1))[0]
+        self.assertEqual(a["action"], "click")
+        self.assertIn("last chance", a["text"])
+
+    def test_a_5h_reset_is_skipped_while_the_weekly_limit_would_stop_the_window(self):
+        a = self.go("5h", pools(week=6))[0]
+        self.assertEqual(a["action"], "skip")
+
+    def test_weekly_resets_the_windows_cannot_spend_are_skipped(self):
+        # 65% left, the weekly reset in 11h20m, expiry in 63h: windows spend about 8 * 12.7 = 101% in all, far under 65 + 100
+        out = self.go("weekly", pools(), count=3)
+        self.assertEqual([a["action"] for a in out], ["skip"] * 3)
+        self.assertEqual(out[0]["gain"], 0.0)
+
+    def test_a_weekly_reset_is_worth_a_click_only_when_the_week_runs_out_before_the_windows_do(self):
+        # no weekly reset before expiry (it is 6 days away), 4% left, 40h to go: 8 windows * 8% = 64% > 4%
+        far = NOW + timedelta(days=6)
+        out = r.advice(T, pools(week=4, week_reset=far), NOW, [entry("weekly", 3, NOW + timedelta(hours=40))])
+        self.assertEqual([a["action"] for a in out], ["click", "skip", "skip"])  # one refill covers it; the rest are surplus
+        self.assertGreater(out[0]["gain"], 50)
+        wait = r.advice(T, pools(week=40, week_reset=far), NOW, [entry("weekly", 1, NOW + timedelta(hours=40))])
+        self.assertEqual(wait[0]["action"], "wait")  # 40% left: wait until it is at RESET_WEEKLY_BELOW
+
+    def test_a_fable_reset_needs_the_fable_meter_and_gives_back_what_was_spent(self):
+        self.assertEqual(self.go("fable", pools())[0]["action"], "wait")  # no Fable meter in the reading
+        a = self.go("fable", pools(fable=5, left5=30))[0]
+        self.assertEqual(a["action"], "click")
+        self.assertGreater(a["gain"], r.RESET_FABLE_CAP * 0.9)  # the refund (95% of a 50% share) plus a window
+        self.assertEqual(self.go("fable", pools(fable=70))[0]["action"], "wait")
+
+    def test_a_reading_from_before_its_reset_counts_as_a_full_pool(self):
+        old = pools(left5=2, reset5=-timedelta(minutes=5))  # the 5h window already reset: 100% left again
+        self.assertEqual(self.go("5h", old)[0]["action"], "wait")
+
+
+class Lapse(unittest.TestCase):
+    def test_a_declared_reset_puts_the_account_in_lapse_mode_with_the_5h_margin(self):
+        week = datetime(2026, 12, 19, tzinfo=timezone.utc)  # the week itself does not lapse for days
+        ps = [b.Pool("session 5h", 60, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 70, b.WEEK, week)]
+        self.assertFalse(b.shared_assess(ps, NOW)[2].startswith("shared lapse"))
+        verdict, _, why = b.shared_assess(ps, NOW, reset_lapse=NOW + timedelta(hours=60))
+        self.assertEqual(verdict, "spare")
+        self.assertTrue(why.startswith("shared lapse"), why)
+        self.assertIn("usage reset expires in", why)
+        self.assertIn("[5h left 60%]", why)
+        low = [b.Pool("session 5h", 4, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 70, b.WEEK, week)]
+        self.assertEqual(b.shared_assess(low, NOW, reset_lapse=NOW + timedelta(hours=60))[0], "blocked")  # the margin holds
+
+
+if __name__ == "__main__":
+    unittest.main()

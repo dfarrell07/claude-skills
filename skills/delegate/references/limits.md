@@ -51,6 +51,14 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `PLAN_BAND` | 5 | 0..50 | points either side of the pacing line that still count as on it |
 | `PROBE_TIMEOUT` | 45 | 5..300 | seconds a Claude usage probe may take before the account reads as not answering |
 | `RATIO_HALVE_AT` | 300 | 20..100000 | learned usage sums halve past this, so a plan change shows within a few windows |
+| `RESET_5H_BELOW` | 10 | 5..50 | 5h reset: worth a click when the window has this percent left or less |
+| `RESET_FABLE_BELOW` | 10 | 1..50 | Fable reset: worth a click when the Fable share has this percent left or less |
+| `RESET_FABLE_CAP` | 50 | 10..100 | percent of a week the Fable share may spend (Anthropic: up to 50%) |
+| `RESET_LAPSE_HOURS` | 72 | 0..168 | another person's account: a reset expiring within this many hours is a lapse |
+| `RESET_LAST_H` | 1.5 | 0.25..12.0 | hours before a reset expires that it is used whatever else holds |
+| `RESET_MIN_GAIN_H` | 1.5 | 0.5..5.0 | 5h reset: not worth a click with less than this many hours left in the window |
+| `RESET_WEEKLY_BELOW` | 10 | 1..50 | weekly reset: worth a click when the week has this percent left or less |
+| `RESET_WINDOW_WEEK` | 8.0 | 1.0..30.0 | percent of a week one full 5h window spends (measured 6 to 10 on Opus; plan figure 15) |
 | `SHARED_5H_MAX_USED` | 20 | 0..95 | percent of a 5h window used above which the owner of a shared account is taken to be working |
 | `SHARED_5H_SPARE_USED` | 60 | 0..95 | percent of a 5h window up to which a spare run on a shared account may start |
 | `SHARED_FEASIBLE` | 1.25 | 0.5..5.0 | catch-up line: keep what is left within this many times what the working hours can spend |

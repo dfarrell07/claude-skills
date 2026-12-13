@@ -119,6 +119,7 @@ def load_all():
         sys.path.insert(0, here)
     import budget  # noqa: F401
     import models  # noqa: F401
+    import resets  # noqa: F401
     import importlib.machinery
     import importlib.util
     loader = importlib.machinery.SourceFileLoader("delegate_cli_limits", os.path.join(here, "delegate-cli"))

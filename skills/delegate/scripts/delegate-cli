@@ -44,6 +44,10 @@ delegate: hand a self-contained task to agents on other models and accounts.
       Every account this machine should use: tokens left in each window and when each resets; warns about any that
       should be logged in here and aren't.
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
+  delegate resets list [--json] | add TARGET 5h|weekly|fable EXPIRES [COUNT] | used TARGET KIND | remove TARGET [KIND]
+  delegate resets advice [TARGET] [--fresh] [--click-only] [--json]
+      Usage-limit resets an account holds (declared: nothing reads them): click, wait or skip for each, and a declared
+      reset about to expire counts as a lapse on another person's account. Delegate never clicks. references/resets.md
   delegate limits list [--json] | get NAME | set NAME VALUE | reset NAME
       The tunable limits (runs at once on a lapsing account, pacing lines, timeouts, dollar caps, cache lifetimes):
       value, default, allowed range and where the value came from. `set` writes ~/.config/delegate/limits.json (refused
@@ -2044,6 +2048,11 @@ def main():
         if nested():
             die("not available inside a delegated run")
         sys.exit(limits.main(rest))
+    elif cmd == "resets":
+        if nested():
+            die("not available inside a delegated run")
+        import resets
+        sys.exit(resets.main(rest))
     elif cmd == "models":
         if nested():
             die("not available inside a delegated run")
