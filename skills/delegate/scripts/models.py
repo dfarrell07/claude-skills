@@ -33,15 +33,20 @@ from contextlib import contextmanager
 sys.dont_write_bytecode = True  # no __pycache__ in the skill's directory
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import budget  # noqa: E402
+from limits import knob  # noqa: E402
 
 HOME = os.path.expanduser("~")
 STATE = f"{HOME}/.cache/delegate/models.json"
-LIST_TTL = 6 * 3600  # seconds a model list is reused
-FAIL_TTL = 600  # seconds before a failed listing is tried again
-LIST_TIMEOUT = 10
+LIST_TTL = knob("LIST_TTL", 6 * 3600, 60, 604800,
+    "seconds a model list is reused")  # seconds a model list is reused
+FAIL_TTL = knob("FAIL_TTL", 600, 10, 86400,
+    "seconds before a failed model listing is tried again")  # seconds before a failed listing is tried again
+LIST_TIMEOUT = knob("LIST_TIMEOUT", 10, 2, 120,
+    "seconds a model listing may take")
 DENY_DAYS = 7
 NEW_DAYS = 7
-MAX = 2  # newest listed models per run (each refusal costs up to about 25 s)
+MAX = knob("MAX", 2, 1, 10,
+    "newest listed models tried per run (each refusal costs up to about 25 s)")  # newest listed models per run (each refusal costs up to about 25 s)
 
 CLAUDE = {"personal": ["sonnet"], "personal2": ["sonnet"], "work": ["sonnet", "haiku"]}  # legacy (no kind) order
 TIERS = ["cheap", "balanced", "top"]  # low to high

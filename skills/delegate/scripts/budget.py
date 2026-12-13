@@ -24,6 +24,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I does not add the script's directory
+from limits import knob  # noqa: E402
+
 HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.abspath(__file__))
 H5, DAY, WEEK = timedelta(hours=5), timedelta(days=1), timedelta(days=7)
@@ -113,41 +116,56 @@ def here(targets):
 # first. Personal content may use it while its owner is idle and inside a share that follows that line. Work content may
 # use only what personal projects leave: its share of the line rises roughly exponentially toward the reset
 # (work_share), and a catch-up line lifts it sooner whenever the windows left could not otherwise spend the week.
-TOTAL_FRONT = 4.0  # a: the line is ln(1 + a x) / ln(1 + a); its rate at the start is (1 + a) times the rate at the reset
-SHARED_5H_MAX_USED = 20  # percent; above this the owner is probably working
-SHARED_5H_SPARE_USED = 60  # behind the work line: runs start up to this, so no 5h window is ever taken whole
+TOTAL_FRONT = knob("TOTAL_FRONT", 4.0, 0.1, 50.0,
+    "pacing: how front-loaded the weekly line is (its start rate is 1+a times its end rate)")  # a: the line is ln(1 + a x) / ln(1 + a); its rate at the start is (1 + a) times the rate at the reset
+SHARED_5H_MAX_USED = knob("SHARED_5H_MAX_USED", 20, 0, 95,
+    "percent of a 5h window used above which the owner of a shared account is taken to be working")  # percent; above this the owner is probably working
+SHARED_5H_SPARE_USED = knob("SHARED_5H_SPARE_USED", 60, 0, 95,
+    "percent of a 5h window up to which a spare run on a shared account may start")  # behind the work line: runs start up to this, so no 5h window is ever taken whole
 SHARED_BASE, SHARED_TOP = 25, 90  # percent of the week: a personal share open from the start, and the line's end
-SHARED_WORK_MAX = 75  # percent of the week work content may use at most: the owner keeps the rest
-SHARED_MARGIN = 10  # points above the line that personal content may still run, "ok" rather than "spare"
-WORK_SHARE_RISE = 3.0  # c: work's share of the line is (e^(c x) - 1) / (e^c - 1): 18% half way, 39% at 5/7, 100% at the end
+SHARED_WORK_MAX = knob("SHARED_WORK_MAX", 75, 0, 75,
+    "percent of a shared account's week that work content may use at most (not above 75)")  # percent of the week work content may use at most: the owner keeps the rest
+SHARED_MARGIN = knob("SHARED_MARGIN", 10, 0, 50,
+    "points above the pacing line that personal content may still run on a shared account")  # points above the line that personal content may still run, "ok" rather than "spare"
+WORK_SHARE_RISE = knob("WORK_SHARE_RISE", 3.0, 0.1, 20.0,
+    "pacing: how steeply work content's share of a shared account rises toward the reset")  # c: work's share of the line is (e^(c x) - 1) / (e^c - 1): 18% half way, 39% at 5/7, 100% at the end
 WINDOW_WEEK_PCT = 15  # percent of the week one whole 5h window can spend: the most any window can add
 WORK_HOURS = (8, 18)  # local weekday hours work content runs in: the catch-up line counts only these
-WORK_PCT_PER_HOUR = 1.5  # percent of the week a working hour can spend: a 5h window's 60% of 15% over its 5h is 1.8, less the idle hours: 1.5
-SHARED_FEASIBLE = 1.25  # the catch-up line keeps what is left within this many times what the working hours can spend.
+WORK_PCT_PER_HOUR = knob("WORK_PCT_PER_HOUR", 1.5, 0.1, 20.0,
+    "percent of the week one working hour can spend (the catch-up line)")  # percent of the week a working hour can spend: a 5h window's 60% of 15% over its 5h is 1.8, less the idle hours: 1.5
+SHARED_FEASIBLE = knob("SHARED_FEASIBLE", 1.25, 0.5, 5.0,
+    "catch-up line: keep what is left within this many times what the working hours can spend")  # the catch-up line keeps what is left within this many times what the working hours can spend.
 # Quiet week, work spending at full rate: at 1.0 the line is 25% on Tuesday and 55% on Thursday and the week ends at 73%;
 # at 1.25, 13% and 51%, ending at 60%; at 2.0, 2% and 36%, ending at 39-54%. A tuning choice: later opening, less used.
 # Lapse: in the last SHARED_LAPSE_HOURS before a shared account's week resets, what is left lapses whoever it belongs to,
 # so the caps above (the work maximum, the line, the owner-active test) stop: any content may use each 5h window down to
 # SHARED_LAPSE_KEEP_5H percent left, and the account is picked first. delegate-cli then lets the run use the best model.
-SHARED_LAPSE_HOURS = 36
-SHARED_LAPSE_KEEP_5H = 5  # percent of each 5h window kept for the owner
-SHARED_PROBE_MAX_AGE = 120  # seconds: a shared account's reading is reused this long, and older ones read as stale
-SHARED_RUN_REUSE = 30  # seconds: right before a run starts, a reading this fresh is not taken again
+SHARED_LAPSE_HOURS = knob("SHARED_LAPSE_HOURS", 36, 0, 36,
+    "hours before a shared account's week resets in which what is left lapses and may be used")
+SHARED_LAPSE_KEEP_5H = knob("SHARED_LAPSE_KEEP_5H", 5, 5, 50,
+    "percent of each 5h window kept for the owner of a shared account in a lapse (not below 5)")  # percent of each 5h window kept for the owner
+SHARED_PROBE_MAX_AGE = knob("SHARED_PROBE_MAX_AGE", 120, 10, 3600,
+    "seconds a shared account's reading is reused, and older ones read as stale")  # seconds: a shared account's reading is reused this long, and older ones read as stale
+SHARED_RUN_REUSE = knob("SHARED_RUN_REUSE", 30, 0, 600,
+    "seconds a reading is reused right before a run starts on a shared account")  # seconds: right before a run starts, a reading this fresh is not taken again
 SHARED_MODEL = "sonnet"  # shared runs use Sonnet (delegate.sh), so its own weekly window counts too
 METERED = ("no usage source", "no quota")  # billed per token to an org: no quota to read, but routable
 KICK_CLAUDE = "claude-sonnet-5-5"  # starts agy-claude's own weekly clock
 KICK_MODEL = "gemini-4-hydrogen"  # fastest to answer of the Gemini 4 models (11 s vs 19-57 s, 2026-12-02); once agy
 # no longer lists it, the kick uses the best model it does list (kick_model)
-KICK_COOLDOWN = 15 * 60  # seconds; a kicked pool still reads 100% and looks unstarted for a while
+KICK_COOLDOWN = knob("KICK_COOLDOWN", 15 * 60, 60, 7200,
+    "seconds after starting an agy weekly clock before it is kicked again")  # seconds; a kicked pool still reads 100% and looks unstarted for a while
 # Surge: a week that only hard use of its remaining 5h windows can still spend ("use it or lose it"). Then every window
 # may be used down to SURGE_KEEP_5H percent, and the account is picked first. The user's own accounts only.
-SURGE_KEEP_5H = 5  # percent of each 5h window kept back in surge
+SURGE_KEEP_5H = knob("SURGE_KEEP_5H", 5, 0, 50,
+    "percent of each 5h window kept back in a surge (your own accounts)")  # percent of each 5h window kept back in surge
 SURGE_AT, SURGE_EXIT = 0.5, 0.25  # enter when the week left exceeds this share of what its remaining windows can spend
 # at most; leave below the second (hysteresis: spending in a surge moves the week left toward the threshold)
 RATIO_MIN_5H, RATIO_MIN_WEEK = 60, 5  # percent of 5h and week use seen before a learned ratio counts
 RATIO_BOUNDS = (2, 60)  # a ratio outside these is noise; no surge on it
 SURGE_RESET_MARGIN = timedelta(minutes=15)  # no surge this close to the week's reset
-RATIO_HALVE_AT = 300  # the learned sums halve past this, so a plan change shows within a few windows
+RATIO_HALVE_AT = knob("RATIO_HALVE_AT", 300, 20, 100000,
+    "learned usage sums halve past this, so a plan change shows within a few windows")  # the learned sums halve past this, so a plan change shows within a few windows
 
 
 @dataclass
@@ -194,7 +212,8 @@ def pace(p, now):
     return p.left * p.window.total_seconds() / (100 * t)
 
 
-PLAN_BAND = 5  # points either side of the line still count as on it
+PLAN_BAND = knob("PLAN_BAND", 5, 0, 50,
+    "points either side of the pacing line that still count as on it")  # points either side of the line still count as on it
 
 
 def plan(p, now):
@@ -478,7 +497,8 @@ def kill_group(proc):
         pass
 
 
-PROBE_TIMEOUT = 45  # seconds: a Claude usage probe takes about one; past this the account reads as not answering
+PROBE_TIMEOUT = knob("PROBE_TIMEOUT", 45, 5, 300,
+    "seconds a Claude usage probe may take before the account reads as not answering")  # seconds: a Claude usage probe takes about one; past this the account reads as not answering
 
 
 def run(cmd, env=None, timeout=90, stop=None, cwd=None):
@@ -768,8 +788,10 @@ def caller():
 
 
 # Readings are cached so `budget` is cheap to run often; a shared account is read only when a run is about to use it.
-CACHE_TTL = 300
-ERROR_TTL = 60  # a failed read ("error: ..."), often one timeout, is read again sooner than a good one
+CACHE_TTL = knob("CACHE_TTL", 300, 10, 86400,
+    "seconds a usage reading is reused")
+ERROR_TTL = knob("ERROR_TTL", 60, 5, 3600,
+    "seconds a failed usage reading is reused before it is retried")  # a failed read ("error: ..."), often one timeout, is read again sooner than a good one
 
 
 def expired(c, stamp):
@@ -823,8 +845,10 @@ def cache_locked():
         yield
 
 
-UNUSABLE_HOLD = 6 * 3600  # seconds a run-found sign-in failure outlasts readings: local checks can't see a revoked key
-SHORT_HOLD = 30 * 60  # a bare 401 or 403: a transient token or a policy answer (Vertex), not a logged-out account
+UNUSABLE_HOLD = knob("UNUSABLE_HOLD", 6 * 3600, 60, 172800,
+    "seconds a run-found sign-in failure keeps an account out")  # seconds a run-found sign-in failure outlasts readings: local checks can't see a revoked key
+SHORT_HOLD = knob("SHORT_HOLD", 30 * 60, 60, 86400,
+    "seconds a bare 401 or 403 keeps an account out")  # a bare 401 or 403: a transient token or a policy answer (Vertex), not a logged-out account
 LOCAL = {"claude:work"}  # read from this session's own settings each time, never from another session's reading
 
 

@@ -18,6 +18,8 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import budget as b  # noqa: E402
 import models as mdl  # noqa: E402
+import limits  # noqa: E402
+from limits import knob  # noqa: E402
 
 KINDS = mdl.KINDS  # what a run's --kind means: (tier, effort, use)
 
@@ -38,6 +40,10 @@ delegate: hand a self-contained task to agents on other models and accounts.
       Every account this machine should use: tokens left in each window and when each resets; warns about any that
       should be logged in here and aren't.
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
+  delegate limits list [--json] | get NAME | set NAME VALUE | reset NAME
+      The tunable limits (runs at once on a lapsing account, pacing lines, timeouts, dollar caps, cache lifetimes):
+      value, default, allowed range and where the value came from. `set` writes ~/.config/delegate/limits.json (refused
+      outside the range); DELEGATE_LIMIT_<NAME>=v sets one for one process tree. A change reaches the next command.
   delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
                [--in-place [--write]] [--lapse-only] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
@@ -141,9 +147,12 @@ def write_json(path, data):
 USABLE = ("surge", "spare", "ok", "metered", "stale", "hold")
 FAMILY_ORDER = {"claude": ["gemini", "gpt", "claude"], "codex": ["claude", "gemini", "gpt"],
                 "agy": ["claude", "gpt", "gemini"], "other": ["gemini", "gpt", "claude"]}
-SHARED_RECHECK = 600  # seconds: a shared account read as unavailable is not read again sooner by automatic picks
-SHARED_WORK_REREAD = 3 * 3600  # seconds: how long an "on track" reading keeps work content off it unread
-METERED_MAX = 2  # org-billed runs per call: no quota stops them, so the count does
+SHARED_RECHECK = knob("SHARED_RECHECK", 600, 10, 86400,
+    "seconds a shared account read as unavailable is not read again by automatic picks")  # seconds: a shared account read as unavailable is not read again sooner by automatic picks
+SHARED_WORK_REREAD = knob("SHARED_WORK_REREAD", 3 * 3600, 60, 86400,
+    "seconds an on-track reading keeps work content off a shared account unread")  # seconds: how long an "on track" reading keeps work content off it unread
+METERED_MAX = knob("METERED_MAX", 2, 1, 50,
+    "org-billed (metered) runs per call: no quota stops them, so the count does")  # org-billed runs per call: no quota stops them, so the count does
 CLI_FAMILY = {"agy": "gemini", "codex": "gpt"}
 
 
@@ -152,8 +161,11 @@ CLI_FAMILY = {"agy": "gemini", "codex": "gpt"}
 METERED_TARGETS = {t for t, x in b.TARGETS.items() if x.group == "work"}  # personal targets have quotas, not bills
 
 
-LAPSE_SLOTS = 3  # runs at once on a shared account whose week lapses (one at a time otherwise)
-LAPSE_SLOT_STEP = 15  # percent of the 5h window that must be left, above the owner's margin, for each slot after the first
+LAPSE_SLOTS_MAX = 8  # slot files probed, whatever LAPSE_SLOTS says now: runs already going may hold higher ones
+LAPSE_SLOTS = knob("LAPSE_SLOTS", 3, 1, LAPSE_SLOTS_MAX,
+    "runs at once on a shared account whose week lapses")  # runs at once on a shared account whose week lapses (one at a time otherwise)
+LAPSE_SLOT_STEP = knob("LAPSE_SLOT_STEP", 15, 10, 90,
+    "percent of the 5h window that must be left, above the owner's margin, for each extra slot")  # percent of the 5h window that must be left, above the owner's margin, for each slot after the first
 
 
 def slot_file(target, k):
@@ -199,7 +211,7 @@ def slot_held(target, k=0):
 
 def held_slots(target):
     """How many runs hold another person's account now."""
-    return sum(slot_held(target, k) for k in range(LAPSE_SLOTS))
+    return sum(slot_held(target, k) for k in range(LAPSE_SLOTS_MAX))
 
 
 def slots_busy(target, now, work=False):
@@ -222,8 +234,10 @@ def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE, work=False):
 
 
 FORKS = f"{b.HOME}/.cache/delegate/forks.json"
-FORK_TTL = 30 * 86400  # seconds a fork-parent answer is kept
-FORK_FAIL_TTL = 600  # seconds gh's failure (offline, no login) is remembered, so each run does not wait out its timeout
+FORK_TTL = knob("FORK_TTL", 30 * 86400, 60, 31536000,
+    "seconds a fork-parent answer is kept")  # seconds a fork-parent answer is kept
+FORK_FAIL_TTL = knob("FORK_FAIL_TTL", 600, 10, 86400,
+    "seconds a failed fork-parent lookup is remembered")  # seconds gh's failure (offline, no login) is remembered, so each run does not wait out its timeout
 
 
 def git_out(cwd, *args):
@@ -872,7 +886,8 @@ def is_supervisor(pid, rundir, started=None):
 
 # ---- run ----
 
-SPARE_PACE = 1.2  # the caller's own pool has spare that would lapse at reset above this pace ratio
+SPARE_PACE = knob("SPARE_PACE", 1.2, 0.5, 5.0,
+    "your own pool has spare that would lapse at reset above this pace ratio")  # the caller's own pool has spare that would lapse at reset above this pace ratio
 
 
 def personal_paces(own, now):
@@ -1150,8 +1165,10 @@ def no_target(group, why):
             f"they run on your own account, which may handle this data.{other}")
 
 
-NUDGE_MAX_AGE = 6 * 3600  # an older reading of the caller's own pool says nothing about now
-NUDGE_PACE = 0.8  # the caller's own pool counts as tight below this pace ratio, or on hold or blocked
+NUDGE_MAX_AGE = knob("NUDGE_MAX_AGE", 6 * 3600, 60, 604800,
+    "seconds after which a reading of your own pool says nothing about now")  # an older reading of the caller's own pool says nothing about now
+NUDGE_PACE = knob("NUDGE_PACE", 0.8, 0.1, 2.0,
+    "your own pool counts as tight below this pace ratio")  # the caller's own pool counts as tight below this pace ratio, or on hold or blocked
 
 
 def nudge_line(now, alone=True):
@@ -1952,6 +1969,10 @@ def main():
         if nested():
             die("not available inside a delegated run")
         b.main(rest)
+    elif cmd == "limits":
+        if nested():
+            die("not available inside a delegated run")
+        sys.exit(limits.main(rest))
     elif cmd == "models":
         if nested():
             die("not available inside a delegated run")

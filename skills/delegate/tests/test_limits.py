@@ -1,0 +1,134 @@
+"""Delegate's limits: where a value comes from, what is refused, the CLI, and that every knob is documented."""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(HERE, "..", "scripts")
+DOC = os.path.join(HERE, "..", "references", "limits.md")
+sys.path.insert(0, SCRIPTS)
+for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:
+    del os.environ[_k]
+os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
+import limits  # noqa: E402
+
+
+class Sources(unittest.TestCase):
+    def setUp(self):
+        self.k = limits.Knob("DEMO", 3, 1, 8, "demo")
+        limits.PROBLEMS.clear()
+
+    def test_default_then_file_then_environment(self):
+        self.assertEqual(limits.lookup(self.k, env={}, values={}), (3, "default"))
+        self.assertEqual(limits.lookup(self.k, env={}, values={"DEMO": 5})[0], 5)
+        self.assertEqual(limits.lookup(self.k, env={"DELEGATE_LIMIT_DEMO": "6"}, values={"DEMO": 5})[0], 6)
+
+    def test_a_bad_value_is_ignored_and_the_next_source_stands(self):
+        for bad in (0, 9, 2.5, "x", True, [1], None):
+            self.assertEqual(limits.lookup(self.k, env={}, values={"DEMO": bad})[0], 3, bad)
+        self.assertEqual(limits.lookup(self.k, env={"DELEGATE_LIMIT_DEMO": "99"}, values={"DEMO": 5})[0], 5)
+
+    def test_floats_stay_floats_and_ints_stay_whole(self):
+        f = limits.Knob("F", 1.5, 0.5, 4.0, "f")
+        self.assertEqual(limits.parse(f, "2"), 2.0)
+        self.assertIsInstance(limits.parse(f, 2), float)
+        with self.assertRaises(ValueError):
+            limits.parse(self.k, "2.5")
+
+    def test_the_owners_margin_cannot_go_below_five_percent(self):
+        import budget
+        self.assertEqual(limits.KNOBS["SHARED_LAPSE_KEEP_5H"].lo, 5)
+        self.assertEqual(budget.SHARED_LAPSE_KEEP_5H, 5)
+        limits.load_all()
+        hi = {n: limits.KNOBS[n].hi for n in limits.KNOBS}
+        self.assertEqual((hi["SHARED_WORK_MAX"], hi["SHARED_LAPSE_HOURS"]), (75, 36))
+        self.assertLessEqual(hi["SHARED_5H_MAX_USED"], 95)
+        self.assertLessEqual(hi["SHARED_5H_SPARE_USED"], 95)
+        for name, default in (("TIMEOUT_SHARED", 900), ("TIMEOUT_LAPSE", 1800), ("MAX_USD_SHARED", 1.0), ("MAX_USD_LAPSE", 5.0)):
+            self.assertEqual(hi[name], default, f"{name} can only go down")
+        self.assertGreaterEqual(limits.KNOBS["LAPSE_SLOT_STEP"].lo, 10)
+
+
+class Cli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp)
+        self.file = f"{self.tmp}/limits.json"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("DELEGATE_LIMIT")}
+        self.env["DELEGATE_LIMITS_FILE"] = self.file
+
+    def run_cli(self, *args, **kw):
+        env = {**self.env, **kw.get("env", {})}
+        return subprocess.run([sys.executable, "-I", f"{SCRIPTS}/limits.py", *args], capture_output=True, text=True, env=env)
+
+    def test_set_get_reset_round_trip(self):
+        self.assertEqual(self.run_cli("get", "LAPSE_SLOTS").stdout.strip(), "3")
+        self.assertEqual(self.run_cli("set", "LAPSE_SLOTS", "5").returncode, 0)
+        with open(self.file) as f:
+            self.assertEqual(json.load(f), {"LAPSE_SLOTS": 5})
+        self.assertEqual(self.run_cli("get", "LAPSE_SLOTS").stdout.strip(), "5")
+        self.assertEqual(self.run_cli("get", "LAPSE_SLOTS", env={"DELEGATE_LIMIT_LAPSE_SLOTS": "2"}).stdout.strip(), "2")
+        self.assertEqual(self.run_cli("reset", "LAPSE_SLOTS").returncode, 0)
+        self.assertEqual(self.run_cli("get", "LAPSE_SLOTS").stdout.strip(), "3")
+
+    def test_set_refuses_a_value_out_of_range_or_an_unknown_name(self):
+        r = self.run_cli("set", "LAPSE_SLOTS", "99")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("outside 1..8", r.stderr)
+        self.assertFalse(os.path.exists(self.file))
+        self.assertEqual(self.run_cli("set", "SHARED_LAPSE_KEEP_5H", "1").returncode, 2)
+        r = self.run_cli("get", "NOPE")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no limit named NOPE", r.stderr)
+
+    def test_a_changed_value_reaches_the_modules_and_the_shell(self):
+        self.run_cli("set", "LAPSE_SLOTS", "2")
+        self.run_cli("set", "TIMEOUT_LAPSE", "1200")
+        out = subprocess.run([sys.executable, "-I", "-c",
+                              f"import sys; sys.path.insert(0, {SCRIPTS!r}); import budget; print(budget.SHARED_PROBE_MAX_AGE)"],
+                             capture_output=True, text=True, env=self.env).stdout.strip()
+        self.assertEqual(out, "120")
+        self.run_cli("set", "SHARED_PROBE_MAX_AGE", "200")
+        out = subprocess.run([sys.executable, "-I", "-c",
+                              f"import sys; sys.path.insert(0, {SCRIPTS!r}); import budget; print(budget.SHARED_PROBE_MAX_AGE)"],
+                             capture_output=True, text=True, env=self.env).stdout.strip()
+        self.assertEqual(out, "200")
+        self.assertIn("LIMIT_TIMEOUT_LAPSE=1200", self.run_cli("shell").stdout)
+        r = self.run_cli("list", "--json")
+        rows = {x["name"]: x for x in json.loads(r.stdout)}
+        self.assertEqual((rows["LAPSE_SLOTS"]["value"], rows["LAPSE_SLOTS"]["default"]), (2, 3))
+        self.assertTrue(rows["LAPSE_SLOTS"]["source"].startswith("file "))
+
+    def test_set_and_reset_are_refused_inside_a_delegated_run(self):
+        r = self.run_cli("set", "LAPSE_SLOTS", "2", env={"DELEGATE_DEPTH": "1"})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("inside a delegated run", r.stderr)
+        self.assertFalse(os.path.exists(self.file))
+        self.assertEqual(self.run_cli("get", "LAPSE_SLOTS", env={"DELEGATE_DEPTH": "1"}).returncode, 0)
+
+    def test_a_corrupt_file_leaves_the_defaults(self):
+        with open(self.file, "w") as f:
+            f.write("{not json")
+        self.assertEqual(self.run_cli("get", "LAPSE_SLOTS").stdout.strip(), "3")
+
+
+class Documented(unittest.TestCase):
+    def test_every_knob_is_in_the_reference_with_its_default_and_range(self):
+        limits.load_all()
+        with open(DOC) as f:
+            text = f.read()
+        for name, k in limits.KNOBS.items():
+            row = re.search(rf"^\| `{name}` \|(.*)$", text, re.M)
+            self.assertTrue(row, f"{name} is missing from references/limits.md")
+            self.assertIn(f"{k.default}", row.group(1), name)
+            self.assertIn(f"{k.lo}..{k.hi}", row.group(1), name)
+        for name in re.findall(r"^\| `([A-Z0-9_]+)` \|", text, re.M):
+            self.assertIn(name, limits.KNOBS, f"{name} is documented but not a knob")
+
+
+if __name__ == "__main__":
+    unittest.main()

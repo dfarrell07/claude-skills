@@ -4,6 +4,8 @@
 # allowlist, and credentials, pushes and the caller's checkout stay out of reach either way. Stub CLIs record their argv.
 set -Eeuo pipefail
 unset DELEGATE_DEPTH DELEGATE_SNAPSHOT DELEGATE_WRITE
+unset "${!DELEGATE_LIMIT_@}"
+export DELEGATE_LIMITS_FILE=/dev/null  # this machine's limits do not change the test
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 tmp=$(cd "$(mktemp -d)" && pwd -P)  # (macOS: /var is a link to /private/var)
 trap 'rm -rf "$tmp"' EXIT

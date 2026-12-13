@@ -10,6 +10,9 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:  # the tests see the defaults, not this machine's settings
+    del os.environ[_k]
+os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
 import models as m  # noqa: E402
 
 AGY = """Fetching available models...

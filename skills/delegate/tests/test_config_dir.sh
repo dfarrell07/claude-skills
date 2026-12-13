@@ -3,6 +3,8 @@
 # separate Keychain login from the explicit ~/.claude that cper uses. A stub `claude` records what it was given.
 set -Eeuo pipefail
 unset DELEGATE_DEPTH  # the tests may themselves run inside a delegated run
+unset "${!DELEGATE_LIMIT_@}"
+export DELEGATE_LIMITS_FILE=/dev/null  # this machine's limits do not change the test
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
