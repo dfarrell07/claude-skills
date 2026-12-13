@@ -78,29 +78,34 @@ unsupported() { echo "unsupported: $target ($1)" >&2; exit 2; }
 install_fault() { echo "FAIL $target: local install fault: $1" >&2; exit 2; }
 need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
 
+# Timeouts and caps: limits.py holds the defaults and any change (`delegate limits list`). If it can't run, these stand.
+LIMIT_TIMEOUT_DEFAULT=1800 LIMIT_TIMEOUT_AGY=3000 LIMIT_TIMEOUT_SHARED=900 LIMIT_TIMEOUT_LAPSE=1800 LIMIT_KILL_GRACE=30
+LIMIT_MAX_USD_WORK=3 LIMIT_MAX_USD_SHARED=1 LIMIT_MAX_USD_LAPSE=5
+eval "$(python3 "$(dirname -- "${BASH_SOURCE[0]}")/limits.py" shell 2>/dev/null)" || true
+
 # Defaults per target (see references/models.md for what each account can use).
 case $kind:$account in
 # These lists are fallbacks: models.py picks the newest models each account lists (Claude: aliases that track releases).
-  agy-claude:*) dmodels="claude-opus-5-5 claude-sonnet-5-5" deffort=medium; dtimeout=3000 ;;  # agy's Claude/GPT pools
-  agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=3000 ;;  # both draw on the Gemini pools
+  agy-claude:*) dmodels="claude-opus-5-5 claude-sonnet-5-5" deffort=medium; dtimeout=$LIMIT_TIMEOUT_AGY ;;  # agy's Claude/GPT pools
+  agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=$LIMIT_TIMEOUT_AGY ;;  # both draw on the Gemini pools
   codex:work)  dmodels="gpt-6.2-astra gpt-5.6-luna" deffort=medium ;;  # org-billed
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="sonnet haiku"             deffort=medium ;;  # monthly quota: haiku alone once it is spent
-  claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=900 ;;  # shared: short and capped
+  claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED ;;  # shared: short and capped
   claude:*)    dmodels="sonnet opus"              deffort=medium ;;
   *)           unsupported "unknown tool" ;;
 esac
-[[ -z $lapse ]] || dtimeout=1800  # a lapsing shared week gets the long timeout by default, not the shared 900 s
-timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-1800}}
+[[ -z $lapse ]] || dtimeout=$LIMIT_TIMEOUT_LAPSE  # a lapsing shared week gets the long timeout by default
+timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-$LIMIT_TIMEOUT_DEFAULT}}
 [[ $timeout_s =~ ^[1-9][0-9]*$ ]] || { echo "bad DELEGATE_TIMEOUT: $timeout_s (whole seconds, at least 1)" >&2; exit 2; }
-kill_grace=${DELEGATE_KILL_GRACE:-30}
-[[ $kill_grace =~ ^[1-9][0-9]*$ ]] || kill_grace=30  # not whole seconds: the default
+kill_grace=${DELEGATE_KILL_GRACE:-$LIMIT_KILL_GRACE}
+[[ $kill_grace =~ ^[1-9][0-9]*$ ]] || kill_grace=$LIMIT_KILL_GRACE  # not whole seconds: the default
 max_usd=''
 if [[ -n $shared || $target == claude:work ]]; then
-  # The cap can only go down: at most $1 on another person's account, $3 on the org's.
-  cap=3; [[ -z $shared ]] || cap=1  # the cap can only go down; a shared week that lapses: $5 and the long timeout
-  [[ -z $lapse ]] || cap=5
-  if [[ -n $shared ]]; then limit_s=$dtimeout; [[ -z $lapse ]] || limit_s=1800; ((timeout_s <= limit_s)) || timeout_s=$limit_s; fi
+  # DELEGATE_MAX_USD can only lower the cap: by default $1 on another person's account ($5 in a lapse), $3 on the org's.
+  cap=$LIMIT_MAX_USD_WORK; [[ -z $shared ]] || cap=$LIMIT_MAX_USD_SHARED
+  [[ -z $lapse ]] || cap=$LIMIT_MAX_USD_LAPSE
+  if [[ -n $shared ]]; then limit_s=$dtimeout; ((timeout_s <= limit_s)) || timeout_s=$limit_s; fi
   max_usd=$cap usd=${DELEGATE_MAX_USD:-$cap}
   [[ $usd =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$usd" -v c="$cap" 'BEGIN { exit !(v > 0 && v <= c) }' && max_usd=$usd
 fi

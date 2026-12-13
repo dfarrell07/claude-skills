@@ -19,6 +19,9 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "scripts")
 sys.path.insert(0, SCRIPTS)
+for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:  # the tests see the defaults, not this machine's settings
+    del os.environ[_k]
+os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
 _loader = importlib.machinery.SourceFileLoader("delegate_cli", os.path.join(SCRIPTS, "delegate-cli"))
 _spec = importlib.util.spec_from_loader("delegate_cli", _loader)
 cli = importlib.util.module_from_spec(_spec)

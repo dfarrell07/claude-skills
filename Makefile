@@ -14,7 +14,7 @@ help:
 	@echo "  work-summary  - Generate work summary (last 7 days, or DAYS=N)"
 	@echo "  work-summary-test - Run offline work summary regression tests"
 	@echo "  peers-test    - Run offline peers tests"
-	@echo "  delegate-test - Budget rules, target choice, snapshots, child env and config dirs (offline)"
+	@echo "  delegate-test - Budget rules, limits, target choice, snapshots, child env and config dirs (offline)"
 	@echo "  private-test  - Private data lifecycle with throwaway keys and a scratch remote (offline)"
 	@echo "  hooks         - Install .githooks/commit-msg (drops AI attribution lines) into this clone's hooks"
 	@echo "  hooks-test    - Test the commit-msg hook in a scratch repository (offline)"
@@ -73,6 +73,7 @@ delegate-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_cli.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_ghbroker.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_models.py
+	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_limits.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_report.py
 	@bash skills/delegate/tests/test_config_dir.sh
 	@bash skills/delegate/tests/test_sandbox.sh

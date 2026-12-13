@@ -11,6 +11,9 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:  # the tests see the defaults, not this machine's settings
+    del os.environ[_k]
+os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
 import budget as b  # noqa: E402
 
 os.environ["TZ"] = "UTC"  # a shared account's work line counts local weekdays
