@@ -86,14 +86,14 @@ case "$COMMAND" in
     cmd_my_issues
     ;;
   search)
-    if [[ $# -lt 1 ]]; then
+    if [[ $# -lt 1 || -z "${1//[[:space:]]/}" ]]; then
       echo "ERROR: search requires a JQL query argument" >&2
       exit 1
     fi
     cmd_search "$1"
     ;;
   view)
-    if [[ $# -lt 1 ]]; then
+    if [[ $# -lt 1 || -z "${1//[[:space:]]/}" ]]; then
       echo "ERROR: view requires an issue key argument" >&2
       exit 1
     fi
