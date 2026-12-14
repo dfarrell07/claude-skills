@@ -46,8 +46,10 @@ cmd_view() {
     --fields "$VIEW_FIELDS" \
     --json)
 
+  # A reply without a labels array cannot show the issue is clear: treat it as unchecked.
   labels=$(printf '%s\n' "$output" | jq -r '
-    if ([.fields.labels[]? | select(test("^CVE-"))] | length > 0) and .fields.resolution == null then "cve"
+    if (.fields.labels | type) != "array" then "unknown"
+    elif ([.fields.labels[]? | select(test("^CVE-"))] | length > 0) and .fields.resolution == null then "cve"
     elif [.fields.labels[]? | select(test("^Security"))] | length > 0 then "security"
     else "none" end' 2> /dev/null) || labels=unknown
   case "$labels" in

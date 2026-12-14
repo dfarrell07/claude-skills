@@ -82,7 +82,7 @@ class JiraScriptTest(unittest.TestCase):
         self.assertNotIn("WARNING", result.stderr)
 
     def test_view_warns_when_labels_cannot_be_checked(self):
-        for reply in ("not json", issue([42])):
+        for reply in ("not json", issue([42]), '{"key": "EXAMPLE-1"}', '{"fields": {"labels": null}}'):
             with self.subTest(reply=reply):
                 result = self.run_script("view", "EXAMPLE-1", reply=reply)
                 self.assertEqual(result.returncode, 0, result.stderr)
