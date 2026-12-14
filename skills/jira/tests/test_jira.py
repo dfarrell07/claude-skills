@@ -89,6 +89,24 @@ class JiraScriptTest(unittest.TestCase):
                 self.assertIn("WARNING: Could not check this issue's security labels", result.stderr)
                 self.assertEqual(result.stdout.strip(), reply)
 
+    def test_blank_query_or_key_is_refused_without_calling_acli(self):
+        cases = [("search", "", "search requires a JQL query argument"),
+                 ("search", " \t\n", "search requires a JQL query argument"),
+                 ("view", "", "view requires an issue key argument"),
+                 ("view", "  ", "view requires an issue key argument")]
+        for command, value, error in cases:
+            with self.subTest(command=command, value=value):
+                result = self.run_script(command, value, reply="[]")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("ERROR: " + error, result.stderr)
+                self.assertNotIn("retrying", result.stderr)
+                self.assertEqual(self.calls(), [])
+
+    def test_search_passes_the_query_to_acli(self):
+        result = self.run_script("search", "project = EXAMPLE", reply="[]")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), [["jira", "workitem", "search", "--jql", "project = EXAMPLE", "--json", "--limit", "25"]])
+
 
 if __name__ == "__main__":
     unittest.main()
