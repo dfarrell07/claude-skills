@@ -27,7 +27,8 @@ Incomplete imports may be replaced by a complete online native read; retain a na
 Offline selection uses supplied captures and reports missing selected issue/comment sources.
 `--pr` fetches explicit PRs during native collection; offline collection reports a gap for each explicit PR lacking a complete
 matching import.
-Incomplete collection returns exit 2 while retaining named gaps.
+Incomplete collection returns exit 2 while retaining named gaps, and prints a JSON summary with `packet_dir` on stdout.
+A collection error exits 1 with a JSON error on stderr and no summary; an argument error exits 2, also without one.
 Valid empty collection is success. `check` returns 0 for valid packets, including honest held/provisional results; invalid packets or
 unsupported audited-ready claims return 2. It checks consistency with saved evidence, not live freshness or semantic acceptance.
 Save the actual `check` output beside the packet; [the reviewer reference](review.md) defines how it counts toward reviewed coverage.

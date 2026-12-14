@@ -15,8 +15,10 @@ Earlier approval remains scoped to its exact issues and operations, and does not
 **Touches:** read-only `acli` (auth status, search, view, comment list), `gh api` GETs (user, PR search, PRs), local
 `git worktree list`, `remote -v`, `status` and `branch` under each `--root` and registered worktree, and Markdown under each
 `--plan-root`. The helper writes only its private run directory (packet, raw captures); you save `summary.md` there.
-With `acli`/`gh` alone, `collect` exits 2 and ownership stays provisional; that is expected, so continue. A fully verified
-run needs a connector `/myself` import (see the evidence reference).
+With `acli`/`gh` alone, `collect` exits 2 and ownership stays provisional; that is expected, so continue with the packet named
+by the `packet_dir` summary it prints on stdout. Any other nonzero exit (1, or 2 without that summary, as argument errors give)
+means collection failed: stop and report its stderr. A fully verified run needs a connector `/myself` import (see the evidence
+reference).
 
 ## 1. Establish scope and collect
 

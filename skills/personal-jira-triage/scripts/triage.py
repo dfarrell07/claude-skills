@@ -1187,7 +1187,8 @@ def main(argv=None):
         return code
     except (ValueError, KeyError, OSError, TypeError, AttributeError, IndexError, RecursionError) as e:
         print(json.dumps({'valid': False, 'errors': [str(e)]}), file=sys.stderr)
-        return 2
+        # A failed collect exits 1 so callers can tell it from exit 2, an incomplete but usable packet.
+        return 1 if args.command == 'collect' else 2
 
 
 if __name__ == '__main__':
