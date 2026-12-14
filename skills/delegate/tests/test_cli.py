@@ -463,8 +463,8 @@ class Pick(unittest.TestCase):
         with unittest.mock.patch.object(cli, "held_slots", lambda t: 1):
             self.assertEqual(cli.pick("personal", 0, NOW)[0], [])
 
-    def test_agy_personal2_takes_work_content_only_under_its_work_line(self):
-        self.assertIn("agy:personal2", b.group_targets("work"))  # the owner-first rule with the work line decides, as for codex
+    def test_agy_personal2_is_a_target_for_any_content(self):
+        self.assertIn("agy:personal2", b.group_targets("work"))  # any content: its own caps decide
         self.assertIn("agy:personal2", b.group_targets("personal"))
 
     def test_hold_only_when_nothing_else_and_once(self):
@@ -2100,7 +2100,7 @@ class SharedReads(unittest.TestCase):
         b.spare_possible = self.saved[4]  # the real rule, judged from the reading the read below leaves in the cache
         self.addCleanup(setattr, b, "unmade", b.unmade)
         b.unmade = lambda t: t == "codex:personal2"  # ~/.claude-per2 exists on this machine
-        week = b.Pool("week", 90.0, b.WEEK, NOW + timedelta(days=1))  # 10% used with a day to go: under the work line
+        week = b.Pool("week", 90.0, b.WEEK, NOW + timedelta(days=1))  # 10% used with a day to go: on the even line
         cli.shared_ok = lambda t, now, *a, **k: self.reads.append(t) or self.cache.update(
             {t: {"at": NOW.timestamp(), "pools": b.to_json([week]), "by_run": True}}) or (True, "spare")
         self.assertEqual(self.first("work"), [t])
@@ -2346,7 +2346,7 @@ esac
     def test_lapse_only_starts_a_shared_run_only_in_a_lapse(self):
         t = "claude:personal2"
         self.plan["lapse_only"] = True
-        for why, ran in (("spare: under the work line", False), ("shared lapse: week resets in 20h", True)):
+        for why, ran in (("spare: on the even line", False), ("shared lapse: week resets in 20h", True)):
             lock = open(f"{self.tmp}/slot", "w")
             with unittest.mock.patch.object(b, "available", lambda t: True), \
                     unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \

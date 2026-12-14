@@ -202,7 +202,7 @@ PLAN_BAND = knob("PLAN_BAND", 5, 0, 50,
 
 
 def plan(p, now):
-    """Where a weekly window stands against the front-loaded line, or None for any other pool: {state, used, line,
+    """Where a weekly window stands against the even line, or None for any other pool: {state, used, line,
     per_day}. State: "unstarted", "on" (within PLAN_BAND points of the line), "ahead" (spent more than the line) or
     "behind" (spare that lapses unless used); per_day is the percent of the week to use daily to finish it at the reset."""
     if p.window != WEEK or p.model or p.reset is None:
@@ -370,7 +370,7 @@ def shared_assess(pools, now, reset_lapse=None):
     def passed(w):  # how far into its own window
         return week_x(w, now)
 
-    on_plan = all(100 - x.left < total_line(passed(x), SHARED_TOP) for x in weeks if x.model is None)
+    on_plan = all(100 - x.left < total_line(passed(x), SHARED_TOP) for x in weeks)  # the model's own week too
     limit = SHARED_5H_SPARE_USED if on_plan else SHARED_5H_MAX_USED
     for p in pools:
         if is_short(p, pools) and (p.reset is None or 100 - p.left > limit):
@@ -913,7 +913,7 @@ def recorded(target, now):
            f"{f', {age.days}d old: refresh it with `delegate used`' if old else ''})")
     if used >= 100:
         return "blocked", None, why
-    if week:  # a weekly allowance follows the same front-loaded line as a read week
+    if week:  # a weekly allowance follows the same even line as a read week
         r = pace(Pool("week", 100 - used, WEEK, reset), at)
     else:
         # In local time, as next_month set it (UTC dates differ east of it), and a clock change in between must not move it.

@@ -145,6 +145,12 @@ class Shared(unittest.TestCase):
         self.assertEqual(b.shared_assess([week(40, b.WEEK / 2)], NOW)[0], "blocked")  # 60% > the 55% share
         self.assertEqual(b.shared_assess([week(4, timedelta(days=3))], NOW)[0], "blocked")  # the owner keeps 5%
 
+    def test_the_wide_5h_allowance_needs_the_models_own_week_on_the_line_too(self):
+        sonnet = lambda left: b.Pool("week sonnet", left, b.WEEK, NOW + b.WEEK / 2, "sonnet")
+        busy = five(50, 3 * H)  # 50% of the 5h window used: only an on-plan account may take a run
+        self.assertEqual(b.shared_assess([busy, week(60, b.WEEK / 2), sonnet(60)], NOW)[0], "spare")  # both 40%: on plan
+        self.assertEqual(b.shared_assess([busy, week(60, b.WEEK / 2), sonnet(50)], NOW)[0], "blocked")  # Sonnet 50%: not
+
     def test_fails_closed_without_a_weekly_reading(self):
         self.assertEqual(b.shared_assess([], NOW)[0], "blocked")
         self.assertEqual(b.shared_assess([five(100, b.H5)], NOW)[0], "blocked")
