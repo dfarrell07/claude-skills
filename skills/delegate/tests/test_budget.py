@@ -1109,7 +1109,7 @@ class Recorded(unittest.TestCase):
         self.assertEqual(self.judged(self.at), ("metered", None, "no usage source: API-key auth"))
 
     def test_a_fresh_monthly_figure_far_under_the_line_is_spent_and_an_old_one_is_not(self):
-        self.record(2)  # barely used at the start of the month: the front-loaded line is far ahead of it
+        self.record(2)  # barely used at the start of the month: the even line is far ahead of it
         verdict, r, why = self.judged(self.at)
         self.assertEqual(verdict, "ok")
         self.assertGreater(r, 1.3)
@@ -1120,7 +1120,7 @@ class Recorded(unittest.TestCase):
         b.save_used("codex:work", {"used": used, "at": self.at.timestamp(), "reset": reset.timestamp(), "period": "week"})
 
     def test_a_weekly_figure_under_the_line_is_spent_while_fresh_and_is_ignored_when_old(self):
-        self.record_week(40)  # 60% left with two days to go: far behind the front-loaded line
+        self.record_week(40)  # 60% left with two days to go: far behind the even line
         verdict, r, why = self.judged(self.at)
         self.assertEqual(verdict, "ok")
         self.assertGreater(r, 1.5)
