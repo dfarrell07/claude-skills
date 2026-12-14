@@ -50,7 +50,8 @@ description, labels, components, fix versions, the last 3 comments (author,
 date, body), linked issues and the issue link. Descriptions and comment bodies
 are Atlassian Document Format: show their `text` nodes. Comments are oldest
 first. If `jira.sh` printed a
-`WARNING:` line on stderr (security labels or an unresolved CVE), put it first
+`WARNING:` line on stderr (security labels, an unresolved CVE, or labels it
+could not check), put it first
 and say the details must not be shared outside the organization.
 
 ## Updates

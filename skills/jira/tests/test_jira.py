@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Offline tests for jira.sh: a shim stands in for acli, and PATH decides whether jq exists."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "jira.sh")
+JQ = shutil.which("jq")
+
+# Records its arguments, then prints the canned reply and exits with the canned code.
+ACLI = """#!{python}
+import json, os, sys
+with open(os.environ["JIRA_TEST_LOG"], "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+with open(os.environ["JIRA_TEST_REPLY"]) as f:
+    sys.stdout.write(f.read())
+sys.exit(int(os.environ.get("JIRA_TEST_EXIT", "0")))
+"""
+
+
+def issue(labels, resolution=None):
+    return json.dumps({"key": "EXAMPLE-1", "fields": {"labels": labels, "resolution": resolution}})
+
+
+class JiraScriptTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.bin = os.path.join(self.tmp.name, "bin")
+        os.mkdir(self.bin)
+        acli = os.path.join(self.bin, "acli")
+        with open(acli, "w") as f:
+            f.write(ACLI.format(python=sys.executable))
+        os.chmod(acli, 0o700)
+        self.log = os.path.join(self.tmp.name, "calls.jsonl")
+        self.reply = os.path.join(self.tmp.name, "reply.json")
+
+    def run_script(self, *args, reply="", jq=True):
+        if jq:
+            if not JQ:
+                self.skipTest("jq is not installed")
+            link = os.path.join(self.bin, "jq")
+            if not os.path.exists(link):
+                os.symlink(JQ, link)
+        with open(self.reply, "w") as f:
+            f.write(reply)
+        # Only the shim directory is on PATH, so a missing jq link means no jq at all.
+        env = {"PATH": self.bin, "HOME": self.tmp.name, "JIRA_TEST_LOG": self.log, "JIRA_TEST_REPLY": self.reply}
+        return subprocess.run(["/bin/bash", SCRIPT, *args], env=env, capture_output=True, text=True, timeout=30)
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(line) for line in f]
+
+    def test_view_without_jq_fails_before_calling_acli(self):
+        result = self.run_script("view", "EXAMPLE-1", reply=issue(["Security"]), jq=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("needs jq", result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.calls(), [])
+
+    def test_view_warns_for_unresolved_cve(self):
+        result = self.run_script("view", "EXAMPLE-1", reply=issue(["CVE-2026-0001"]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WARNING: Unresolved CVE", result.stderr)
+        self.assertEqual(json.loads(result.stdout)["key"], "EXAMPLE-1")
+
+    def test_view_warns_for_security_label(self):
+        result = self.run_script("view", "EXAMPLE-1", reply=issue(["Security", "CVE-2026-0001"], {"name": "Done"}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WARNING: This issue has security labels", result.stderr)
+
+    def test_view_without_security_labels_is_quiet(self):
+        result = self.run_script("view", "EXAMPLE-1", reply=issue(["docs"]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("WARNING", result.stderr)
+
+    def test_view_warns_when_labels_cannot_be_checked(self):
+        for reply in ("not json", issue([42])):
+            with self.subTest(reply=reply):
+                result = self.run_script("view", "EXAMPLE-1", reply=reply)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("WARNING: Could not check this issue's security labels", result.stderr)
+                self.assertEqual(result.stdout.strip(), reply)
+
+
+if __name__ == "__main__":
+    unittest.main()
