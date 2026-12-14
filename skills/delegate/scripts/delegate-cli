@@ -40,7 +40,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       Org-billed accounts report no usage: record the percent of this month's budget used (default reset: the 1st
       of next month). Used faster than the month passes, the account is on hold and personal accounts go first.
       A weekly allowance (ChatGPT work Codex): add --week and --resets (its reset day); it is paced on the same
-      front-loaded line as a read week, and a fresh figure showing it under-used makes it ok to spend. No figure: show.
+      even line as a read week, and a fresh figure showing it under-used makes it ok to spend. No figure: show.
   delegate tokens [--json] [--fresh]
       Every account this machine should use: tokens left in each window and when each resets; warns about any that
       should be logged in here and aren't.
@@ -413,7 +413,7 @@ def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=Fals
 
 
 def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False, skip=(), cheap_first=(), last=()):
-    """-> ([targets], [notes]). Tier by tier (b.group_tiers: work accounts before personal ones for work content), a
+    """-> ([targets], [notes]). Tier by tier (b.group_tiers returns one tier: every account here), a
     later tier only for the slots an earlier one left empty. A first_tier account goes first in its own tier, and for a
     single ordinary run ahead of every tier; `careful` (--write, high effort) keeps the tier order, since a personal
     account's best model may be far below the work account's. `skip`: targets already tried and failed."""
@@ -1662,7 +1662,7 @@ def newer_copy(me):
 
 
 def plan_note(pl):
-    """-> the tail of a weekly pool's line: where it stands against the front-loaded line, or ''."""
+    """-> the tail of a weekly pool's line: where it stands against the even line, or ''."""
     if not pl or pl["state"] == "unstarted":
         return ""
     gap = {"on": "on plan", "ahead": "ahead", "behind": f"under-used, lapses unless used ({pl['per_day']}%/day finishes it)"}
@@ -2006,7 +2006,7 @@ def cmd_advice(argv):
     if [a for a in argv if a != "--json"]:
         die("usage: delegate advice [--json]")
     now = datetime.now(timezone.utc)
-    targets = b.here(list(dict.fromkeys(t for g in ("personal", "work") for t in b.group_targets(g))))
+    targets = b.here(b.group_targets("personal"))
     out = [account_advice(r, now) for r in b.rows(targets, now)]
     out.sort(key=lambda a: (-a["runs_now"], -a["urgency"]))
     declared = []

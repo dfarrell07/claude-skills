@@ -62,8 +62,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **Any account that exists on this machine may serve any work.** There is no work/personal routing: `--group` is
   accepted and ignored, and `delegate group` only prints `personal`. Every token pool is paced the same way, an even
   line against its own reset, so all of them burn down together ([references/accounts.md](references/accounts.md)).
-- **Targets come from live budget**: `ok` (by `pace`: what is left over what its line leaves, the line being even over
-  a window but front-loaded over a week, most of it used early), then `metered` (billed per token, no quota readout:
+- **Targets come from live budget**: `ok` (by `pace`: what is left over what its line leaves, the line being even
+  over every window), then `metered` (billed per token, no quota readout:
   work accounts, at most 2 of them per run, and a work Claude run stops at $3; a personal Codex on an API key also
   shows `metered`), then one `hold`. A target
   that is logged out or not set up here is never picked, and a run that finds one logged out marks it so (for 6 hours,
@@ -80,14 +80,14 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   callers get another family first. `budget` rows name the model each would run.
 - **Org-billed accounts** report no usage. Record the month's figure the owner gives: `delegate used codex:work 60`
   (percent used; `--resets` if the month does not end on the 1st; a weekly allowance: `--week --resets DAY`, paced on
-  the front-loaded week line, and under-used on a figure under 36 h old it is spent). Used faster than the month passes, the account is
+  the even week line, and under-used on a figure under 36 h old it is spent). Used faster than the month passes, the account is
   on `hold`, and other accounts take the run (a `--write` or high-effort run still tries org-billed accounts
   first). While a Claude session's own pool has the most headroom (pace 0.8 or better), `nudge` and the panel note
   tell it to use built-in Opus subagents (beside a spare, surge or lapse line, only to leave the account out), and it does
   not count as tight. A figure is judged as of when it was taken and nothing refreshes it: record a newer one to
   release the account.
 - **Machine token report**: `delegate tokens` shows every account expected here (each window's percent left and
-  reset, a recorded work month, and for each week where it stands against the front-loaded plan: on plan, ahead, or
+  reset, a recorded work month, and for each week where it stands against the even plan: on plan, ahead, or
   under-used and lapsing unless used, with the percent a day that finishes it; a `Weeks:` line totals them) and warns about
   missing logins;
   laptop-setup installs `token-stats` as an alias for it.
@@ -119,8 +119,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   not your Claude subscription: a panel's Claude slot from quota that would otherwise lapse. Same account and data
   rules as `agy:personal`.
 - **Another person's accounts** (`*:personal2`): wherever their home exists, read-only, and within caps that leave
-  their owner room; their owner has given standing consent, so don't ask,
- . **Concurrency is delegate's call, never yours or the user's:** parallelize
+  their owner room; their owner has given standing consent, so don't ask.
+  **Concurrency is delegate's call, never yours or the user's:** parallelize
   productive work by default (start every independent run the task needs; one at a time on a normal week, several in a lapse as the 5h
   window has room: references/accounts.md), and never ask the user whether to run N jobs, how fast, or how hard to
   burn an account. A refusal ("room for N min", "busy with another delegated run") is delegate pacing: wait and resubmit,
