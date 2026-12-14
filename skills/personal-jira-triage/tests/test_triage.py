@@ -151,6 +151,18 @@ class PacketCase(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(packet["gaps"], "A missing inventory page must be disclosed")
 
+    def test_collect_error_exit_differs_from_gap_exit(self):
+        self.source("inventory", "jira_inventory", "assigned", [])
+        manifest = self.import_manifest()
+        gap, _ = self.offline_collect(manifest)
+        self.assertEqual(gap.returncode, 2, gap.stdout + gap.stderr)
+        self.assertEqual(json.loads(gap.stdout)["packet_dir"], str((self.root / "collected").resolve()))
+        failed = self.invoke("collect", "--offline", "--imports", manifest, "--issue", "not-a-key",
+                             "--run-dir", self.root / "failed")
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertEqual(failed.stdout, "")
+        self.assertEqual(json.loads(failed.stderr)["errors"], ["invalid explicit Jira key"])
+
     def test_imported_github_search_count_requires_all_members(self):
         self.source("inventory", "jira_inventory", "assigned", [])
         self.source("git-identity", "git_identity", "user", {"id": 77, "login": "synthetic-user"})
