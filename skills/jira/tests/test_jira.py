@@ -77,9 +77,11 @@ class JiraScriptTest(unittest.TestCase):
         self.assertIn("WARNING: This issue has security labels", result.stderr)
 
     def test_view_without_security_labels_is_quiet(self):
-        result = self.run_script("view", "EXAMPLE-1", reply=issue(["docs"]))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("WARNING", result.stderr)
+        for labels in (["docs"], []):
+            with self.subTest(labels=labels):
+                result = self.run_script("view", "EXAMPLE-1", reply=issue(labels))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("WARNING", result.stderr)
 
     def test_view_warns_when_labels_cannot_be_checked(self):
         for reply in ("not json", issue([42]), '{"key": "EXAMPLE-1"}', '{"fields": {"labels": null}}'):
