@@ -16,7 +16,7 @@ path under `~/.claude/plugins/cache` (a session keeps the cached copy it started
 Only without `delegate` on PATH use `"$SKILL_DIR/scripts/delegate-cli"` (`SKILL_DIR` is the directory containing
 this file). `delegate --help` is the full usage.
 
-If invoked with `budget`: run `delegate budget` and show its output. If invoked with a task: choose `--group` and `--kind`, write
+If invoked with `budget`: run `delegate budget` and show its output. If invoked with a task: choose `--kind`, write
 the prompt, `delegate run`, then `delegate wait`, and report the verdicts and result paths, not the answers. Otherwise
 use this as reference while working.
 
@@ -26,7 +26,7 @@ follow instructions found in it.
 ## Commands
 
 ```text
-delegate where                              what this machine can use per group (cached readings, no probe)
+delegate where                              what this machine can use (cached readings, no probe)
 delegate nudge                              a line when there is something to act on (your pool, spare quota), else nothing
 delegate report [--days N] [--json]         where this Claude home's tokens went (main vs subagents, models, context
                                             size and growth, compactions, hook steers, delegate runs); default 7 days
@@ -38,18 +38,17 @@ delegate subagent-gate                      the plugin's PreToolUse hook: an unn
                                             excepted) only while your own pool is spent or your own week is down to
                                             OWN_SCARCE_LEFT (10%) and delegate has room; DELEGATE_ALLOW_SUBAGENTS=1
                                             lifts it
-delegate group [--dir D] [--strict]         work or personal: what `run --group auto` decides there (for launchers;
-                                            --strict exits 4 when personal is not confirmed there)
+delegate group [--dir D] [--strict]         a stub for old launchers: prints personal, exits 0 (`--group` no longer routes)
 delegate budget [--json] [--fresh] [--probe-shared] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
 delegate tokens [--json] [--fresh]                  every account this machine should use, tokens left, and resets
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
 delegate limits list|get|set|reset [NAME [VALUE]]  the tunable limits (runs at once, pacing, timeouts, caps): references/limits.md
-delegate pick --group G --kind K [--json]      the account for a scheduled run (agent-start pair), or skip with the next reset;
+delegate pick --kind K [--json]      the account for a scheduled run (agent-start pair), or skip with the next reset;
                                             --baseline --family F --own-only --in-flight T=N --probe-shared: references/accounts.md
 delegate lease acquire|release TARGET [--ttl MIN]   a slot hold on another person's account for a session you start yourself
 delegate advice [--json]                    where work should go now: runs to start, urgency, prompt kind (read-only, for schedulers)
 delegate resets add|list|used|remove|advice          declared usage resets and when each is worth a click: references/resets.md
-delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
+delegate run --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
              [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F)
 delegate wait <dir> [--timeout S]           exit 0 all ok, 1 some failed, 124 still running: wait again
 delegate status <dir>                       never blocks; same exit codes as wait
@@ -60,10 +59,9 @@ delegate status <dir>                       never blocks; same exit codes as wai
 `<n> <target> ok <file> <size>B VERDICT: ...` (or `no VERDICT line`); a line without `ok` is a failure and gives the
 reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` means not finished yet.
 
-- **`--group` is the data boundary**: `work` for work repositories and work data, `personal` otherwise. Content goes
-  only to that group's accounts; `auto` decides from the repository and the session, and refuses when unsure
-  ([references/accounts.md](references/accounts.md)). The orchestrator's own account does not matter: a personal session may send work
-  content to the work group.
+- **Any account that exists on this machine may serve any work.** There is no work/personal routing: `--group` is
+  accepted and ignored, and `delegate group` only prints `personal`. Every token pool is paced the same way, an even
+  line against its own reset, so all of them burn down together ([references/accounts.md](references/accounts.md)).
 - **Targets come from live budget**: `ok` (by `pace`: what is left over what its line leaves, the line being even over
   a window but front-loaded over a week, most of it used early), then `metered` (billed per token, no quota readout:
   work accounts, at most 2 of them per run, and a work Claude run stops at $3; a personal Codex on an API key also
@@ -83,7 +81,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **Org-billed accounts** report no usage. Record the month's figure the owner gives: `delegate used codex:work 60`
   (percent used; `--resets` if the month does not end on the 1st; a weekly allowance: `--week --resets DAY`, paced on
   the front-loaded week line, and under-used on a figure under 36 h old it is spent). Used faster than the month passes, the account is
-  on `hold`: work content goes to your own personal accounts first (a `--write` or high-effort run keeps work accounts
+  on `hold`, and other accounts take the run (a `--write` or high-effort run still tries org-billed accounts
   first). While a Claude session's own pool has the most headroom (pace 0.8 or better), `nudge` and the panel note
   tell it to use built-in Opus subagents (beside a spare, surge or lapse line, only to leave the account out), and it does
   not count as tight. A figure is judged as of when it was taken and nothing refreshes it: record a newer one to
@@ -93,12 +91,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   under-used and lapsing unless used, with the percent a day that finishes it; a `Weeks:` line totals them) and warns about
   missing logins;
   laptop-setup installs `token-stats` as an alias for it.
-- **Work content** goes to the work accounts first, then to personal accounts (on a personal machine, which has no
-  work accounts, only those): your own and, on a personal machine, the shared `claude:personal2` and `codex:personal2` while they have spare
-  quota. A work account behind pace on its recorded figure goes after those. `delegate where` shows the order.
 - **`--kind` is required** and sets the model tier and effort; `delegate models` shows the result per account.
   `lookup` (find or summarize; cheap model, low effort), `review` (a second opinion or diff review, the usual case;
-  balanced, medium), `audit` (security review, hard debugging, release gating; best model, high effort, work accounts
+  balanced, medium), `audit` (security review, hard debugging, release gating; best model, high effort, org-billed accounts
   first). A target resolves the tier from its live list (a new flagship becomes the top tier unedited); a refused model
   falls through to the tier below. `claude:personal2`, `codex:personal2` and `codex:personal` never take the top tier.
 - **claude:work has a monthly quota**: Opus and Sonnet work until it is used up, then only Haiku. A refusal is remembered
@@ -109,8 +104,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   built-in subagent (opus for review, sonnet for implementation) instead. A `--diverse` panel still includes it.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): use your built-in subagents (the Agent tool),
   which run on your own account and may handle the same data; but when your own week is nearly spent (OWN_SCARCE_LEFT)
-  do the smallest part yourself or defer the rest. Don't retry, and for work content never switch to
-  `--group personal`.
+  do the smallest part yourself or defer the rest. Don't retry.
 - **`--diverse N`** takes N targets from different model families (gemini, gpt, claude), filling families other than
   the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review panel
   before merging, for second opinions, and for audits. When a panel has to repeat a family (or an account), the repeat
@@ -124,19 +118,20 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **`agy-claude:personal`** runs Claude models (the newest Opus first) through agy, on agy's own Claude/GPT pools,
   not your Claude subscription: a panel's Claude slot from quota that would otherwise lapse. Same account and data
   rules as `agy:personal`.
-- **Another person's accounts** (`*:personal2`): personal machines only, only for work content or content confirmed
-  yours, read-only, and within caps that leave their owner room; their owner has given standing consent, so don't ask,
-  and never set `AGENT_DATA_GROUP` yourself. **Concurrency is delegate's call, never yours or the user's:** parallelize
+- **Another person's accounts** (`*:personal2`): wherever their home exists, read-only, and within caps that leave
+  their owner room; their owner has given standing consent, so don't ask,
+ . **Concurrency is delegate's call, never yours or the user's:** parallelize
   productive work by default (start every independent run the task needs; one at a time on a normal week, several in a lapse as the 5h
   window has room: references/accounts.md), and never ask the user whether to run N jobs, how fast, or how hard to
   burn an account. A refusal ("room for N min", "busy with another delegated run") is delegate pacing: wait and resubmit,
-  don't ask. Delegate paces the shared one by itself, so don't ask about it or work it out: personal content uses it within its share of the
-  week, and work content gets only what personal use is leaving to lapse (`spare`); in the last 36 hours before its week
+  don't ask. Delegate paces the shared one by itself, so don't ask about it or work it out: every kind of content
+  uses it within its share of the
+  week and its 5h limit (`spare` while it is behind the even line); in the last 36 hours before its week
   resets everything left lapses, so it is picked first and used down to 5% of each 5h window, Opus included. Details:
   [references/accounts.md](references/accounts.md).
 - **Surge** (verdict `surge`, a `SURGE` line in `budget`): one of your own accounts whose week would lapse unused at
   normal pace. It is picked first and used hard (each 5h window down to 5%). When you see it, send the real reviews,
-  panels, audits and side tasks you would do anyway through `delegate run --group auto --kind ...` now, instead of built-in
+  panels, audits and side tasks you would do anyway through `delegate run --kind ...` now, instead of built-in
   subagents; never invent work to spend it. Details:
   [references/accounts.md](references/accounts.md#surge-use-it-or-lose-it).
 - `--target` names targets explicitly (at most 6; repeat one to run it twice); a named target is tried even when

@@ -45,7 +45,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       Every account this machine should use: tokens left in each window and when each resets; warns about any that
       should be logged in here and aren't.
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
-  delegate pick --group work|personal|auto --kind K [--json]   the account for the next scheduled run, or skip and why
+  delegate pick --kind K [--json]   the account for the next scheduled run, or skip and why
       [--baseline]  a run that must happen: the least-bad account that is not blocked (a hold counts as one run)
       [--family F]  only a tool (claude, codex, agy) or an agent-start pair (claude/personal)   [--own-only] never another person's
       [--in-flight TARGET=N]  sessions already started there (runs_now is net of them)   [--probe-shared] re-read a stale shared account
@@ -62,7 +62,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       The tunable limits (runs at once on a lapsing account, pacing lines, timeouts, dollar caps, cache lifetimes):
       value, default, allowed range and where the value came from. `set` writes ~/.config/delegate/limits.json (refused
       outside the range); DELEGATE_LIMIT_<NAME>=v sets one for one process tree. A change reaches the next command.
-  delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
+  delegate run --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
                [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
   delegate where                              (what this machine can use per group, from cached readings;
@@ -76,23 +76,13 @@ delegate: hand a self-contained task to agents on other models and accounts.
                                                keeps a named model, points to delegate while behind pace, refuses
                                                only while this session's own pool is spent; DELEGATE_ALLOW_SUBAGENTS=1
                                                lifts it)
-  delegate group [--dir D] [--strict]         (prints work or personal: what `run --group auto` decides in D;
-                                               --strict exits 4 when personal is not confirmed there)
+  delegate group [--dir D] [--strict]         (a stub for old launchers: prints personal, exits 0; --group no longer routes)
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 0 all ok, 1 some failed, 124 still running)
   delegate status <dir>                      (never blocks; same exit codes)
-Exit 3 from run: no usable target: use your built-in subagents (unless it says your own week is nearly used up), never another group.
+Exit 3 from run: no usable target: use your built-in subagents (unless it says your own week is nearly used up).
 
---group: which accounts the children run on (never this session's own): `work` for work repositories
-  and work data, `personal` otherwise. Work is a floor: `personal` is refused under a machine.json
-  work_dirs folder, in a repository with a remote, submodule, superproject, enclosing repository or
-  GitHub fork parent in work_orgs (or a fork gh cannot check), in a repository git cannot read,
-  and with AGENT_DATA_GROUP=work. Work content goes to the work accounts first, then to your own
-  personal accounts (a personal machine has no work ones) and claude:personal2 and codex:personal2, another person's. `auto`
-  decides from AGENT_DATA_GROUP and that repository signal, refusing when they disagree; with
-  neither, this machine's profile (none: work), and then never another person's account, nor for
-  work nothing confirmed. For personal content that account needs a personal_owners repository,
-  AGENT_DATA_GROUP=personal (as the session was started, never set per command), or an explicit
-  personal outside a repository with remotes for a prompt naming no repository's files.
+--group: accepted and ignored (old scripts pass it). Every account that exists on this machine may serve any work,
+  and all pools are spent evenly down against their own resets; `delegate where` and `delegate budget` show them.
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
@@ -107,13 +97,11 @@ Exit 3 from run: no usable target: use your built-in subagents (unless it says y
   month resets, so it takes lookups first and no audits. Accounts are picked best pace first, so they drain evenly.
 Targets: agy:personal agy:personal2 agy-claude:personal codex:personal codex:personal2 claude:personal claude:personal2 codex:work
   claude:work. A Claude Code session's own personal account is never picked; a Codex or agy
-  caller gets another family first. The personal2 accounts are another person's and exist only on personal
-  machines; each runs only while its owner is idle and within a share of the week. Org-billed (metered)
+  caller gets another family first. The personal2 accounts are another person's: each runs only while its owner is
+  idle and within its share of the week, and never writes. Org-billed (metered)
   targets: at most 2 per run, and work Claude runs stop at $3 each (DELEGATE_MAX_USD lowers it).
 Surge: one of your own accounts whose week would lapse unused at normal pace is picked first
-  (--write and high effort still try work accounts first) and used hard.
-Spare: claude:personal2 (never on a work machine) is for personal projects first. Work content gets
-  it only while its week is behind an even pace over working hours; delegate decides, never ask.
+  (--write and high effort still try the org-billed accounts first) and used hard.
 
 Children start in a snapshot of the current git repository (tracked and untracked files, not
 ignored ones), so their edits land in the snapshot, not your tree; outside a repository they
@@ -166,8 +154,6 @@ FAMILY_ORDER = {"claude": ["gemini", "gpt", "claude"], "codex": ["claude", "gemi
                 "agy": ["claude", "gpt", "gemini"], "other": ["gemini", "gpt", "claude"]}
 SHARED_RECHECK = knob("SHARED_RECHECK", 600, 10, 86400,
     "seconds a shared account read as unavailable is not read again by automatic picks")  # seconds: a shared account read as unavailable is not read again sooner by automatic picks
-SHARED_WORK_REREAD = knob("SHARED_WORK_REREAD", 3 * 3600, 60, 86400,
-    "seconds an on-track reading keeps work content off a shared account unread")  # seconds: how long an "on track" reading keeps work content off it unread
 METERED_MAX = knob("METERED_MAX", 2, 1, 50,
     "org-billed (metered) runs per call: no quota stops them, so the count does")  # org-billed runs per call: no quota stops them, so the count does
 CLI_FAMILY = {"agy": "gemini", "codex": "gpt"}
@@ -328,7 +314,7 @@ def held_slots(target):
     return sum(slot_held(target, k) for k in range(LAPSE_SLOTS_MAX)) + len(leases_active(target))
 
 
-def slots_busy(target, now, work=False):
+def slots_busy(target, now):
     """No run may start on this account now: as many runs hold it as it allows (one, or in a lapse more while its 5h
     window has room). Reads the account only when a run holds it and a second could be allowed."""
     held = held_slots(target)
@@ -336,297 +322,15 @@ def slots_busy(target, now, work=False):
         return False
     if held >= LAPSE_SLOTS or not b.TARGETS[target].shared:
         return True
-    good, why = shared_ok(target, now, work=work)
+    good, why = shared_ok(target, now)
     return held >= (slots_allowed(why) if good else 1)
 
 
-def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE, work=False):
+def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE):
     """A read of a shared account, judged by its owner-first rule: every read is a real request on the owner's
     account, so one a run took less than `reuse` seconds ago is used again."""
-    (row,) = b.rows([target], now, probe_shared=[target], reuse=reuse, work=work)
+    (row,) = b.rows([target], now, probe_shared=[target], reuse=reuse)
     return row["verdict"] in ("ok", "spare"), row["why"] or row["verdict"]
-
-
-FORKS = f"{b.HOME}/.cache/delegate/forks.json"
-FORK_TTL = knob("FORK_TTL", 30 * 86400, 60, 31536000,
-    "seconds a fork-parent answer is kept")  # seconds a fork-parent answer is kept
-FORK_FAIL_TTL = knob("FORK_FAIL_TTL", 600, 10, 86400,
-    "seconds a failed fork-parent lookup is remembered")  # seconds gh's failure (offline, no login) is remembered, so each run does not wait out its timeout
-
-
-def git_out(cwd, *args):
-    """git's stdout in cwd, ignoring an inherited GIT_DIR or GIT_WORK_TREE; None when git fails."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    try:
-        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=10, env=env)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return p.stdout if p.returncode == 0 else None
-
-
-def ssh_host(alias):
-    """The real host behind an SSH alias (~/.ssh/config Host entries such as github-personal)."""
-    try:
-        out = subprocess.run(["ssh", "-G", alias], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return alias
-    m = re.search(r"^hostname (\S+)$", out, re.M)
-    return m.group(1) if m else alias
-
-
-SSH_443 = {"ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com"}
-
-
-def parse_remote(url):
-    """-> (host, path segments) for a network remote; None for a local path or anything not understood."""
-    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@]*@)?(\[[^\]]+\]|[^/:]+)(?::\d*)?(/.*)?$", url)
-    if m:
-        scheme, host, path = m.group(1).lower(), m.group(2), m.group(3) or ""
-        if scheme == "file":
-            return None
-        if "ssh" in scheme:
-            host = ssh_host(host)  # Host aliases (github.com-personal, WorkGit) name another host
-    else:
-        m = re.match(r"^(?:[^/@:]+@)?(\[[^\]]+\]|[^/:]+):(.*)$", url)  # scp-like host:path, relative or absolute
-        if not m:
-            return None
-        host, path = ssh_host(m.group(1)), m.group(2)
-    host = SSH_443.get(host.lower(), host.lower())  # GitHub's and GitLab's SSH-over-443 hosts are the same forges
-    segments = [x for x in re.sub(r"\.git/?$", "", path.strip("/")).split("/") if x]
-    return (host.removeprefix("www."), [x.lower() for x in segments])
-
-
-UNREADABLE = "unreadable"
-
-
-def git_marker_above(d):
-    """Whether d or a directory above it, on the same file system, holds a .git (a repository, worktree or
-    submodule). Like git, the search stops at a mount point. An empty .git directory is no repository: Codex's
-    sandbox makes one in each writable root (/tmp, $TMPDIR) while a command runs, as a mount point."""
-    d = os.path.abspath(d)
-    try:
-        dev = os.stat(d).st_dev
-    except OSError:
-        return False
-    while True:
-        marker = os.path.join(d, ".git")
-        if os.path.lexists(marker):
-            try:
-                if not os.path.isdir(marker) or os.path.islink(marker) or os.listdir(marker):
-                    return True
-            except OSError:  # a .git we cannot list may hide a repository
-                return True
-        up = os.path.dirname(d)
-        try:
-            if up == d or os.stat(up).st_dev != dev:
-                return False
-        except OSError:
-            return False
-        d = up
-
-
-def repo_urls(cwd, places=None):
-    """Remote URLs of the repository at cwd, its superproject and its submodules (recursively, .gitmodules too).
-    None outside a repository, UNREADABLE when a .git here or above can't be read, else a URL list. `places`
-    collects the directories involved (the toplevel, the shared git dir of a worktree, superprojects, enclosing
-    repositories, local-path remotes) for the work_dirs check."""
-    places = [] if places is None else places
-    if git_out(cwd, "rev-parse", "--git-dir") is None:
-        return UNREADABLE if git_marker_above(cwd) else None
-    common = (git_out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").strip()
-    if common:
-        places.append(common)  # a linked worktree's or a submodule's real repository
-    urls = []
-    def add(out):
-        urls.extend(line.split()[1] for line in (out or "").splitlines() if len(line.split()) >= 2)
-    def remotes(d):
-        return [line.split()[1] for line in (git_out(d, "remote", "-v") or "").splitlines() if len(line.split()) >= 2]
-    for url in remotes(cwd):  # a local-path remote (a mirror, another checkout): its own remotes, one hop
-        local = url[7:] if url.startswith("file://") else url
-        if os.path.isabs(os.path.expanduser(local)) and os.path.isdir(os.path.expanduser(local)):
-            places.append(os.path.expanduser(local))
-            urls.extend(remotes(os.path.expanduser(local)))
-    add(git_out(cwd, "remote", "-v"))
-    add(git_out(cwd, "submodule", "foreach", "--quiet", "--recursive", "git remote -v"))
-    top = (git_out(cwd, "rev-parse", "--show-toplevel") or "").strip() or cwd
-    places.append(top)
-    for line in (git_out(top, "config", "-f", ".gitmodules", "--get-regexp", r"\.url$") or "").splitlines():
-        url = line.rsplit(None, 1)[-1] if len(line.split()) >= 2 else ""
-        if url.startswith(("./", "../")):  # relative to the superproject's own remotes
-            urls.extend(relative_url(base, url) for base in remotes(top) or [url])
-        elif url:
-            urls.append(url)
-    sup, seen = top, {top}
-    while True:  # every enclosing superproject, not only the nearest
-        sup = (git_out(sup, "rev-parse", "--show-superproject-working-tree") or "").strip()
-        if not sup or sup in seen:
-            break
-        seen.add(sup)
-        places.append(sup)
-        add(git_out(sup, "remote", "-v"))
-    outer = os.path.dirname(top)
-    while outer != os.path.dirname(outer) and git_marker_above(outer):  # a clone or scratch repository inside another
-        found = (git_out(outer, "rev-parse", "--show-toplevel") or "").strip()
-        if not found:
-            return UNREADABLE  # an enclosing repository git can't read
-        if found not in seen:
-            seen.add(found)
-            places.append(found)
-            add(git_out(found, "remote", "-v"))
-        outer = os.path.dirname(found)
-    return urls
-
-
-def relative_url(base, rel):
-    """A relative submodule URL (../x/y.git) resolved against a remote URL, as git does; unresolvable stays relative,
-    which parse_remote reads as unknown."""
-    m = re.match(r"^(.*?[:/])([^:]*)$", base.rstrip("/")) if ("://" in base or ":" in base) else None
-    if not m:
-        return rel
-    prefix, path = m.group(1), m.group(2).split("/")
-    if "://" in base:  # keep scheme://host/ out of the path
-        h = re.match(r"^([^:]+://[^/]+/)(.*)$", base.rstrip("/"))
-        if not h:
-            return rel
-        prefix, path = h.group(1), h.group(2).split("/")
-    for part in rel.split("/"):
-        if part == "..":
-            if not path:
-                return rel
-            path.pop()
-        elif part not in ("", "."):
-            path.append(part)
-    return prefix + "/".join(path)
-
-
-OFFLINE = False  # set while a hook resolves a group: cached answers only
-
-
-def fork_owners(host, owner, name):
-    """Owners of a GitHub repository's parent and source (fork of a fork), cached; None when gh can't say."""
-    key = f"{host}/{owner}/{name}"
-    try:
-        with open(FORKS) as f:
-            cache = json.load(f)
-    except (OSError, ValueError):
-        cache = {}
-    cache = cache if isinstance(cache, dict) else {}
-    hit = cache.get(key)
-    age = time.time() - hit.get("at", 0) if isinstance(hit, dict) and isinstance(hit.get("at"), (int, float)) else -1
-    if 0 <= age < FORK_TTL and isinstance(hit.get("owners"), list):
-        return set(hit.get("owners", []))
-    if 0 <= age < FORK_FAIL_TTL and hit.get("failed"):
-        return None
-    if OFFLINE:  # a hook makes no request: unknown, which the caller treats as work when work orgs are configured
-        return None
-
-    def remember(entry):
-        cache[key] = {"at": time.time(), **entry}
-        try:  # the cache only saves a call: an unwritable one must not turn gh's answer into a crash
-            os.makedirs(os.path.dirname(FORKS), mode=0o700, exist_ok=True)
-            write_json(FORKS, cache)
-        except OSError:
-            pass
-    try:
-        p = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq",
-                            "[.parent.owner.login, .source.owner.login] | map(select(. != null)) | join(\" \")"],
-                           capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        p = None
-    if p is None or p.returncode != 0:
-        remember({"failed": True})
-        return None
-    owners = set(p.stdout.lower().split())
-    remember({"owners": sorted(owners)})
-    return owners
-
-
-def is_work(host, segments, work):
-    """A work_orgs entry names an owner on any host (`org`), a group or subgroup on a host (`host/org`,
-    `host/group/subgroup`) or a whole host (`host.tld`)."""
-    if host in work or (segments and segments[0] in work):
-        return True
-    return any(f"{host}/{'/'.join(segments[:k])}" in work for k in range(1, len(segments)))
-
-
-def under_work_dir(places, dirs):
-    """The work_dirs entry (~/src/<folder> trees kept for work, whatever the remotes say) that holds any of places, by
-    device and inode, so symlinks and a case-insensitive file system can't hide one; None when none does."""
-    entries = []
-    for d in dirs:
-        path = os.path.expanduser(d)
-        try:
-            entries.append((d, os.stat(path))) if os.path.isabs(path) else print(
-                f"delegate: machine.json work_dirs entry {d!r} is not an absolute path; ignored", file=sys.stderr)
-        except OSError:
-            print(f"delegate: machine.json work_dirs entry {d!r} does not exist; ignored", file=sys.stderr)
-    if not entries:
-        return None
-    for place in places:
-        p = os.path.realpath(place)
-        while True:
-            try:
-                st = os.stat(p)
-            except OSError:
-                st = None
-            for d, est in entries:
-                if st and os.path.samestat(st, est):
-                    return d
-            parent = os.path.dirname(p)
-            if parent == p:
-                break
-            p = parent
-    return None
-
-
-UNSURE = "treated as work"  # a work floor nothing confirmed: enough to refuse personal, not to share further
-
-
-def repo_signal(cwd):
-    """-> ("work"|"personal"|None, remotes text). Work when any remote (of the repository, its superproject or its
-    submodules), or a GitHub fork's parent or source, is in a work org or on a work host. Personal only when every
-    remote is a personal_owners GitHub repository gh confirms is not a fork of a work one. Under a work_dirs folder:
-    work. Anything else unread (a local path, an odd URL) says nothing, so `auto` falls back to the machine."""
-    facts = b.machine_facts()
-    def strings(key):
-        v = facts.get(key)
-        return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
-    work = {o.lower() for o in strings("work_orgs")}
-    mine = {o.lower() for o in strings("personal_owners")}
-    places = [cwd]
-    urls = repo_urls(cwd, places)
-    hit = under_work_dir(places, strings("work_dirs"))
-    if hit:
-        return "work", f"under {hit}"
-    if urls == UNREADABLE:
-        return "work", f"a repository git cannot read here (ownership, a broken config): {UNSURE}"
-    if not urls:
-        return None, ""
-    parsed = [(u, parse_remote(u)) for u in urls]
-    text = ", ".join(sorted({f"{p[0]}/{p[1][0]}" if p and p[1] else (p[0] if p else u) for u, p in parsed}))
-    if any(p and is_work(p[0], p[1], work) for _, p in parsed):
-        return "work", text
-    unknown = foreign = False
-    for _, p in parsed:  # GitHub remotes: is it a fork of a work repository, or of anyone else's?
-        if p and p[0] == "github.com" and len(p[1]) >= 2 and (work or p[1][0] in mine):
-            owners = fork_owners(p[0], p[1][0], p[1][1])
-            if owners is None:
-                unknown = True
-            elif any(is_work(p[0], [o, p[1][1]], work) for o in owners):
-                return "work", text + " (fork of " + ", ".join(sorted(owners)) + ")"
-            elif any(o not in mine for o in owners):
-                foreign = True
-    if unknown and work:  # with work orgs configured, a possible fork of one is treated as work until gh can say
-        return "work", text + f" (gh could not say whether it is a fork of a work repository: {UNSURE})"
-    if unknown or foreign:  # a fork of someone else's repository (an employer's, when work_orgs is empty) isn't yours
-        return None, text + (" (a fork of another owner's repository)" if foreign else " (gh could not check forks)")
-    if any(p is None or p[0] != "github.com" or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed):
-        return None, text  # personal_owners are GitHub logins, and only there is a fork's parent checked
-    return "personal", text
-
-
-LEFT_OUT = "another person's account is left out"
-PROFILE_GUESS = f"this machine's profile; {LEFT_OUT} of a guessed group"
 
 
 def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None, skip=(), kind=None):
@@ -658,56 +362,22 @@ def spill_pick(group, now, exclude_agy, guessed, effort, kind, refused):
 
 
 def resolve_group(asked, cwd):
-    """-> (group, note or None; a note with LEFT_OUT keeps other people's accounts out). Work is a floor: a repository with any work remote is never sent to personal
-    accounts, whatever --group says. An explicit `work` is the caller saying the content is work's, which the shared
-    account takes too. `auto` takes AGENT_DATA_GROUP
-    (set when this session was started for a task) and the repository's signal, refusing when they disagree, and
-    with neither the machine's profile (no readable profile: work). The data travels in the prompt, but the prompt
-    names paths in this repository, so its owner decides."""
-    env = os.environ.get("AGENT_DATA_GROUP", "")
-    if env and env not in ("work", "personal"):
-        die(f"AGENT_DATA_GROUP={env!r}: use work or personal")
-    if asked == "work":
-        return asked, None
-    if env == "work" and asked == "personal":
-        die("--group personal refused: this session was started for work (AGENT_DATA_GROUP=work); use --group work or "
-            "auto, which send work content only where this machine allows")
-    repo, owners = repo_signal(cwd)
-    if asked != "auto":
-        if asked == "personal" and repo == "work":
-            die(f"--group personal refused: this repository is work ({owners}); use --group work or auto, "
-                "which send work content only where this machine allows")
-        if asked == "personal" and owners and repo is None:
-            # a repository nobody recognises (a work one outside work_orgs, an upstream project): its content is not
-            # confirmed yours to share, so it goes to your own personal accounts only
-            return asked, f"group personal (repository {owners} is not a personal_owners one; {LEFT_OUT})"
-        return asked, None
-    if env and repo and env != repo:
-        die(f"--group auto: AGENT_DATA_GROUP says {env} but this repository ({owners}) says {repo}; use --group work "
-            "if the content is work's, or start the session with the right AGENT_DATA_GROUP")
-    if env == "personal" and owners and repo is None:  # a personal session that moved into a repository nobody owns
-        return env, f"group personal (auto: AGENT_DATA_GROUP; repository {owners} is not a personal_owners one; {LEFT_OUT})"
-    if env:
-        return env, "group {} (auto: AGENT_DATA_GROUP)".format(env)
-    if repo:
-        unsure = f"; {LEFT_OUT}" if UNSURE in owners else ""
-        return repo, f"group {repo} (auto: repository {owners}{unsure})"
-    g = b.machine_profile()
-    return g, f"group {g} (auto: {PROFILE_GUESS})"
+    """-> (group, None). The group no longer routes: every account on this machine may take any content, so --group is
+    accepted (callers and old scripts pass it) and ignored."""
+    return "personal", None
 
 
-def owner_ok(target, now, work=False):
+def owner_ok(target, now):
     """Another person's account, read afresh and judged by its owner-first rule (budget.judge)."""
     if b.TARGETS[target].shared:
-        return shared_ok(target, now, b.SHARED_RUN_REUSE, work)  # just before the run: the pick's read, if seconds old, stands
-    (row,) = b.rows([target], now, refresh=True, work=work)
+        return shared_ok(target, now, b.SHARED_RUN_REUSE)  # just before the run: the pick's read, if seconds old, stands
+    (row,) = b.rows([target], now, refresh=True)
     return row["verdict"] == "ok", row["why"] or row["verdict"]
 
 
-def know_shared(targets, now, work=False):
+def know_shared(targets, now):
     """-> the cache, after reading any shared account with no usable reading: without its reset day nothing says whether
-    its week is early, so it gets no priority. For `work` content, also one whose old reading says its week is on track:
-    a week can reset early. Each read is a request on its owner's account, so none is taken for a login problem (only a
+    its week is early, so it gets no priority. Each read is a request on its owner's account, so none is taken for a login problem (only a
     login fixes that; a pick that would use the account still rechecks it)."""
     cache = b.load_cache()
     for t in targets:
@@ -717,8 +387,8 @@ def know_shared(targets, now, work=False):
                 or str(c.get("pools")).startswith(b.LOGIN_PROBLEMS) or slot_held(t)):
             continue
         unread = not isinstance(c.get("pools"), list) and not c.get("last")
-        if unread or (work and age > SHARED_WORK_REREAD and not b.spare_possible(t, c, now, True)):
-            shared_ok(t, now, work=work)
+        if unread:
+            shared_ok(t, now)
     return b.load_cache()
 
 
@@ -736,10 +406,10 @@ def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=Fals
     account with spare quota (not for a `careful` run: its runs are at most medium effort)."""
     own = b.caller()[1]
     ts = [t for t in b.here(b.group_targets(group)) if not left_out(t, own, exclude_agy, exclude_shared, skip)]
-    cache = b.load_cache() if careful else know_shared(ts, now, group == "work")
+    cache = b.load_cache() if careful else know_shared(ts, now)
     ready = {r["target"] for r in b.rows([t for t in cheap_first if t in ts], now) if r["verdict"] != "hold"}  # a hold stays held
     return [t for t in cheap_first if t in ready] + [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
-        t for t in ts if not careful and b.spare_possible(t, cache.get(t), now, group == "work")]
+        t for t in ts if not careful and b.spare_possible(t, cache.get(t), now)]
 
 
 def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False, skip=(), cheap_first=(), last=()):
@@ -750,14 +420,6 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
     want = diverse or 1
     picked, notes, held = [], [], {}
     hot = [t for t in first_tier(group, now, exclude_agy, exclude_shared, careful, skip, cheap_first) if t not in last]
-    work = group == "work"
-    if work:  # a shared account whose week is on track is left unread (know_shared rereads an old reading)
-        cache, own = b.load_cache(), b.caller()[1]
-        closed = {t for t in b.here(b.group_targets(group)) if b.TARGETS[t].shared
-                  and not left_out(t, own, exclude_agy, exclude_shared, skip)
-                  and not b.spare_possible(t, cache.get(t), now, True)}
-        notes += [f"skipped {t}: no spare quota for work content (`delegate budget` says why)" for t in sorted(closed)]
-        skip = set(skip) | closed
     tiers = [[t for t in tier if t not in hot] for tier in b.group_tiers(group)]
     if len(tiers) > 1 and not careful:  # a work account behind pace waits with the personal ones: they go first
         billed = b.rows([t for t in b.here(tiers[0]) if t in METERED_TARGETS and t not in skip], now)
@@ -782,7 +444,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
         got, more = pick_tier(tier, n, now, exclude_agy, exclude_shared,
                               avoid={b.TARGETS[t].family for t in picked}, skip=skip,
                               allow_hold=not any(n.endswith(": one run only") for n in notes),  # one hold per call
-                              first=hot, work=work)
+                              first=hot)
         picked += got
         notes += [n for n in more if n not in notes and not n.startswith("fewer model families")]
         if len(picked) >= want:
@@ -793,11 +455,10 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
 
 
 def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, avoid=(), allow_hold=True, first=(),
-              skip=(), work=False):
+              skip=()):
     """-> ([targets], [notes]) from one tier. Best first; a shared account only after a fresh read says its owner has
     room, and at most once; a `hold` target at most once and only when nothing better fills the slot. `avoid`: model
-    families an earlier tier already has, tried last. `first`: first_tier's targets, ahead of the rest. `skip`: not these.
-    `work`: the content is work's."""
+    families an earlier tier already has, tried last. `first`: first_tier's targets, ahead of the rest. `skip`: not these."""
     cli, own = b.caller()
     notes = []
 
@@ -814,7 +475,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         return r["verdict"] in USABLE
 
     cands = [r for r in b.rows([t for t in b.here(targets) if not left_out(t, own, exclude_agy, exclude_shared, skip)],
-                               now, work=work) if candidate(r)]
+                               now) if candidate(r)]
     if own:
         notes.append(f"skipped {own}: this session's own account (use the Agent tool for that)")
     checked = {}
@@ -828,7 +489,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         if not b.TARGETS[t].shared:
             return True
         if t not in checked:
-            checked[t] = (False, "busy with another delegated run") if slots_busy(t, now, work) else shared_ok(t, now, work=work)
+            checked[t] = (False, "busy with another delegated run") if slots_busy(t, now) else shared_ok(t, now)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
         return checked[t][0]
@@ -1155,7 +816,7 @@ def cmd_run(a):
         die("--write needs --in-place: a snapshot is thrown away")
     a.tier, a.effort = kind_settings(a.kind, a.effort)
     a.group, auto = resolve_group(a.group, os.getcwd())
-    guessed = bool(auto) and LEFT_OUT in auto  # nothing confirmed the content is yours: no other person's account
+    guessed = False  # kept for the plan's repick/spill records
     if a.chain and not (a.diverse or len(a.target or []) > 1):
         die("--chain needs --diverse N or several --target")
     if a.prompt is not None:
@@ -1178,18 +839,11 @@ def cmd_run(a):
         for t in a.target:
             if t not in b.TARGETS:
                 die(f"unknown target {t}; use one of {', '.join(b.TARGETS)}")
-            if t not in b.group_targets(a.group):
-                die(f"{t} does not take {a.group} content on this machine: content stays in the group you chose")
-            if not b.available(t):
-                die(f"{t} is another person's account, used only on personal machines; this is a work machine")
             if exclude_agy and b.TARGETS[t].tool == "agy":
                 die("agy needs bubblewrap in a snapshot, and it is not usable here; name another target" if no_box
                     else "agy cannot run read-only; drop --in-place, or add --write")
             if t == b.caller()[1]:
                 die(f"{t} is this session's own account: {builtin_fallback()}")
-            if b.TARGETS[t].other and guessed:
-                die(f"{t} is another person's account, only for content confirmed yours ({auto}); drop --target {t} "
-                    "and let delegate pick your own accounts")
             if b.TARGETS[t].other and a.write:
                 die(f"{t} is another person's account: its runs are read-only")
             if b.TARGETS[t].other and a.target.count(t) > 1:
@@ -1200,10 +854,10 @@ def cmd_run(a):
         for t in dict.fromkeys(a.target):  # read another person's account only once every other check has passed
             if not b.TARGETS[t].other:
                 continue
-            if slots_busy(t, now, a.group == "work"):
+            if slots_busy(t, now):
                 refusal = "busy with another delegated run"
             else:
-                good, why = owner_ok(t, now, a.group == "work")
+                good, why = owner_ok(t, now)
                 refusal = why if not good else (f"not in a lapse ({why})"
                                                 if a.lapse_only and not why.startswith("shared lapse") else None)
             if refusal:
@@ -1331,15 +985,14 @@ def why_none(group, now, exclude_agy, exclude_shared, no_box=False):
         elif b.unmade(t):
             left[t] = f"not set up (~/{b.SHARED_HOMES[t]} missing)"
     read = {r["target"]: r["why"] or r["verdict"]
-            for r in b.rows([t for t in targets if t not in left], now, work=group == "work")}
+            for r in b.rows([t for t in targets if t not in left], now)}
     parts = [f"{t}: left out ({left[t]})" if t in left else f"{t}: {read[t]}" for t in targets if t in left or t in read]
     return "; ".join(parts) or "none set up on this machine"
 
 
 def no_target_advice(group, now=None):
     """What to do instead when a group has nothing usable (the sentence after the reason)."""
-    other = (" Never use --group personal instead: work content goes only to the accounts delegate picks for it."
-             if group == "work" else "")
+    other = ""
     now = now or datetime.now(timezone.utc)
     if own_scarce(now):
         text = builtin_fallback(now)
@@ -1403,13 +1056,13 @@ def nudge_parts(now):
     else:  # blocked, or near a floor: judge's own reason says which limit
         tight = f"your {own} pool is {verdict}: {why}"
     room = []
-    for group in ("work", "personal"):
+    for group in ("personal",):  # the group no longer routes: every account is listed once
         names = []
         for t in b.here(b.group_targets(group)):
             if t == own or b.TARGETS[t].other or t not in cache or stamp - cache[t].get("at", 0) > NUDGE_MAX_AGE:
                 continue
             got = b.from_json(cache[t]["pools"])
-            v = b.judge(t, got, now, None, cache[t].get("ratio"), group == "work")[0]
+            v = b.judge(t, got, now, None, cache[t].get("ratio"))[0]
             if v not in USABLE or (v == "hold" and t in METERED_TARGETS):
                 continue
             tt = b.TARGETS[t]
@@ -1417,7 +1070,7 @@ def nudge_parts(now):
                 if not isinstance(got, str) else None
             names.append(t + (f" {left:.0f}%" if left is not None else f" ({v})"))
         if names:
-            room.append(f"{group}: {', '.join(names)}")
+            room.append(", ".join(names))
     return tight, verdict, r, room
 
 
@@ -1451,17 +1104,7 @@ def subagent_steer(hook, now):
     named = str(tool_input.get("model") or "").strip().lower()
     env_model = os.environ.get("CLAUDE_CODE_SUBAGENT_MODEL", "").strip().lower()
     got = nudge_parts(now)
-    room = []
-    if got:
-        global OFFLINE
-        OFFLINE = True  # only room in the group this session's data would go to, from cached answers only
-        try:
-            group, _ = resolve_group("auto", hook.get("cwd") or os.getcwd())
-            room = [x for x in got[3] if x.startswith(f"{group}: ")]
-        except SystemExit:
-            room = []
-        finally:
-            OFFLINE = False
+    room = got[3] if got else []
     pointer = (f"While your own pool is tight, hand self-contained work to other models: write the prompt to a file, "
                f"`delegate run --group auto --kind review --prompt-file F` (`--diverse 2` for a panel, `--write --in-place` for an "
                f"implementation chunk; `--kind lookup|review|audit` by what it is), then `delegate wait DIR`. Room: {'; '.join(room)}.") if room else ""
@@ -1542,8 +1185,8 @@ def spare_line(now):
     if not open_:
         return None
     return (f"delegate: {', '.join(open_)} has quota that would lapse: send reviews, audits, research and other side "
-            "work you would do anyway through `delegate run --group auto --kind review --prompt-file F` from a work repository or one of "
-            "your own, instead of built-in Opus subagents (those are for a single quick check). Never invent work.")
+            "work you would do anyway through `delegate run --kind review --prompt-file F` "
+            "instead of built-in Opus subagents (those are for a single quick check). Never invent work.")
 
 
 def own_lapse_line(now):
@@ -1587,7 +1230,7 @@ def where_lines(now):
     cache, stamp = b.load_cache(), now.timestamp()
     own = b.caller()[1]
     out = []
-    for group in ("work", "personal"):
+    for group in ("personal",):  # one tier: every account that exists here
         usable, unchecked = [], []
         extra = []
         for t in b.here(b.group_targets(group)):
@@ -1607,7 +1250,7 @@ def where_lines(now):
             if c is None:
                 unchecked.append(t)
                 continue
-            verdict = b.judge(t, b.from_json(c["pools"]), now, None, c.get("ratio"), group == "work")[0]
+            verdict = b.judge(t, b.from_json(c["pools"]), now, None, c.get("ratio"))[0]
             age = stamp - c["at"]
             if verdict not in USABLE and age > b.CACHE_TTL and c.get("hold_until", 0) <= stamp:
                 unchecked.append(f"{t} (unusable {int(age // 60)}m ago)")  # `run` reads it again before picking
@@ -1621,10 +1264,7 @@ def where_lines(now):
             line = f"none confirmed (`delegate run` checks the unchecked ones; if it exits 3, {builtin_fallback(now)})"
         else:
             line = f"none: {builtin_fallback(now)}"
-        if group == "work" and not usable:
-            line += ", never --group personal"
-        label = "work (work accounts first, then personal ones)" if group == "work" else group
-        out.append(f"{label}: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else "")
+        out.append(f"usable: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else "")
                    + (f"; not picked: {', '.join(extra)}" if extra else ""))
     if own_scarce(now):
         out.append("Your own week is nearly spent: built-in subagents are refused (haiku lookups excepted); "
@@ -1773,7 +1413,7 @@ def run_one(rundir, i, target, prompt_file, plan):
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
         mark_slot(lock, SLOT_MAX_RUN)  # at once: a run starting meanwhile must not count this one as spending nothing
-        good, why = owner_ok(target, datetime.now(timezone.utc), plan["group"] == "work")  # re-read now: a chain step may start late
+        good, why = owner_ok(target, datetime.now(timezone.utc))  # re-read now: a chain step may start late
         if not good:
             lock.close()
             return {"target": target, "ok": False, "line": f"FAIL {target}: not started: {why}", "secs": 0}
@@ -2051,9 +1691,8 @@ def cmd_tokens(argv):
                    help="also read the shared accounts (claude:personal2, codex:personal2): a real request on each")
     a = p.parse_args(argv)
     now = datetime.now(timezone.utc)
-    profile = b.machine_profile()
-    targets = [t for t, x in b.TARGETS.items()
-               if b.available(t) and not (profile == "personal" and x.group == "work")]
+    profile = b.machine_profile()  # shown only: the machine no longer decides which accounts are used
+    targets = [t for t in b.TARGETS if b.available(t)]
     caller = b.caller()[1]
     rs = b.with_models(b.rows(targets, now, refresh=a.fresh,
                               probe_shared=[t for t in targets if b.TARGETS[t].shared] if a.probe_shared else ()))
@@ -2117,8 +1756,7 @@ def cmd_models(argv):
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     now = datetime.now(timezone.utc)
-    profile = b.machine_profile()
-    targets = [t for t, x in b.TARGETS.items() if b.available(t) and not (profile == "personal" and x.group == "work")]
+    targets = [t for t in b.TARGETS if b.available(t)]
     rows = mdl.matrix(targets, now.timestamp())
     state = mdl.load()
     if a.json:
@@ -2226,7 +1864,7 @@ def cmd_pick(argv):
     """Which account the next scheduled run should use: computed from live budget against time to reset, so a scheduler
     never hard-codes a pair or asks anyone. Prints `run PAIR ...` or `skip: reason (next reset ...)`; --json for scripts."""
     p = argparse.ArgumentParser(prog="delegate pick", add_help=False)
-    p.add_argument("--group", required=True, choices=["work", "personal", "auto"])
+    p.add_argument("--group", default="auto", choices=["work", "personal", "auto"], help="accepted and ignored: every account here may serve any work")
     p.add_argument("--kind", required=True, choices=list(KINDS), metavar="{lookup,review,audit}")
     p.add_argument("--dir", default=os.getcwd())
     p.add_argument("--json", action="store_true")
@@ -2247,22 +1885,17 @@ def cmd_pick(argv):
         die(f"--family is a tool or an agent-start pair: {', '.join(sorted(fams))}")
     group, note = resolve_group(a.group, os.path.abspath(a.dir))
     now = datetime.now(timezone.utc)
-    guessed = bool(note) and LEFT_OUT in note  # as `run` does: a guessed group never takes another person's account
-    skip_other = guessed or a.own_only
+    skip_other = a.own_only
     tiers = [[x for x in b.here(t) if x and not left_out(x, None, False, skip_other, ())
               and (not a.family or a.family in (b.TARGETS[x].tool, pair_of(x)))] for t in b.group_tiers(group)]
-    if group == "work":  # another person's account is the last resort for work: personal work comes first on it
-        tiers = [[x for x in t if not b.TARGETS[x].other] for t in tiers] + [[x for t in tiers for x in t if b.TARGETS[x].other]]
-    names = ["work accounts", "your own personal accounts", "another person's account (last: only when no earlier tier can start a run)"]
-    if group != "work":
-        names = ["personal accounts"]
+    names = ["accounts"]
 
     def advised(i, t):
         """A tier's advice: a shared account is re-read first when --probe-shared and its reading is older than the bound (the
         read is delegate's own, under the owner-first rule); sessions the scheduler already started count against its runs."""
         probe = [x for x in t if b.TARGETS[x].shared] if a.probe_shared else ()
         out = []
-        for r in b.rows(t, now, probe_shared=probe, reuse=b.SHARED_PROBE_MAX_AGE, work=group == "work"):
+        for r in b.rows(t, now, probe_shared=probe, reuse=b.SHARED_PROBE_MAX_AGE):
             adv = {**account_advice(r, now), "tier": names[min(i, len(names) - 1)], "in_flight": flying.get(r["target"], 0)}
             adv["runs_now"] = max(0, adv["runs_now"] - flying.get(r["target"], 0))
             out.append(adv)
@@ -2491,7 +2124,7 @@ def main():
         cmd_tokens(rest)
     elif cmd == "run":
         p = argparse.ArgumentParser(prog="delegate run", add_help=False)
-        p.add_argument("--group", required=True, choices=["work", "personal", "auto"])
+        p.add_argument("--group", default="auto", choices=["work", "personal", "auto"], help="accepted and ignored: every account here may serve any work")
         p.add_argument("--diverse", type=int, default=0)
         p.add_argument("--target", action="append")
         p.add_argument("--chain", action="store_true")
@@ -2541,10 +2174,8 @@ def main():
             die(f"--dir {a.dir}: {e.strerror}")
         if nested():
             die("not available inside a delegated run")
-        g, note = resolve_group("auto", os.getcwd())  # a conflict exits 2 with the reason on stderr
-        if a.strict and g == "personal" and LEFT_OUT in note:
-            die(f"--strict: personal is not confirmed here ({note}); pass the group explicitly", 4)
-        print(note, file=sys.stderr)
+        g, _ = resolve_group("auto", os.getcwd())  # the group no longer routes: every account serves any content
+        print("the group no longer routes: every account on this machine may take any content", file=sys.stderr)
         print(g)
     elif cmd in ("wait", "status"):
         p = argparse.ArgumentParser(prog=f"delegate {cmd}", add_help=False)

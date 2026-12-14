@@ -29,19 +29,6 @@ tool=${kind%%-*}  # agy-claude runs on agy
 # A delegated agent never delegates again: depth is passed down, and children also find a refusing `delegate` first
 # on PATH in case their CLI drops the variable.
 ((${DELEGATE_DEPTH:-0} < 1)) || { echo "refusing: already inside a delegated run" >&2; exit 2; }
-# The personal2 accounts belong to another person and exist only on personal machines: laptop-setup records the
-# machine's profile, and anything but a readable "personal" counts as a work machine.
-if [[ $account == personal2 ]] && ! python3 -I -c '
-import json, os, sys
-try:
-    p = json.load(open(os.path.expanduser("~/.local/share/laptop-setup/machine.json"))).get("profile")
-except Exception:
-    p = None
-sys.exit(p != "personal")' 2>/dev/null; then
-  echo "refusing $target: another person's account, used only on personal machines (this one is not; profile in" \
-    "$HOME/.local/share/laptop-setup/machine.json)" >&2
-  exit 2
-fi
 # claude:personal2 and codex:personal2 are another person's own accounts: only `delegate run` may start them, after
 # their owner-first checks.
 shared=''; [[ $target == claude:personal2 || $target == codex:personal2 ]] && shared=1
