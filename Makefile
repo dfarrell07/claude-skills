@@ -1,4 +1,4 @@
-.PHONY: help lint test unit-test triage-test interview-test shellcheck markdownlint yamllint gitlint work-summary work-summary-test peers-test delegate-test private-test hooks hooks-test
+.PHONY: help lint test unit-test triage-test jira-test interview-test shellcheck markdownlint yamllint gitlint work-summary work-summary-test peers-test delegate-test private-test hooks hooks-test
 
 help:
 	@echo "Available targets:"
@@ -6,6 +6,7 @@ help:
 	@echo "  test          - Run linters + unit tests"
 	@echo "  unit-test     - Run offline skill tests"
 	@echo "  triage-test   - Run offline personal Jira triage tests"
+	@echo "  jira-test     - Run offline jira.sh tests"
 	@echo "  interview-test - Run offline career-advocate interview tests"
 	@echo "  shellcheck    - Check bash scripts with shellcheck"
 	@echo "  markdownlint  - Check markdown files with markdownlint"
@@ -30,10 +31,13 @@ test: lint unit-test
 unit-test:
 	@echo "Running cve-agent unit tests..."
 	@bash skills/cve-agent/scripts/test.sh --level 1
-	@$(MAKE) triage-test work-summary-test interview-test peers-test delegate-test private-test hooks-test private-check
+	@$(MAKE) triage-test jira-test work-summary-test interview-test peers-test delegate-test private-test hooks-test private-check
 
 triage-test:
 	@python3 skills/personal-jira-triage/tests/test_triage.py
+
+jira-test:
+	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/jira/tests/test_jira.py
 
 interview-test:
 	@python3 skills/career-advocate/tests/test_interview.py

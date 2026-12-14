@@ -36,20 +36,33 @@ VIEW_FIELDS='summary,status,assignee,reporter,priority,issuetype,description,com
 
 cmd_view() {
   local key="$1"
-  local output
+  local output labels
+  # The security label checks need jq; without it they would pass silently.
+  if ! command -v jq > /dev/null 2>&1; then
+    echo "ERROR: view needs jq to check the issue's security labels" >&2
+    return 1
+  fi
   output=$(run_with_retry acli jira workitem view "$key" \
     --fields "$VIEW_FIELDS" \
     --json)
 
-  if echo "$output" | jq -e \
-    '([.fields.labels[]? | select(test("^CVE-"))] | length > 0) and .fields.resolution == null' \
-    > /dev/null 2>&1; then
-    echo "WARNING: Unresolved CVE — this issue may be under embargo. Do not share details externally." >&2
-  elif echo "$output" | jq -e \
-    '[.fields.labels[]? | select(test("^Security"))] | length > 0' \
-    > /dev/null 2>&1; then
-    echo "WARNING: This issue has security labels. Data may be restricted — review before sharing." >&2
-  fi
+  labels=$(printf '%s\n' "$output" | jq -r '
+    if ([.fields.labels[]? | select(test("^CVE-"))] | length > 0) and .fields.resolution == null then "cve"
+    elif [.fields.labels[]? | select(test("^Security"))] | length > 0 then "security"
+    else "none" end' 2> /dev/null) || labels=unknown
+  case "$labels" in
+    cve)
+      echo "WARNING: Unresolved CVE — this issue may be under embargo. Do not share details externally." >&2
+      ;;
+    security)
+      echo "WARNING: This issue has security labels. Data may be restricted — review before sharing." >&2
+      ;;
+    none)
+      ;;
+    *)
+      echo "WARNING: Could not check this issue's security labels. Treat it as restricted — review before sharing." >&2
+      ;;
+  esac
 
   echo "$output"
 }
