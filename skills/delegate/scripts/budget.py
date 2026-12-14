@@ -98,57 +98,35 @@ def machine_profile():
 
 
 def group_tiers(group):
-    """The targets that may take a group's content, in tiers tried in order. Work content goes to the work accounts
-    first and then to personal ones (a personal machine has no work accounts): the user's own, and the other person's
-    accounts (the user's standing decision; available() keeps them off work machines), each judged by its owner-first
-    rule with the work line. machine.json's old work_delegation key is ignored."""
-    if group == "work":
-        return [GROUPS["work"], list(GROUPS["personal"])]
-    return [GROUPS[group]]
+    """One tier: every target on this machine may take any content. The group no longer routes: an account that exists
+    here is used whatever the content, and ranked like any other by its pace."""
+    return [list(TARGETS)]
 
 
 def group_targets(group):
-    """Every target that may take a group's content here, preferred tier first."""
-    return [t for tier in group_tiers(group) for t in tier]
+    """Every target here, whatever the group asked for."""
+    return list(TARGETS)
 
 
 def available(target):
-    """Whether this machine may use the target: another person's accounts only on a personal machine."""
-    return not TARGETS[target].other or machine_profile() == "personal"
+    """Whether this machine may use the target: any account whose home exists here (unmade() hides the rest)."""
+    return True
 
 
 def here(targets):
     return [t for t in targets if available(t)]
-# Every weekly window is paced on a front-loaded line: use is spread over the week from its start, the rate falling
-# roughly logarithmically toward the reset (total_line). A shared account is its owner's and for personal projects
-# first. Personal content may use it while its owner is idle and inside a share that follows that line. Work content may
-# use only what personal projects leave: its share of the line rises roughly exponentially toward the reset
-# (work_share), and a catch-up line lifts it sooner whenever the windows left could not otherwise spend the week.
-TOTAL_FRONT = knob("TOTAL_FRONT", 4.0, 0.1, 50.0,
-    "pacing: how front-loaded the weekly line is (its start rate is 1+a times its end rate)")  # a: the line is ln(1 + a x) / ln(1 + a); its rate at the start is (1 + a) times the rate at the reset
+# Every window is paced evenly against its own reset: use is spread over the window from its start (total_line). A shared
+# account is its owner's first: it may be used while its owner is idle and inside a share that follows that line.
 SHARED_5H_MAX_USED = knob("SHARED_5H_MAX_USED", 20, 0, 95,
     "percent of a 5h window used above which the owner of a shared account is taken to be working")  # percent; above this the owner is probably working
 SHARED_5H_SPARE_USED = knob("SHARED_5H_SPARE_USED", 60, 0, 95,
-    "percent of a 5h window up to which a spare run on a shared account may start")  # behind the work line: runs start up to this, so no 5h window is ever taken whole
+    "percent of a 5h window up to which a spare run on a shared account may start")  # behind the line: runs start up to this, so no 5h window is ever taken whole
 SHARED_BASE, SHARED_TOP = 25, 90  # percent of the week: a personal share open from the start, and the line's end
-SHARED_WORK_MAX = knob("SHARED_WORK_MAX", 75, 0, 75,
-    "percent of a shared account's week that work content may use at most (not above 75)")  # percent of the week work content may use at most: the owner keeps the rest
 SHARED_MARGIN = knob("SHARED_MARGIN", 10, 0, 50,
     "points above the pacing line that personal content may still run on a shared account")  # points above the line that personal content may still run, "ok" rather than "spare"
-WORK_SHARE_RISE = knob("WORK_SHARE_RISE", 3.0, 0.1, 20.0,
-    "pacing: how steeply work content's share of a personal account (any) rises toward the reset")  # c: work's share of the line is (e^(c x) - 1) / (e^c - 1): 18% half way, 39% at 5/7, 100% at the end
 WINDOW_WEEK_PCT = 15  # percent of the week one whole 5h window can spend: the most any window can add
-SHARED_WORK_IDLE = knob("SHARED_WORK_IDLE", 0.5, 0, 1,
-    "codex/agy of another person: line share work may use while personal use is idle (0: off)")  # fraction of the line total_line(x) work may fill when the account's own use is behind it: its personal projects leave it idle
-WORK_HOURS = (8, 18)  # local weekday hours work content runs in: the catch-up line counts only these
-WORK_PCT_PER_HOUR = knob("WORK_PCT_PER_HOUR", 1.5, 0.1, 20.0,
-    "percent of the week one working hour can spend (the catch-up line)")  # percent of the week a working hour can spend: a 5h window's 60% of 15% over its 5h is 1.8, less the idle hours: 1.5
-SHARED_FEASIBLE = knob("SHARED_FEASIBLE", 1.25, 0.5, 5.0,
-    "catch-up line: keep what is left within this many times what the working hours can spend")  # the catch-up line keeps what is left within this many times what the working hours can spend.
-# Quiet week, work spending at full rate: at 1.0 the line is 25% on Tuesday and 55% on Thursday and the week ends at 73%;
-# at 1.25, 13% and 51%, ending at 60%; at 2.0, 2% and 36%, ending at 39-54%. A tuning choice: later opening, less used.
 # Lapse: in the last SHARED_LAPSE_HOURS before a shared account's week resets, what is left lapses whoever it belongs to,
-# so the caps above (the work maximum, the line, the owner-active test) stop: any content may use each 5h window down to
+# so the caps above (the line, the owner-active test) stop: any content may use each 5h window down to
 # SHARED_LAPSE_KEEP_5H percent left, and the account is picked first. delegate-cli then lets the run use the best model.
 SHARED_LAPSE_HOURS = knob("SHARED_LAPSE_HOURS", 36, 0, 36,
     "hours before a shared account's week resets in which what is left lapses and may be used")
@@ -207,18 +185,15 @@ def week_x(w, now):
 
 
 def total_line(x, top=100.0):
-    """Percent of a week's quota to have used by fraction x of it: front-loaded, its rate falling like 1 / (1 + a x),
-    so the early days carry most of it and the last carry little the 15%-of-the-week 5h windows could not spend."""
-    return top * math.log1p(TOTAL_FRONT * x) / math.log1p(TOTAL_FRONT)
+    """Percent of a window's quota to have used by fraction x of it: even, whatever the window."""
+    return top * x
 
 
 def pace(p, now):
     """R = the share of the quota left over the share the line has left: above 1, behind the line (spare that lapses
-    unless used); below 1, ahead of it. A weekly window follows total_line; any other is spent evenly."""
+    unless used); below 1, ahead of it. Every window is spent evenly."""
     p = fresh(p, now)
     t = max((p.reset - now).total_seconds(), 60)
-    if p.window == WEEK:
-        return p.left / max(100 - total_line(week_x(p, now)), 0.5)
     return p.left * p.window.total_seconds() / (100 * t)
 
 
@@ -359,67 +334,15 @@ def assess(pools, now, orchestrator=False, floor=None, surging=False):
     return ("hold" if r is not None and r < hold and not surging else "ok"), r, name  # a surge: the week lapses
 
 
-def work_share(x):
-    """The share of the line work content may take at fraction x of the week: small while personal projects might still
-    want it, rising roughly exponentially to all of it at the reset."""
-    return math.expm1(WORK_SHARE_RISE * x) / math.expm1(WORK_SHARE_RISE)
-
-
-OWN_WORK_LINE = knob("OWN_WORK_LINE", 1, 0, 1,
-    "1: work content may use your own accounts only below the rising work share of the week; 0: off")
-
-
-def own_work_line(w, now):
-    """Percent used of one's own personal account's week below which work content may use it: the line's work share,
-    so work gets little early and, rising roughly exponentially, all of it by the reset. Personal use goes first."""
-    x = week_x(w, now)
-    return total_line(x) * work_share(x)
-
-
-def work_kept(mine, now):
-    """For work content on an own personal account: a reason when its week is used past the work line, else None."""
-    weeks = [fresh(p, now) for p in mine if p.model is None and p.window == WEEK and p.reset]
-    for w in weeks:
-        line = own_work_line(w, now)
-        if 100 - w.left >= line:
-            return f"{100 - w.left:.0f}% of the week used, kept for personal use (work line {line:.0f}%)"
-    return None
-
-
-def work_hours_left(w, now):
-    """Whole working hours (WORK_HOURS, weekdays, local time) between now and the week's reset."""
-    n = max(math.ceil((w.reset - now).total_seconds() / 3600), 0)
-    return sum(WORK_HOURS[0] <= t.hour < WORK_HOURS[1] and t.weekday() < 5
-               for t in ((now + timedelta(hours=h)).astimezone() for h in range(n)))
-
-
-def catch_up_line(w, now):
-    """Percent used below which work content, in the working hours left before the reset, could not spend what it may
-    have of the week (SHARED_WORK_MAX): what it may still add is at most SHARED_FEASIBLE of what those hours can spend.
-    A week ending on a Monday, with a weekend in its last days, therefore opens sooner than one ending on a Friday."""
-    return max(SHARED_WORK_MAX - SHARED_FEASIBLE * WORK_PCT_PER_HOUR * work_hours_left(w, now), 0)
-
-
-def work_line(w, now, idle=False):
-    """Percent used of a shared account's week below which work content may use it: the line's work share, or the
-    catch-up line when that is higher, never above the work maximum or the line itself. Zero at the start: personal use
-    gets the first go. `idle` (codex, agy): personal projects are not using the account, so work may also fill SHARED_WORK_IDLE
-    of the line itself from the start; the share is the same fraction of every window, so a 30-day window opens as a week's does."""
-    x = week_x(w, now)
-    top = total_line(x, SHARED_TOP)
-    return min(max(top * work_share(x), catch_up_line(w, now), top * SHARED_WORK_IDLE if idle else 0), SHARED_WORK_MAX, top)
-
-
 RESET_KEEP_WEEK = knob("RESET_KEEP_WEEK", 40, 20, 100,
     "another person's account: a declared reset opens a lapse only above this percent of week left")
 
 
-def shared_assess(pools, now, work=False, reset_lapse=None, idle_open=False):
+def shared_assess(pools, now, reset_lapse=None):
     """(verdict, R, reason) for another person's account, from a reading that succeeded. Totals only: usage can't be
     attributed, so the caps hold whoever spent it. A missing 5h window means none is open (the owner is idle).
-    "spare" is "ok" while the week is behind the work line, or its share still opening: tried first then. `work`: the
-    content is work's, which may have it only behind the work line. `reset_lapse`: when a declared usage reset of the account
-    expires (resets.py): until then its 5h windows are used like a lapsing week's. `idle_open`: work_line's idle credit."""
+    "spare" while its use is behind the even line: tried first then. `reset_lapse`: when a declared usage reset of the
+    account expires (resets.py): until then its 5h windows are used like a lapsing week's."""
     # The account-wide windows, plus the weekly window of the one model shared runs use (`seven_day_sonnet`).
     opus = [fresh(p, now) for p in pools if p.model == "opus" and p.window > H5]  # a lapsing run may use Opus
     pools = [fresh(p, now) for p in pools if p.model in (None, SHARED_MODEL)]
@@ -444,15 +367,15 @@ def shared_assess(pools, now, work=False, reset_lapse=None, idle_open=False):
         what = (f"resets in {until(acct.reset, now)}" if week_lapses else f"a usage reset expires in {until(reset_lapse, now)}")
         return "spare", pace(acct, now), (f"shared lapse: {acct.name} {100 - acct.left:.0f}% used, {what}: use each 5h window "
                                          f"down to {SHARED_LAPSE_KEEP_5H}% left [5h left {left_5h:.0f}%]")
-    behind = all(100 - w.left < work_line(w, now, idle_open) for w in weeks)
-    limit = SHARED_5H_SPARE_USED if behind else SHARED_5H_MAX_USED
+    def passed(w):  # how far into its own window
+        return week_x(w, now)
+
+    on_plan = all(100 - x.left < total_line(passed(x), SHARED_TOP) for x in weeks if x.model is None)
+    limit = SHARED_5H_SPARE_USED if on_plan else SHARED_5H_MAX_USED
     for p in pools:
         if is_short(p, pools) and (p.reset is None or 100 - p.left > limit):
             when = f", rolls over in {until(p.reset, now)}" if p.reset else ""
             return "blocked", None, f"shared: owner active ({p.name} {100 - p.left:.0f}% used){when}"
-
-    def passed(w):  # how far into its own week
-        return week_x(w, now)
 
     def cap(w):  # each window against its own point in its own week
         return min(max(total_line(passed(w), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)
@@ -460,14 +383,7 @@ def shared_assess(pools, now, work=False, reset_lapse=None, idle_open=False):
     for w in weeks:
         if 100 - w.left > cap(w):
             return "blocked", None, f"shared: {w.name} {100 - w.left:.0f}% used > {cap(w):.0f}% share so far"
-    tight = min(weeks, key=lambda w: work_line(w, now, idle_open) - (100 - w.left))  # nearest the work line, or furthest past it
-    said, line = f"shared: {tight.name} {100 - tight.left:.0f}% used", f"{work_line(tight, now, idle_open):.0f}%"
-    if behind:
-        return "spare", pace(tight, now), f"{said}, spare: under the {line} work line"
-    if work:
-        return "blocked", None, f"{said}, kept for personal use (work line {line})"
     w = max(weeks, key=lambda w: (100 - w.left) / cap(w))  # the closest to its cap
-    on_plan = all(100 - x.left < total_line(passed(x), SHARED_TOP) for x in weeks if x.model is None)
     return ("spare" if on_plan else "ok"), pace(w, now), f"shared: {w.name} {100 - w.left:.0f}% used of a {cap(w):.0f}% share so far"
 
 
@@ -1019,9 +935,9 @@ def reset_lapse(target, now):
         return None
 
 
-def judge(target, pools, now, own=None, learned=None, work=False):
+def judge(target, pools, now, own=None, learned=None):
     """-> (verdict, R, reason). `own`: the claude target the caller itself spends (its subagents too). `learned`: the
-    target's window/week sums (learn_ratio) and whether its last reading surged ("on"), for the surge test. `work`: work content (shared_assess). "surge" is
+    target's window/week sums (learn_ratio) and whether its last reading surged ("on"), for the surge test. "surge" is
     "ok" with a week that lapses unless used hard: picked first, each 5h window down to SURGE_KEEP_5H. "spare": shared_assess."""
     t = TARGETS[target]
     if isinstance(pools, str):
@@ -1032,8 +948,7 @@ def judge(target, pools, now, own=None, learned=None, work=False):
     if not mine and t.tool == "agy" and t.family != "gemini":  # judged only by those pools: none read, no run
         return "no Claude/GPT pool reported", None, ""
     if t.shared or t.other:  # another person's account: owner first, whatever the tool; it never surges
-        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, work, reset_lapse(target, now),
-                                         idle_open=t.tool != "claude")
+        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, reset_lapse(target, now))
         if verdict != "blocked" and target == own:  # the caller runs on the shared account: stricter rule wins
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why
@@ -1042,10 +957,6 @@ def judge(target, pools, now, own=None, learned=None, work=False):
                                            (learned or {}).get("on"))  # own: the Agent tool's
     verdict, r, why = assess(mine, now, orchestrator=target == own, floor=SURGE_KEEP_5H if hot else None,
                              surging=bool(hot))
-    kept = (work_kept(mine, now) if OWN_WORK_LINE and work and t.group == "personal" and target != own
-            and verdict == "ok" else None)  # a surge's week lapses unless used hard: work may have it
-    if kept:  # work content on the user's own account: a share of the week that rises toward the reset
-        return "hold", r, kept
     return ("surge", r, hot) if hot and verdict == "ok" else (verdict, r, why)
 
 
@@ -1061,10 +972,9 @@ def running_week(pools, now):
     return [Pool(wk.name, 100.0, WEEK, wk.reset + ((now - wk.reset) // WEEK + 1) * WEEK)]
 
 
-def spare_possible(target, c, now, work=False):
+def spare_possible(target, c, now):
     """Whether a run should try a shared account first, judged from its cached reading `c` without a request, its 5h
-    window aside: shared_assess says "spare". Use only grows within a week, so for `work` content a False here also
-    means no new reading is worth taking. With no good reading it is not: its reset day is unknown."""
+    window aside: shared_assess says "spare". With no good reading it is not: its reset day is unknown."""
     if not available(target) or not TARGETS[target].shared or target == caller()[1] or unmade(target):
         return False
     if not c or c.get("hold_until", 0) > now.timestamp():
@@ -1077,20 +987,18 @@ def spare_possible(target, c, now, work=False):
         if not isinstance(got, list):
             return False
     pools = running_week(from_json(got), now)
-    return shared_assess([p for p in pools if not is_short(p, pools)], now, work,
-                         idle_open=TARGETS[target].tool != "claude")[0] == "spare"
+    return shared_assess([p for p in pools if not is_short(p, pools)], now)[0] == "spare"
 
 
 def spare_hint(target, c, now):
     """spare_possible for the session-start hint, which no fresh read follows: only from a delegated run's own good
-    reading, judged now with its 5h window, and only while work content may use it too, so it never names an account a
-    run would refuse on that reading."""
-    if not (spare_possible(target, c, now, work=True) and c.get("by_run") and isinstance(c.get("pools"), list)):
+    reading, judged now with its 5h window, so it never names an account a run would refuse on that reading."""
+    if not (spare_possible(target, c, now) and c.get("by_run") and isinstance(c.get("pools"), list)):
         return False
     pools = from_json(c["pools"])
     if any(p.window > H5 and p.reset and p.reset <= now for p in pools):  # that week is over; this one is unread
         return False
-    return shared_assess(pools, now, work=True, idle_open=TARGETS[target].tool != "claude")[0] == "spare"
+    return shared_assess(pools, now)[0] == "spare"
 
 
 SHARED_HOMES = {"claude:personal2": ".claude-per2", "codex:personal2": ".codex-personal2"}
@@ -1176,15 +1084,15 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
     return out
 
 
-def rows(targets, now, refresh=False, probe_shared=(), reuse=0, work=False):
-    """[{target, verdict, r, why, pools, age}] best first. `reuse`: see readings(). `work`: judged for work content."""
+def rows(targets, now, refresh=False, probe_shared=(), reuse=0):
+    """[{target, verdict, r, why, pools, age}] best first. `reuse`: see readings()."""
     _, own = caller()
     got = readings(targets, now, refresh, probe_shared, reuse)
     learned = load_cache()
     res = []
     for t in targets:
         pools, age = got[t]
-        verdict, r, why = judge(t, pools, now, own, (learned.get(t) or {}).get("ratio"), work)
+        verdict, r, why = judge(t, pools, now, own, (learned.get(t) or {}).get("ratio"))
         if TARGETS[t].shared and age is not None and age > SHARED_PROBE_MAX_AGE and verdict in ("ok", "spare"):
             verdict = "stale"  # display only; a run re-reads it first
         res.append({"target": t, "verdict": verdict, "r": r, "why": why, "age": age,
@@ -1200,8 +1108,8 @@ Each row: verdict, account, pace, then the pool that decides it (or why it can't
 first-choice model, notes].
   surge    its week lapses unless used hard (more than half of each remaining short window, 5h or Codex's 1d):
            picked first, each window used down to {SURGE_KEEP_5H}% left. Your own accounts only.
-  spare    another person's shared account with quota that would lapse (or behind its front-loaded week line, for
-           personal content), owner idle: picked first. Work content gets it only while behind its work line.
+  spare    another person's shared account with quota that would lapse (or behind its even line),
+           owner idle: picked first.
   ok       has room: delegate picks it.
   hold     behind pace (pace below {HOLD_BELOW}; {HOLD_BELOW_ORCH} for this session's own account), or a short window
            near its floor: at most one run per call.
@@ -1211,8 +1119,7 @@ first-choice model, notes].
            such an account's month so far: used faster than the month passes it is on hold, used up blocked.
   stale    another person's shared account, read too long ago: read afresh right before a run would use it.
   -        not usable here, or not read yet; the reason follows (not set up, logged out, unread, an error).
-  pace     how fast the account may spend: 1.00 is on its line (a week's is front-loaded, most of it early; the
-           others even), above 1 there is spare that lapses unused at the reset, below 1 spending now would run
+  pace     how fast the account may spend: 1.00 is on its line (every window is spent evenly), above 1 there is spare that lapses unused at the reset, below 1 spending now would run
            out early. "-": no quota to pace.
   Indented lines: each pool, the percent of it still left, and when it resets (and how long until then);
   "unstarted": its window starts with the next use; "(model only)": a limit on one model, not the account."""
@@ -1286,7 +1193,6 @@ def main(argv=None):
             groups.append((a, [a]))
         else:
             sys.exit(f"bad argument {a}: use --json, --fresh, --probe-shared, personal, work or one of {', '.join(TARGETS)}")
-    away = [t for _, ts in groups for t in ts if not available(t)]
     groups = [(title, here(ts)) for title, ts in groups]
     now = datetime.now(timezone.utc)
     targets = list(dict.fromkeys(t for _, ts in groups for t in ts))
@@ -1294,10 +1200,6 @@ def main(argv=None):
                                                       probe_shared=[t for t in targets if TARGETS[t].shared] if probe else ()))}
     news = new_models()  # after with_models, which refreshes lists past their TTL
     seen = {title: got for title, _ in groups}
-    for title, ts in groups:
-        if title == "work group":  # a shared account as work content sees it (no request: rows never probes one)
-            shared = [t for t in ts if TARGETS[t].shared]
-            seen[title] = {**got, **{x["target"]: x for x in with_models(rows(shared, now, work=True))}}
     if as_json:
         print(json.dumps({"now": now.isoformat(), "groups": {title: rows_json([seen[title][t] for t in order_of(ts, seen[title])])
                                                              for title, ts in groups}, "new_models": news}, indent=1))
@@ -1317,9 +1219,6 @@ def main(argv=None):
                   "audits, research, side tasks you would do anyway): delegate picks it first.")
         for t, ms in news.items():
             print(f"new on {t} this week: {' '.join(ms)} (delegate tries the newest first; compare before relying on it)")
-        if away:
-            print(f"not on this work machine (another person's accounts, personal machines only): "
-                  f"{', '.join(dict.fromkeys(away))}")
     sys.exit(1 if any(x["verdict"].startswith("error") for x in got.values()) else 0)
 
 

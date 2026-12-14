@@ -45,7 +45,7 @@ class Sources(unittest.TestCase):
         self.assertEqual(budget.SHARED_LAPSE_KEEP_5H, 5)
         limits.load_all()
         hi = {n: limits.KNOBS[n].hi for n in limits.KNOBS}
-        self.assertEqual((hi["SHARED_WORK_MAX"], hi["SHARED_LAPSE_HOURS"]), (75, 36))
+        self.assertEqual(hi["SHARED_LAPSE_HOURS"], 36)
         self.assertLessEqual(hi["SHARED_5H_MAX_USED"], 95)
         self.assertLessEqual(hi["SHARED_5H_SPARE_USED"], 95)
         for name, default in (("TIMEOUT_SHARED", 900), ("TIMEOUT_LAPSE", 1800), ("MAX_USD_SHARED", 1.0), ("MAX_USD_LAPSE", 5.0)):

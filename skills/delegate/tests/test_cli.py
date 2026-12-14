@@ -71,7 +71,7 @@ class Tokens(unittest.TestCase):
         out = self.output()
         self.assertIn("Weeks: 1 on plan, 0 ahead of it, 1 under-used and lapsing unless used (claude:personal).", out)
         self.assertIn("under-used, lapses unless used (49%/day finishes it)", out)
-        self.assertIn("68% used, plan 68%: on plan\n", out)
+        self.assertIn("50% used, plan 50%: on plan\n", out)
         data = json.loads(self.output("--json"))
         self.assertEqual([[pl["state"] for pl in a["plan"]] for a in data["accounts"]], [["behind"], ["on"]])
 
@@ -89,18 +89,14 @@ class Tokens(unittest.TestCase):
         self.assertIn("budget 75% used as of 12-10", out)
         self.assertIn("no figure recorded (`delegate used claude:work N%`)", out)
 
-    def test_work_machine_omits_personal2(self):
-        self.rs = [row(t) for t in b.TARGETS]
-        out = self.output()
-        self.assertNotIn("personal2", out)
-        self.assertFalse(any("personal2" in t for t in self.read_targets))
-
-    def test_personal_machine_omits_work_targets(self):
-        self.profile = "personal"
-        self.rs = [row(t) for t in b.TARGETS]
-        out = self.output()
-        self.assertNotIn("codex:work", out)
-        self.assertNotIn("claude:work", out)
+    def test_every_account_that_exists_here_is_listed_whatever_the_machine(self):
+        for profile in ("work", "personal"):
+            self.profile = profile
+            self.rs = [row(t) for t in b.TARGETS]
+            out = self.output()
+            for t in b.TARGETS:
+                self.assertIn(t, out, f"{profile} machine")
+            self.assertEqual(set(self.read_targets), set(b.TARGETS))
 
     def test_logged_out_target_only_appears_in_warning_with_instruction(self):
         self.rs = [row("codex:work", "logged out: run `codex login`"), row("claude:work")]
@@ -235,19 +231,11 @@ class Pick(unittest.TestCase):
                 row("claude:personal2", "unread: x"), row("agy:personal2", "unread: x")]
         b.rows = lambda targets, now, *a, **k: asked.extend(targets) or [r for r in rows if r["target"] in targets]
         self.assertEqual(cli.pick("personal", 0, NOW, skip={"codex:personal"})[0], ["agy:personal"])
-        self.assertEqual(sorted(set(asked)), ["agy-claude:personal", "agy:personal", "agy:personal2", "claude:personal2"])
+        self.assertEqual(sorted(set(asked)), ["agy-claude:personal", "agy:personal", "agy:personal2", "claude:personal2",
+                                              "claude:work", "codex:work"])
         del asked[:]
         self.assertEqual(cli.pick("personal", 0, NOW, exclude_agy=True, exclude_shared=True)[0], ["codex:personal"])
-        self.assertEqual(sorted(set(asked)), ["codex:personal"])
-
-    def test_a_personal_pick_never_reads_or_takes_a_work_account(self):
-        asked = []
-        rows = [row("codex:work", "surge", r=9), row("claude:work", "metered", r=9), row("agy:personal", r=1.2)]
-        b.rows = lambda targets, now, *a, **k: asked.extend(targets) or [r for r in rows if r["target"] in targets]
-        for diverse in (0, 3):
-            self.assertEqual(set(cli.pick("personal", diverse, NOW)[0]), {"agy:personal"})
-        self.assertEqual(cli.pick("personal", 0, NOW, skip={"agy:personal"})[0], [])  # nothing left: not a work account
-        self.assertFalse({"codex:work", "claude:work"} & set(asked))
+        self.assertEqual(sorted(set(asked)), ["claude:work", "codex:personal", "codex:work"])  # never agy or a shared one
 
     def test_diverse_fills_other_families_first(self):
         rows = [row("agy:personal"), row("codex:personal"), row("claude:personal"),
@@ -294,36 +282,28 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "claude:personal2"])
         self.assertEqual(calls, ["claude:personal2"])
 
-    def test_a_shared_account_early_in_its_week_takes_work_content_first(self):
+    def test_a_shared_account_early_in_its_week_takes_any_content_first(self):
         self.early = True
         self.readings([row("codex:work", "metered", None), row("claude:personal2", "unread: x")])
-        self.assertEqual(cli.pick("work", 0, NOW)[0], ["claude:personal2"])
+        for group in ("work", "personal"):  # the group no longer routes
+            self.assertEqual(cli.pick(group, 0, NOW)[0], ["claude:personal2"], group)
         self.assertEqual(cli.pick("work", 0, NOW, careful=True)[0], ["codex:work"], "high effort: not preferred")
-        self.assertEqual(cli.pick_for_run("work", 0, NOW, False, False, True)[0], ["codex:work"], "content guessed")
         self.shared = (False, "shared: owner active")
         got, notes = cli.pick("work", 0, NOW)
         self.assertEqual(got, ["codex:work"])
         self.assertTrue(any("owner active" in n for n in notes))
         self.shared = (True, "")
         b.machine_profile = lambda: "work"
-        self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:work"], "never on a work machine")
+        self.assertEqual(cli.pick("work", 0, NOW)[0], ["claude:personal2"], "any account that exists here may serve")
 
-    def test_work_content_reaches_the_shared_account_only_when_it_has_spare_quota(self):
-        self.cache["claude:personal2"]["at"] = NOW.timestamp() - 3600  # read an hour ago
+    def test_a_shared_account_without_spare_quota_is_read_like_any_other_when_picked(self):
         read = []
         cli.shared_ok = lambda t, now, *a, **k: read.append(t) or (True, "shared: fine")
         self.readings([row("claude:personal2")])
-        got, notes = cli.pick("work", 0, NOW)
-        self.assertEqual((got, read), ([], []), "kept for its owner, and not read again to learn that")
-        self.assertIn("skipped claude:personal2: no spare quota for work content", " ".join(notes))
-        self.cache["claude:personal2"]["at"] = NOW.timestamp() - 4 * 3600  # a week can reset early
-        cli.pick("work", 0, NOW)
-        self.assertEqual(read, ["claude:personal2"], "an old reading is taken again")
-        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["claude:personal2"], "personal content: as before")
-        self.early = True
-        self.readings([row("codex:work", "metered", None), row("claude:personal2", "spare")])
-        self.assertEqual(cli.pick("work", 0, NOW)[0], ["claude:personal2"], "spare quota lapses unless used")
-        self.assertEqual(cli.pick("work", 0, NOW, careful=True)[0], ["codex:work"])
+        for group in ("work", "personal"):
+            del read[:]
+            self.assertEqual(cli.pick(group, 0, NOW)[0], ["claude:personal2"], group)
+            self.assertEqual(read, ["claude:personal2"], "its owner-first rule decides, not the content's group")
 
     def test_a_spare_account_goes_first_but_a_panel_keeps_its_families(self):
         self.early = True
@@ -339,15 +319,6 @@ class Pick(unittest.TestCase):
         self.early = True
         self.readings([row("claude:personal2"), row("codex:personal", "surge")])
         self.assertEqual(cli.pick("personal", 0, NOW)[0], ["codex:personal"])
-
-    def test_a_write_or_high_effort_run_keeps_the_work_accounts_ahead_of_a_surging_personal_one(self):
-        self.readings([row("codex:work", "metered", None), row("codex:personal", "surge")])
-        self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:personal"])
-        self.assertEqual(cli.pick("work", 0, NOW, careful=True)[0], ["codex:work"])
-        self.assertEqual(cli.pick_for_run("work", 0, NOW, False, True, False)[0], ["codex:work"], "--write")
-        self.assertEqual(cli.pick_for_run("work", 0, NOW, False, False, False, "high")[0], ["codex:work"])
-        self.assertEqual(cli.pick_for_run("work", 0, NOW, False, False, False, "low")[0], ["codex:personal"])
-        self.assertEqual(cli.pick("personal", 0, NOW, careful=True)[0], ["codex:personal"], "one tier: no change")
 
     def test_a_panel_with_a_surging_account_still_spans_families(self):
         self.readings([row("agy:personal", "surge"), row("codex:personal"), row("agy-claude:personal")])
@@ -465,13 +436,13 @@ class Pick(unittest.TestCase):
         cli.shared_ok = lambda t, now, *a, **k: (True, "shared: on track")
         self.assertTrue(cli.slots_busy("claude:personal2", NOW))
 
-    def test_work_machine_never_offers_another_persons_accounts(self):
+    def test_a_work_machine_offers_another_persons_accounts_that_exist_there(self):
         b.machine_profile = lambda: "work"
         calls = []
         cli.shared_ok = lambda t, now, *a, **k: calls.append(t) or (True, "")
         self.readings([row("agy:personal"), row("agy:personal2", r=0.1), row("claude:personal2", "unread: x")])
-        self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal"] * 3)
-        self.assertEqual(calls, [])
+        self.assertEqual(sorted(cli.pick("personal", 3, NOW)[0]), ["agy:personal", "agy:personal2", "claude:personal2"],
+                         "a work machine uses another person's accounts too when their homes exist")
 
     def test_agy_personal2_is_a_personal_target_when_it_has_room_and_no_run_holds_it(self):
         b.machine_profile = lambda: "personal"
@@ -612,11 +583,10 @@ class Snapshot(unittest.TestCase):
 
 
 class NoTarget(unittest.TestCase):
-    def test_work_with_nothing_usable_says_built_in_subagents_never_personal(self):
+    def test_with_nothing_usable_it_says_built_in_subagents_and_never_names_a_group(self):
         msg = cli.no_target("work", "codex:work: logged out")
         self.assertIn("built-in subagents", msg)
-        self.assertIn("Never use --group personal", msg)
-        self.assertNotIn("Never", cli.no_target("personal", "x", NOW))
+        self.assertNotIn("--group personal", msg)
 
     def test_where_reads_only_the_cache(self):
         saved = b.load_cache, b.here, b.caller, b.collect
@@ -629,9 +599,8 @@ class NoTarget(unittest.TestCase):
         b.load_cache = lambda: {"codex:work": {"at": NOW.timestamp(), "pools": "logged out: x"},
                                 "codex:personal": {"at": NOW.timestamp(), "pools": "no usage source: y"},
                                 "claude:personal": {"at": NOW.timestamp() - 7200, "pools": "no quota: z"}}
-        work, personal, rule = cli.where_lines(NOW)
-        self.assertTrue(work.startswith("work (work accounts first, then personal ones): codex:personal;"), work)
-        self.assertTrue(personal.startswith("personal: codex:personal; not picked: claude:personal (this session's"),
+        personal, rule = cli.where_lines(NOW)
+        self.assertTrue(personal.startswith("usable: codex:personal; not picked: claude:personal (this session's"),
                         personal)
         self.assertIn("Built-in subagents", rule)
 
@@ -901,127 +870,6 @@ class Retry(unittest.TestCase):
         self.assertIn("codex:personal", self.held)
 
 
-class WorkDelegation(unittest.TestCase):
-    """Work content: the work accounts first, then personal ones: the user's own and the other person's (work line)."""
-
-    def setUp(self):
-        self.saved = b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible, cli.know_shared
-        cli.slot_held = lambda t, k=0: False
-        b.spare_possible = lambda t, c, now, *a: False
-        cli.know_shared = lambda targets, now, work=False: {}  # else this machine's cache decides whether a shared account is read
-        self.facts = {"profile": "personal"}
-        b.machine_facts = lambda: self.facts
-        patcher = unittest.mock.patch.object(b, "unmade", lambda t: False)  # every home is made here
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        b.caller = lambda: ("claude", "claude:personal")
-        self.rows = {t: row(t) for t in ("agy:personal", "codex:personal", "claude:personal", "claude:personal2",
-                                         "agy:personal2", "codex:personal2")}
-        b.rows = lambda targets, now, *a, **k: [self.rows[t] for t in targets if t in self.rows]
-
-    def tearDown(self):
-        b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible, cli.know_shared = self.saved
-
-    def test_without_work_accounts_work_goes_to_personal_accounts_and_only_the_shared_one_of_another_persons(self):
-        self.assertEqual(set(cli.pick("work", 6, NOW)[0]), {"agy:personal", "codex:personal", "agy:personal2"}, "nothing spare")
-        b.spare_possible = lambda t, c, now, *a: b.TARGETS[t].shared
-        got, _ = cli.pick("work", 6, NOW)
-        # never claude:personal (own)
-        self.assertEqual(set(got), {"agy:personal", "codex:personal", "agy:personal2", "claude:personal2", "codex:personal2"})
-        self.assertEqual(got.count("claude:personal2"), 1)
-        self.assertEqual(sorted(t for t in b.group_targets("work") if b.TARGETS[t].other),
-                         ["agy:personal2", "claude:personal2", "codex:personal2"])
-
-    def test_work_accounts_come_first_where_there_are_some(self):
-        self.rows.update({"codex:work": row("codex:work"), "claude:work": row("claude:work", "metered")})
-        self.assertEqual(set(cli.pick("work", 2, NOW)[0]), {"codex:work", "claude:work"})
-        self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:work"])
-        got, _ = cli.pick("work", 3, NOW)  # a third family only a personal account has
-        self.assertEqual(got[:2], ["codex:work", "claude:work"])
-        self.assertEqual(got[2:], ["agy:personal"])
-
-    def test_the_old_work_delegation_key_changes_nothing(self):
-        mine = list(b.GROUPS["personal"])
-        for value in (None, "work", "personal"):
-            self.facts["work_delegation"] = value
-            self.assertEqual(b.group_tiers("work"), [b.GROUPS["work"], mine], value)
-
-    def behind(self):
-        self.rows.update({"codex:work": row("codex:work", "hold", 0.4, why="budget 60% used: behind pace"),
-                          "claude:work": row("claude:work", "metered", None)})
-
-    def test_a_work_account_behind_pace_goes_after_the_personal_ones(self):
-        self.behind()
-        got, notes = cli.pick("work", 3, NOW)
-        self.assertEqual(got, ["claude:work", "agy:personal", "codex:personal"])
-        self.assertTrue(any(n.startswith("codex:work: budget 60%") for n in notes), notes)
-        self.rows["claude:work"] = row("claude:work", "blocked")
-        self.assertEqual(cli.pick("work", 0, NOW)[0], ["agy:personal"])
-
-    def test_a_held_work_account_still_takes_one_run_when_nothing_else_can(self):
-        self.rows = {"codex:work": row("codex:work", "hold", 0.4, why="behind pace")}
-        self.assertEqual(cli.pick("work", 3, NOW)[0], ["codex:work"])
-
-    def test_a_careful_run_keeps_the_work_tier_first(self):
-        self.behind()
-        self.rows["claude:work"] = row("claude:work", "blocked")
-        self.assertEqual(cli.pick("work", 0, NOW, careful=True)[0], ["codex:work"])
-
-    def test_the_org_billed_cap_holds_across_tiers(self):
-        self.behind()
-        self.rows = {t: self.rows[t] for t in ("codex:work", "claude:work")}
-        got, _ = cli.pick("work", 4, NOW)
-        self.assertEqual(sum(t in cli.METERED_TARGETS for t in got), cli.METERED_MAX, got)
-
-    def test_one_hold_target_per_call_across_tiers(self):
-        self.rows.update({"codex:work": row("codex:work", "hold", why="pace"),
-                          "claude:work": row("claude:work", "blocked"),
-                          "agy:personal": row("agy:personal", "hold", why="pace"),
-                          "codex:personal": row("codex:personal", "blocked"),
-                          "agy:personal2": row("agy:personal2", "blocked"),
-                          "claude:personal2": row("claude:personal2", "blocked")})
-        got, notes = cli.pick("work", 3, NOW)
-        self.assertEqual(got, ["agy:personal"])  # the held work account waits behind the personal tier's
-        self.assertEqual(sum(n.endswith(": one run only") for n in notes), 1, notes)
-
-    def test_a_guessed_group_never_reaches_another_persons_account(self):
-        saved = cli.shared_ok
-        self.addCleanup(setattr, cli, "shared_ok", saved)
-        cli.shared_ok = lambda t, now, *a, **k: (True, "owner idle")
-        got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=True)
-        self.assertFalse([t for t in got if b.TARGETS[t].other], got)
-        got, _ = cli.pick_for_run("personal", 6, NOW, False, False, guessed=False)
-        self.assertIn("claude:personal2", got)  # said to be personal: the owner-first rule decides
-
-    def test_where_says_agy_cannot_run_where_there_is_no_bubblewrap(self):
-        cli.box_usable = lambda: False
-        self.addCleanup(setattr, cli, "box_usable", lambda: True)
-        out = "\n".join(cli.where_lines(NOW))
-        self.assertIn("agy:personal (agy needs bubblewrap, not usable here", out)
-        self.assertNotIn("usable now: agy:personal", out)
-
-    def test_where_says_work_accounts_come_first(self):
-        saved = b.load_cache, b.here
-        self.addCleanup(lambda: (setattr(b, "load_cache", saved[0]), setattr(b, "here", saved[1])))
-        b.here = lambda ts: list(ts)
-        b.load_cache = lambda: {"codex:personal": {"at": NOW.timestamp(), "pools": "no quota: x"}}
-        work = cli.where_lines(NOW)[0]
-        self.assertTrue(work.startswith("work (work accounts first, then personal ones)"), work)
-        self.assertIn("codex:personal", work)
-        self.assertNotIn("agy:personal2 (", work.split("not picked:")[0])
-
-    def test_where_rechecks_an_old_failure_instead_of_giving_up(self):
-        saved = b.load_cache, b.here
-        self.addCleanup(lambda: (setattr(b, "load_cache", saved[0]), setattr(b, "here", saved[1])))
-        b.here = lambda ts: [t for t in ts if t in ("agy:personal", "codex:personal")]
-        old = NOW.timestamp() - 600
-        b.load_cache = lambda: {t: {"at": old, "pools": "logged out: x"} for t in ("agy:personal", "codex:personal")}
-        self.assertIn("none confirmed", cli.where_lines(NOW)[0])
-        b.load_cache = lambda: {t: {"at": old, "pools": "logged out: x", "hold_until": NOW.timestamp() + 60}
-                                for t in ("agy:personal", "codex:personal")}
-        self.assertIn("none: use your built-in subagents", cli.where_lines(NOW)[0])
-
-
 class StaleCopy(unittest.TestCase):
     def tree(self, root, version):
         d = os.path.join(root, "skills", "delegate")
@@ -1061,443 +909,6 @@ class StaleCopy(unittest.TestCase):
             self.assertEqual(cli.caller_session(), "")
 
 
-class AutoGroup(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.tmp)
-        self.saved = b.machine_facts, os.environ.get("AGENT_DATA_GROUP"), cli.fork_owners
-        os.environ.pop("AGENT_DATA_GROUP", None)
-        self.facts = {"profile": "personal", "work_orgs": ["WorkOrg", "gitlab.work.example"], "personal_owners": ["me"]}
-        b.machine_facts = lambda: self.facts
-        self.parents = set()
-        cli.fork_owners = lambda host, owner, name: self.parents  # never gh in tests
-
-    def tearDown(self):
-        b.machine_facts, cli.fork_owners = self.saved[0], self.saved[2]
-        os.environ.pop("AGENT_DATA_GROUP", None)
-        if self.saved[1] is not None:
-            os.environ["AGENT_DATA_GROUP"] = self.saved[1]
-
-    def repo(self, *remotes):
-        d = tempfile.mkdtemp(dir=self.tmp)
-        subprocess.run(["git", "init", "-q", d], check=True)
-        for i, url in enumerate(remotes):
-            subprocess.run(["git", "-C", d, "remote", "add", f"r{i}", url], check=True)
-        return d
-
-    def group(self, cwd, asked="auto"):
-        return cli.resolve_group(asked, cwd)[0]
-
-    def test_unsure_work_never_reaches_another_persons_account(self):
-        def note(cwd):
-            group, text = cli.resolve_group("auto", cwd)
-            self.assertEqual(group, "work")
-            return text
-        self.assertNotIn(cli.LEFT_OUT, note(self.repo("https://github.com/workorg/x")))
-        self.parents = None  # gh cannot say whether it is a fork of a work repository
-        self.assertIn(cli.LEFT_OUT, note(self.repo("https://github.com/stranger/private")))
-        broken = self.repo()
-        with open(f"{broken}/.git/config", "a") as f:
-            f.write("[broken\n")
-        self.assertIn(cli.LEFT_OUT, note(broken))
-
-    def test_repository_owner_decides(self):
-        self.assertEqual(self.group(self.repo("git@github.com:me/x.git")), "personal")
-        self.assertEqual(self.group(self.repo("https://github.com/workorg/x")), "work")
-        # a fork of a work repository: any remote in a work org makes it work
-        self.assertEqual(self.group(self.repo("https://github.com/me/x.git", "git@github.com:WorkOrg/x.git")), "work")
-
-    def test_work_is_a_floor_even_for_an_explicit_group(self):
-        work = self.repo("https://github.com/me/x.git", "git@github.com:WorkOrg/x.git")
-        with self.assertRaises(SystemExit):
-            self.group(work, "personal")
-        self.assertEqual(self.group(work, "work"), "work")
-        self.assertEqual(self.group(self.repo("git@github.com:me/x.git"), "work"), "work")  # narrowing is fine
-
-    def test_a_whole_work_host_and_a_fork_parent_count(self):
-        self.assertEqual(self.group(self.repo("git@gitlab.work.example:anyone/x.git")), "work")
-        fork = self.repo("git@github.com:me/x.git")
-        self.assertEqual(self.group(fork), "personal")
-        self.parents = {"workorg"}
-        self.assertEqual(self.group(fork), "work")
-        with self.assertRaises(SystemExit):
-            self.group(fork, "personal")
-
-    def test_a_work_session_and_gitlab_subgroups_are_floors_too(self):
-        os.environ["AGENT_DATA_GROUP"] = "work"
-        with self.assertRaises(SystemExit):
-            self.group(self.tmp, "personal")
-        os.environ.pop("AGENT_DATA_GROUP")
-        self.facts["work_orgs"] = ["gitlab.com/group/work-sub"]
-        self.assertEqual(self.group(self.repo("git@gitlab.com:group/work-sub/x.git")), "work")
-        self.assertEqual(self.group(self.repo("git@gitlab.com:group/other/x.git")), "personal")  # profile: personal
-
-    def test_a_personal_account_session_in_a_work_repo_delegates_to_work(self):
-        # How agents run today: a personal-account Claude session working in a work repository. The floor decides only
-        # where delegated children run (work accounts); it never refuses the calling session's own account.
-        saved = b.caller, b.rows
-        self.addCleanup(lambda: (setattr(b, "caller", saved[0]), setattr(b, "rows", saved[1])))
-        self.addCleanup(setattr, cli, "shared_ok", cli.shared_ok)
-        cli.shared_ok = lambda t, now, *a, **k: (False, "owner active")  # never this machine's own cache or account
-        b.caller = lambda: ("claude", "claude:personal")
-        b.rows = lambda targets, now, *a, **k: [r for r in (row("codex:work", "metered"), row("claude:work", "metered"))
-                                                if r["target"] in targets]
-        os.environ["AGENT_DATA_GROUP"] = "work"
-        work = self.repo("https://github.com/workorg/x")
-        for asked in ("work", "auto"):
-            self.assertEqual(self.group(work, asked), "work", asked)
-        got, _ = cli.pick("work", 2, NOW)
-        self.assertEqual(sorted(got), ["claude:work", "codex:work"])
-        with self.assertRaises(SystemExit):  # only a personal destination for the work content is refused
-            self.group(work, "personal")
-
-    def test_fork_and_alias_edges(self):
-        self.facts["work_orgs"] = ["github.com/workorg", "gitlab.work.example"]
-        self.parents = {"workorg"}
-        self.assertEqual(self.group(self.repo("git@github.com:me/x")), "work")  # host/org entry matches a fork parent
-        self.assertEqual(self.group(self.repo("git@github.com:colleague/x")), "work")  # a collaborator's fork too
-        self.parents = set()
-        self.assertEqual(self.group(self.repo("git@gitlab.work.example:/team/repo.git")), "work")  # absolute scp path
-        saved = cli.ssh_host
-        self.addCleanup(setattr, cli, "ssh_host", saved)
-        cli.ssh_host = lambda alias: {"work.git": "gitlab.work.example"}.get(alias, alias)
-        self.assertEqual(self.group(self.repo("git@work.git:team/repo")), "work")  # a dotted SSH alias
-
-    def test_another_persons_account_only_for_content_confirmed_yours(self):
-        # A personal machine whose work folders aren't listed: an explicit --group personal in a repository nobody
-        # recognises (a work repo outside work_orgs, an upstream project) runs, but only on the caller's own accounts.
-        def left_out(cwd, asked="personal"):
-            return cli.LEFT_OUT in (cli.resolve_group(asked, cwd)[1] or "")
-        unknown = self.repo("git@github.com:someoneelse/x.git")
-        self.assertEqual(self.group(unknown, "personal"), "personal")
-        self.assertTrue(left_out(unknown))
-        self.assertFalse(left_out(self.repo("git@github.com:me/x.git")))  # the repository says it is yours
-        self.assertFalse(left_out(self.tmp))  # no repository: the caller vouches for what it sends
-        os.environ["AGENT_DATA_GROUP"] = "personal"  # a session started for personal work...
-        self.assertFalse(left_out(self.repo("git@github.com:me/x.git")))
-        self.assertFalse(left_out(self.tmp))
-        self.assertTrue(left_out(unknown))  # ...that moved into a repository nobody recognises
-        self.assertTrue(left_out(unknown, "auto"))
-        os.environ.pop("AGENT_DATA_GROUP")
-        self.assertTrue(left_out(self.tmp, "auto"))  # only the profile: still a guess
-
-    def test_a_fork_of_someone_elses_repository_is_not_confirmed_personal(self):
-        self.facts["work_orgs"] = []  # no work orgs listed: a fork of an employer's repository can't be told apart
-        fork = self.repo("git@github.com:me/x.git")
-        self.parents = {"upstream-org"}
-        self.assertNotEqual(cli.repo_signal(fork)[0], "personal")
-        self.assertIn(cli.LEFT_OUT, cli.resolve_group("auto", fork)[1])  # profile personal: a guess, not confirmed
-        self.parents = {"me"}  # a fork of your own repository is yours
-        self.assertEqual(cli.repo_signal(fork)[0], "personal")
-        self.parents = None  # gh can't say
-        self.assertNotEqual(cli.repo_signal(fork)[0], "personal")
-
-    def test_github_ssh_over_443_is_still_github(self):
-        saved = cli.ssh_host
-        self.addCleanup(setattr, cli, "ssh_host", saved)
-        cli.ssh_host = lambda alias: "ssh.github.com" if alias == "github.com" else alias
-        self.parents = {"workorg"}
-        self.assertEqual(self.group(self.repo("git@github.com:me/x.git")), "work")  # a fork of a work repository
-        self.parents = set()
-        self.assertEqual(self.group(self.repo("git@github.com:me/x.git")), "personal")
-
-    def test_a_repository_git_cannot_read_counts_as_work(self):
-        unreadable = self.repo("git@github.com:me/x.git")
-        with open(os.path.join(unreadable, ".git", "config"), "w") as f:
-            f.write("[broken\n")
-        inner = os.path.join(unreadable, "sub")
-        os.makedirs(inner)
-        for d in (unreadable, inner):
-            self.assertEqual(self.group(d), "work", d)
-            with self.assertRaises(SystemExit):
-                self.group(d, "personal")
-
-    def test_an_empty_git_directory_above_is_no_repository(self):
-        # Codex's sandbox leaves an empty .git in /tmp and $TMPDIR while it runs a command
-        plain = os.path.join(self.tmp, "scratch", "notes")
-        os.makedirs(plain)
-        os.mkdir(os.path.join(self.tmp, ".git"))
-        self.assertFalse(cli.git_marker_above(plain))
-        self.assertEqual(self.group(plain), "personal")  # this machine's profile, as with no .git at all
-        with open(os.path.join(self.tmp, ".git", "HEAD"), "w") as f:
-            f.write("ref: refs/heads/main\n")
-        self.assertTrue(cli.git_marker_above(plain))
-
-    def test_the_search_for_a_repository_stops_at_a_mount_point(self):
-        outer = self.repo("git@github.com:me/home.git")  # a home directory kept in git, with ~/src mounted below it
-        mounted = os.path.join(outer, "src", "plain")
-        os.makedirs(mounted)
-        self.assertTrue(cli.git_marker_above(mounted))
-        real = os.stat
-        def stat(p, *a, **k):
-            st = real(p, *a, **k)
-            if os.path.abspath(p) == outer:  # outer sits on another file system than src
-                return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1, *tuple(st)[3:]))
-            return st
-        saved = cli.os.stat
-        self.addCleanup(setattr, cli.os, "stat", saved)
-        cli.os.stat = stat
-        self.assertFalse(cli.git_marker_above(mounted))
-
-    def test_a_repository_inside_another_sees_the_outer_remotes(self):
-        outer = self.repo("https://github.com/workorg/x")
-        inner = os.path.join(outer, "scratch")
-        os.makedirs(inner)
-        subprocess.run(["git", "init", "-q", inner], check=True)  # not a submodule: a clone or a scratch repository
-        subprocess.run(["git", "-C", inner, "remote", "add", "o", "git@github.com:me/y.git"], check=True)
-        self.assertEqual(self.group(inner), "work")
-
-    def cmd_group(self, *args):
-        saved = sys.argv
-        self.addCleanup(setattr, sys, "argv", saved)
-        sys.argv = ["delegate", "group", *args]
-        self.addCleanup(os.chdir, os.getcwd())  # group changes into --dir
-        out, err = io.StringIO(), io.StringIO()
-        code = 0
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                cli.main()
-            except SystemExit as e:
-                code = e.code
-        return code, out.getvalue(), err.getvalue()
-
-    def test_group_command_prints_what_auto_decides(self):
-        # agent-start --group auto calls this: one word on stdout, the reason on stderr, non-zero on a conflict
-        self.assertEqual(self.cmd_group("--dir", self.repo("https://github.com/workorg/x"))[:2], (0, "work\n"))
-        mine = self.repo("git@github.com:me/x.git")
-        self.assertEqual(self.cmd_group("--dir", mine)[:2], (0, "personal\n"))
-        self.facts["profile"] = "work"
-        code, out, err = self.cmd_group("--dir", self.tmp)  # no repository: the machine's profile
-        self.assertEqual((code, out), (0, "work\n"))
-        self.assertIn("profile", err)
-        os.environ["AGENT_DATA_GROUP"] = "work"
-        code, out, err = self.cmd_group("--dir", mine)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(out, "")
-        self.assertIn("AGENT_DATA_GROUP says work", err)
-        self.assertEqual(self.cmd_group("--dir", os.path.join(self.tmp, "missing"))[0], 2)
-        self.assertEqual(self.cmd_group("--dir", os.path.join(self.tmp, "missing", ".."))[0], 2)
-
-    def test_group_strict_refuses_a_personal_only_the_profile_gave(self):
-        # profile personal (setUp): a folder with no signal is personal by default, but --strict won't vouch for it
-        self.assertEqual(self.cmd_group("--dir", self.tmp)[:2], (0, "personal\n"))
-        code, out, err = self.cmd_group("--dir", self.tmp, "--strict")
-        self.assertEqual((code, out), (4, ""))
-        self.assertIn("--strict", err)
-        mine = self.repo("git@github.com:me/x.git")  # the repository itself says personal: strict agrees
-        self.assertEqual(self.cmd_group("--dir", mine, "--strict")[:2], (0, "personal\n"))
-        os.environ["AGENT_DATA_GROUP"] = "personal"  # so does the session's own group
-        self.assertEqual(self.cmd_group("--dir", self.tmp, "--strict")[:2], (0, "personal\n"))
-        unknown = self.repo("git@github.com:someoneelse/x.git")  # a personal session in a repository nobody owns
-        self.assertEqual(self.cmd_group("--dir", unknown, "--strict")[0], 4)
-        os.environ.pop("AGENT_DATA_GROUP")
-        self.facts["profile"] = "work"  # a guessed work is the safe direction: strict allows it
-        self.assertEqual(self.cmd_group("--dir", self.tmp, "--strict")[:2], (0, "work\n"))
-
-    def test_work_dirs_are_a_floor_whatever_the_remotes_say(self):
-        # ~/src/<folder> trees kept for work hold upstream projects owned by anyone, and personal forks of them
-        evpn = os.path.join(self.tmp, "src", "evpn")
-        os.makedirs(evpn)
-        self.facts["work_dirs"] = [evpn]
-        fork = self.repo("git@github.com:me/frr-metrics-exporter")
-        inside = os.path.join(evpn, "frr-metrics-exporter")
-        os.rename(fork, inside)
-        self.assertEqual(self.group(inside), "work")
-        self.assertEqual(self.group(evpn), "work")  # not a repository, still under a work folder
-        with self.assertRaises(SystemExit):
-            self.group(inside, "personal")
-        self.assertEqual(self.group(inside, "work"), "work")  # what a personal-account session there asks for
-
-    def commit(self, d):
-        ident = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-                 "GIT_COMMITTER_EMAIL": "t@t"}
-        tree = subprocess.run(["git", "-C", d, "write-tree"], capture_output=True, text=True, check=True).stdout.strip()
-        c = subprocess.run(["git", "-C", d, "commit-tree", tree, "-m", "x"], capture_output=True, text=True,
-                           check=True, env=ident).stdout.strip()  # plumbing: no commit hooks
-        subprocess.run(["git", "-C", d, "update-ref", "HEAD", c], check=True)
-
-    def test_a_worktree_or_local_clone_of_a_work_folder_repo_stays_work(self):
-        evpn = os.path.join(self.tmp, "src", "evpn")
-        os.makedirs(evpn)
-        self.facts["work_dirs"] = [evpn.replace(self.tmp, "~", 1)]  # ~ is expanded
-        repo = os.path.join(evpn, "x")
-        os.rename(self.repo("git@github.com:me/x"), repo)
-        self.commit(repo)
-        outside = os.path.join(self.tmp, "wt")
-        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "--detach", outside], check=True, capture_output=True)
-        home = os.environ["HOME"]
-        self.addCleanup(os.environ.__setitem__, "HOME", home)
-        os.environ["HOME"] = self.tmp
-        self.assertEqual(self.group(outside), "work")
-        clone = self.repo(repo)  # a local-path remote: one hop to it, and it is under the work folder
-        self.assertEqual(self.group(clone), "work")
-        link = os.path.join(self.tmp, "link")
-        os.symlink(evpn, link)
-        self.facts["work_dirs"] = [link, "relative/dir", os.path.join(self.tmp, "missing")]  # warned, ignored
-        self.assertEqual(self.group(outside), "work")
-
-    def test_remote_hops_superprojects_and_hosts(self):
-        mirror = self.repo("https://github.com/workorg/x")
-        self.assertEqual(self.group(self.repo(f"file://{mirror}")), "work")  # through a local-path remote
-        outer = self.repo("https://github.com/workorg/outer")
-        middle = self.repo("git@github.com:me/middle")
-        inner = self.repo("git@github.com:me/inner")
-        self.commit(inner)
-        for sup, sub in ((middle, inner), (outer, middle)):
-            subprocess.run(["git", "-C", sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "s"],
-                           check=True, capture_output=True)
-            subprocess.run(["git", "-C", os.path.join(sup, "s"), "remote", "set-url", "origin",
-                            subprocess.run(["git", "-C", sub, "remote", "get-url", "r0"], capture_output=True,
-                                           text=True).stdout.strip()], check=True)
-            self.commit(sup)  # the submodule is in the commit the next level clones
-        nested = os.path.join(outer, "s")
-        subprocess.run(["git", "-C", nested, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"],
-                       check=True, capture_output=True)
-        self.assertEqual(self.group(os.path.join(nested, "s")), "work")  # the outermost superproject counts
-        sup = self.repo("git@github.com:workorg/sup")
-        with open(os.path.join(sup, ".gitmodules"), "w") as f:
-            f.write('[submodule "s"]\n\tpath = s\n\turl = ../../me/s.git\n')
-        self.assertIn("git@github.com:me/s.git", cli.repo_urls(sup))  # relative URL resolved end to end
-        self.assertEqual(cli.parse_remote("ssh://git@[2001:db8::1]:22/workorg/x"), ("[2001:db8::1]", ["workorg", "x"]))
-        self.assertEqual(cli.parse_remote("git@[2001:db8::1]:workorg/x"), ("[2001:db8::1]", ["workorg", "x"]))
-        saved = cli.ssh_host
-        self.addCleanup(setattr, cli, "ssh_host", saved)
-        cli.ssh_host = lambda alias: {"WorkGit": "gitlab.work.example"}.get(alias, alias)
-        self.assertEqual(self.group(self.repo("ssh://git@WorkGit/team/repo")), "work")  # aliases in ssh:// URLs too
-
-    def test_personal_needs_github_where_forks_are_checked(self):
-        self.assertEqual(self.group(self.repo("git@gitlab.com:me/x"), "auto"), "personal")  # profile, not the repo
-        self.facts["profile"] = "work"
-        self.assertEqual(self.group(self.repo("git@gitlab.com:me/x")), "work")
-        self.assertEqual(self.group(self.repo("git@github.com:me/x")), "personal")
-
-    def test_main_drops_an_inherited_git_dir(self):
-        os.environ["GIT_DIR"] = "/nowhere"
-        self.addCleanup(os.environ.pop, "GIT_DIR", None)
-        saved = sys.argv
-        self.addCleanup(setattr, sys, "argv", saved)
-        sys.argv = ["delegate", "--help"]
-        with contextlib.redirect_stdout(io.StringIO()):
-            try:
-                cli.main()
-            except SystemExit:
-                pass
-        self.assertNotIn("GIT_DIR", os.environ)
-
-    def test_malformed_machine_facts_read_as_empty(self):
-        self.facts.update(work_orgs="workorg", personal_owners=[" me ", 3], work_dirs="/")
-        self.assertEqual(self.group(self.repo("git@github.com:me/x")), "personal")
-
-    def test_an_uninitialized_submodule_counts_from_a_subdirectory(self):
-        sup = self.repo("git@github.com:me/x")
-        with open(os.path.join(sup, ".gitmodules"), "w") as f:
-            f.write('[submodule "a b"]\n\tpath = sub\n\turl = https://github.com/workorg/sub\n')
-        os.makedirs(os.path.join(sup, "deep", "er"))
-        self.assertEqual(self.group(os.path.join(sup, "deep", "er")), "work")
-
-    def test_an_inherited_git_dir_points_nowhere(self):
-        work = self.repo("https://github.com/workorg/x")
-        mine = self.repo("git@github.com:me/x")
-        os.environ["GIT_DIR"] = os.path.join(mine, ".git")
-        self.addCleanup(os.environ.pop, "GIT_DIR", None)
-        self.assertEqual(self.group(work), "work")
-
-    def test_fork_owners_asks_gh_once_and_remembers_a_failure_briefly(self):
-        cli.fork_owners = self.saved[2]
-        saved = cli.FORKS
-        self.addCleanup(setattr, cli, "FORKS", saved)
-        cli.FORKS = os.path.join(self.tmp, "forks.json")
-        bindir = os.path.join(self.tmp, "bin")
-        os.makedirs(bindir)
-        calls = os.path.join(self.tmp, "calls")
-        gh = os.path.join(bindir, "gh")
-        with open(gh, "w") as f:
-            f.write(f'#!/bin/sh\necho "$@" >> {calls}\n[ -e {self.tmp}/offline ] && exit 1\necho "workorg workorg"\n')
-        os.chmod(gh, 0o755)
-        path = os.environ["PATH"]
-        self.addCleanup(os.environ.__setitem__, "PATH", path)
-        os.environ["PATH"] = f"{bindir}:{path}"
-        open(f"{self.tmp}/offline", "w").close()
-        self.assertIsNone(cli.fork_owners("github.com", "me", "x"))  # gh failed: no answer
-        os.unlink(f"{self.tmp}/offline")
-        self.assertIsNone(cli.fork_owners("github.com", "me", "x"))  # the failure is remembered: no second wait
-        with open(calls) as f:
-            self.assertEqual(len(f.read().splitlines()), 1)
-        with open(cli.FORKS) as f:
-            cache = json.load(f)
-        self.assertEqual(set(cache["github.com/me/x"]), {"at", "failed"})  # a failure is no answer
-        cache["github.com/me/x"]["at"] = time.time() - cli.FORK_FAIL_TTL - 1
-        with open(cli.FORKS, "w") as f:
-            json.dump(cache, f)
-        self.assertEqual(cli.fork_owners("github.com", "me", "x"), {"workorg"})
-        self.assertEqual(cli.fork_owners("github.com", "me", "x"), {"workorg"})  # from the cache
-        with open(calls) as f:
-            self.assertEqual(len(f.read().splitlines()), 2)
-        with open(cli.FORKS) as f:
-            cache = json.load(f)
-        cache["github.com/me/x"]["at"] = time.time() + 3600  # a time in the future is not fresh
-        with open(cli.FORKS, "w") as f:
-            json.dump(cache, f)
-        cli.fork_owners("github.com", "me", "x")
-        with open(calls) as f:
-            self.assertEqual(len(f.read().splitlines()), 3)
-        cli.FORKS = os.path.join(gh, "forks.json")  # a cache that can't be written still gives gh's answer
-        self.assertEqual(cli.fork_owners("github.com", "me", "x"), {"workorg"})
-
-    def test_relative_submodule_urls_follow_the_superproject(self):
-        self.assertEqual(cli.relative_url("git@github.com:me/x.git", "../../workorg/sub.git"), "git@github.com:workorg/sub.git")
-        self.assertEqual(cli.relative_url("https://github.com/me/x", "../y"), "https://github.com/me/y")
-        self.assertEqual(cli.relative_url("/srv/x", "../y"), "../y")
-
-    def test_anything_unknown_never_reads_as_personal(self):
-        self.facts["profile"] = "work"
-        for extra in ("/srv/mirrors/workorg/x.git", "file:///srv/x.git", "weird"):
-            self.assertEqual(self.group(self.repo("git@github.com:me/x", extra)), "work", extra)
-        self.parents = None  # gh can't say whether it is a fork
-        self.assertEqual(self.group(self.repo("git@github.com:me/x")), "work")
-
-    def test_remote_url_forms(self):
-        for url in ("HTTPS://GitHub.com/WorkOrg/x", "ssh://git@github.com:22/workorg/x.git", "git+ssh://github.com/workorg/x",
-                    "https://www.github.com/workorg/x/", "git@gitlab.work.example:project.git",
-                    "ssh://me@gitlab.work.example:29418/project"):
-            self.assertEqual(self.group(self.repo(url)), "work", url)
-
-    def test_a_work_submodule_makes_the_superproject_work(self):
-        work = self.repo("https://github.com/workorg/sub")
-        ident = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-                 "GIT_COMMITTER_EMAIL": "t@t"}
-        tree = subprocess.run(["git", "-C", work, "write-tree"], capture_output=True, text=True, check=True).stdout.strip()
-        commit = subprocess.run(["git", "-C", work, "commit-tree", tree, "-m", "x"], capture_output=True, text=True,
-                                check=True, env=ident).stdout.strip()  # plumbing: no commit hooks
-        subprocess.run(["git", "-C", work, "update-ref", "HEAD", commit], check=True)
-        sup = self.repo("git@github.com:me/x")
-        subprocess.run(["git", "-C", sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q", work, "sub"],
-                       check=True, capture_output=True)
-        sub = os.path.join(sup, "sub")
-        self.assertEqual(self.group(sup), "personal")  # a local-path submodule says nothing: the machine decides
-        subprocess.run(["git", "-C", sub, "remote", "set-url", "origin", "https://github.com/workorg/sub"], check=True)
-        self.assertEqual(self.group(sup), "work")
-        self.assertEqual(self.group(sub), "work")
-        subprocess.run(["git", "-C", sub, "remote", "set-url", "origin", "git@github.com:me/sub"], check=True)
-        subprocess.run(["git", "-C", sup, "remote", "set-url", "r0", "https://github.com/workorg/x"], check=True)
-        self.assertEqual(self.group(sub), "work")  # a personal submodule of a work superproject
-
-    def test_unknown_owner_or_no_repository_falls_back_to_the_machine(self):
-        self.assertEqual(self.group(self.repo("https://github.com/stranger/x")), "personal")
-        self.assertEqual(self.group(self.tmp), "personal")
-        self.facts = {}  # no machine facts: work
-        self.assertEqual(self.group(self.repo("git@github.com:me/x.git")), "work")
-
-    def test_session_setting_must_agree_with_the_repository(self):
-        os.environ["AGENT_DATA_GROUP"] = "work"
-        self.assertEqual(self.group(self.repo("https://github.com/stranger/x")), "work")
-        with self.assertRaises(SystemExit):
-            self.group(self.repo("git@github.com:me/x.git"))
-        os.environ["AGENT_DATA_GROUP"] = "bogus"
-        with self.assertRaises(SystemExit):
-            self.group(self.tmp)
-
-
 class NudgeFixture:
     def setUp(self):
         self.saved = b.caller, b.load_cache, b.judge, b.machine_profile
@@ -1528,7 +939,7 @@ class Nudge(NudgeFixture, unittest.TestCase):
         self.assertNotIn("\n", line)
         self.assertIn("claude:personal2", line)
         self.assertIn("Never invent work", line)
-        self.assertIn("work repository or one of your own", line)
+        self.assertIn("side work you would do anyway", line)
 
     def test_silent_when_the_callers_pool_is_on_pace(self):
         self.verdicts["claude:personal"] = ("ok", 1.1, "week")
@@ -1644,7 +1055,7 @@ class OwnScarce(NudgeFixture, unittest.TestCase):
         self.assertIsNone(cli.subagent_steer(self.HOOK, NOW), "the owner can lift it")
 
     def test_with_no_room_anywhere_a_subagent_still_runs(self):
-        for t in ("agy:personal", "codex:personal"):
+        for t in ("agy:personal", "codex:personal", "codex:work", "claude:work"):  # every account here, whatever its group
             self.verdicts[t] = ("blocked", None, "week empty")
         self.assertNotEqual(cli.subagent_steer(self.HOOK, NOW)[0], "deny")
 
@@ -1726,12 +1137,11 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
         self.assertIsNone(self.steer(), "it runs on haiku: never refused")
         self.assertEqual(self.steer(subagent_type="Plan")[0], "deny")
 
-    def test_behind_pace_adds_the_delegate_pointer_with_room_in_this_group_only(self):
+    def test_behind_pace_adds_the_delegate_pointer_only_with_room_somewhere(self):
         _, new, note = self.steer()
         self.assertIn("codex:work", note)
         self.assertIn("--write --in-place", note)
-        self.group = "personal"
-        for t in ("agy:personal", "codex:personal"):  # only the work accounts have room
+        for t in ("agy:personal", "codex:personal", "codex:work", "claude:work"):  # no account has room
             self.verdicts[t] = ("blocked", None, "week empty")
         _, new, note = self.steer()
         self.assertEqual(new["model"], "sonnet")
@@ -1748,8 +1158,7 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
         self.assertIsNone(self.steer(model="haiku"), "a haiku subagent is never refused")
         self.assertEqual(self.steer(subagent_type="Explore")[1]["model"], "haiku")
         self.assertEqual(self.steer(subagent_type="fork", model="haiku")[0], "deny", "a fork runs on the spent model")
-        self.group = "personal"
-        for t in ("agy:personal", "codex:personal"):
+        for t in ("agy:personal", "codex:personal", "codex:work", "claude:work"):
             self.verdicts[t] = ("blocked", None, "week empty")
         self.assertNotEqual(self.steer()[0], "deny", "nowhere to send it: let it run")
 
@@ -1769,14 +1178,6 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
         self.assertIsNone(self.steer())
         b.caller = lambda: ("codex", "claude:personal")  # a codex shell that inherited CLAUDECODE=1
         self.assertIsNone(self.steer())
-
-    def test_a_group_delegate_would_refuse_still_gets_its_model(self):
-        def refuse(asked, cwd):
-            raise SystemExit(2)
-        cli.resolve_group = refuse
-        _, new, note = self.steer()
-        self.assertEqual(new["model"], "sonnet")
-        self.assertNotIn("delegate run", note)
 
     def test_the_hook_prints_the_decision_or_nothing_and_never_fails(self):
         def hook(stdin):
@@ -1809,30 +1210,6 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
             self.verdicts["claude:personal"] = ("ok", 1.1, "week")
             self.assertEqual(hook(json.dumps(named)), "")
 
-
-class SteerOffline(AutoGroup):
-    def test_the_hook_never_asks_gh(self):
-        cli.fork_owners = self.saved[2]  # the real one, with gh replaced by a tripwire
-        saved_run, saved_forks = cli.subprocess.run, cli.FORKS
-        def run(args, *a, **k):
-            if args and args[0] == "gh":
-                raise AssertionError("gh called from the hook")
-            return saved_run(args, *a, **k)
-        cli.subprocess.run, cli.FORKS = run, os.path.join(self.tmp, "forks.json")
-        self.addCleanup(setattr, cli.subprocess, "run", saved_run)
-        self.addCleanup(setattr, cli, "FORKS", saved_forks)
-        saved_model = os.environ.pop("CLAUDE_CODE_SUBAGENT_MODEL", None)  # the machine may set it
-        if saved_model is not None:
-            self.addCleanup(os.environ.__setitem__, "CLAUDE_CODE_SUBAGENT_MODEL", saved_model)
-        repo = self.repo("git@github.com:me/x.git")  # a fork check would need gh: unknown, so work
-        fixture = NudgeFixture()
-        fixture.setUp()
-        self.addCleanup(fixture.tearDown)
-        hook = {"tool_name": "Agent", "tool_input": {"prompt": "p"}, "cwd": repo}
-        decision, new, note = cli.subagent_steer(hook, NOW)
-        self.assertEqual(new["model"], "sonnet")
-        self.assertIn("work: codex:work", note)
-        self.assertFalse(cli.OFFLINE, "reset after the hook")
 
 class KindPick(unittest.TestCase):
     """claude:work's monthly quota: once spent it answers with Haiku only, so the kind decides who gets it."""
@@ -2164,21 +1541,6 @@ class Advice(unittest.TestCase):
         self.assertEqual(a["runs_now"], 1)
         self.assertGreater(a["urgency"], 0)
 
-    def test_pick_applies_the_run_guards_for_another_persons_accounts(self):
-        # a scheduler's pick must not hand out what `run` refuses: for a guessed group, any of another person's accounts
-        rows = [self.week_row("agy:personal2", "ok", 20, 2), self.week_row("claude:personal2", "ok", 20, 2)]
-        def picked(note):
-            out = io.StringIO()
-            with unittest.mock.patch.object(cli, "resolve_group", return_value=("personal", note)), \
-                    unittest.mock.patch.object(b, "here", side_effect=lambda ts: list(ts)), \
-                    unittest.mock.patch.object(b, "group_tiers", return_value=[["agy:personal2", "claude:personal2"]]), \
-                    unittest.mock.patch.object(b, "rows", side_effect=lambda ts, now, **k: [r for r in rows if r["target"] in ts]), \
-                    contextlib.redirect_stdout(out):
-                cli.cmd_pick(["--group", "personal", "--kind", "review", "--json"])
-            return json.loads(out.getvalue())
-        self.assertIn(picked(None)["target"], ("claude:personal2", "agy:personal2"), "confirmed content: another person's account")
-        self.assertEqual(picked(cli.LEFT_OUT)["action"], "skip", "guessed group: no other person's account")
-
     def pick_json(self, rows, tiers, *args, group="personal", asked=None):
         out = io.StringIO()
 
@@ -2234,23 +1596,6 @@ class Advice(unittest.TestCase):
         self.assertEqual(asked, [()])
         self.pick_json(rows, [["claude:personal2"]], "--probe-shared", asked=asked)
         self.assertEqual(asked[-1], ["claude:personal2"])
-
-    def test_work_content_goes_to_another_persons_account_only_as_the_last_resort(self):
-        def picked(own_verdict):
-            rows = [self.week_row("codex:personal", own_verdict, 20, 6), self.week_row("claude:personal2", "ok", 20, 1)]
-            out = io.StringIO()
-            with unittest.mock.patch.object(cli, "resolve_group", return_value=("work", None)), \
-                    unittest.mock.patch.object(b, "here", side_effect=lambda ts: list(ts)), \
-                    unittest.mock.patch.object(b, "group_tiers", return_value=[[], ["codex:personal", "claude:personal2"]]), \
-                    unittest.mock.patch.object(b, "rows", side_effect=lambda ts, now, **k: [r for r in rows if r["target"] in ts]), \
-                    contextlib.redirect_stdout(out):
-                cli.cmd_pick(["--group", "work", "--kind", "review", "--json"])
-            return json.loads(out.getvalue())
-        got = picked("surge")
-        self.assertEqual(got["target"], "codex:personal", "personal work is placed first although the other is more urgent")
-        got = picked("hold")
-        self.assertEqual(got["target"], "claude:personal2")
-        self.assertIn("last", got["tier"])
 
     def test_a_reset_worth_a_click_is_named_with_its_time_and_raises_urgency(self):
         import resets
@@ -2371,7 +1716,6 @@ class Used(NudgeFixture, unittest.TestCase):
         note = cli.behind_note(self.now)
         self.assertIn("model opus instead of codex:work", note)
         self.assertEqual(cli.own_spare(self.now, "work"), note)
-        self.assertIsNone(cli.behind_note(self.now, "personal"), "a personal run never had codex:work")
         self.assertEqual(cli.nudge_line(self.now), f"delegate: {note}.")
         self.verdicts["claude:personal"] = ("blocked", None, "5h")
         self.assertIsNone(cli.behind_note(self.now))
@@ -2471,12 +1815,20 @@ class Refusals(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         self.assertIn("inside a delegated run", p.stderr)
 
-    def test_group_is_required_and_kept(self):
-        p = self.run_cli("run", "--prompt", "x")
-        self.assertEqual(p.returncode, 2)
-        p = self.run_cli("run", "--group", "personal", "--target", "codex:work", "--prompt", "x")
-        self.assertEqual(p.returncode, 2)
-        self.assertIn("does not take personal content", p.stderr)
+    def test_group_is_accepted_and_ignored_and_never_refuses_an_account(self):
+        home, empty = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(shutil.rmtree, empty)
+        env = {"HOME": home, "PATH": empty, "ANTHROPIC_VERTEX_PROJECT_ID": "", "AGENT_DATA_GROUP": ""}
+        for args in ((), ("--group", "work"), ("--group", "personal"), ("--group", "auto")):
+            p = self.run_cli("run", *args, "--prompt", "x", env=env)  # no CLI here: exit 3, never a refusal for the group
+            self.assertEqual(p.returncode, 3, (args, p.stderr))
+        for t in ("codex:work", "claude:personal2", "agy:personal2"):  # any account may serve any content
+            p = self.run_cli("run", "--group", "work", "--target", t, "--prompt", "x", env=env)
+            self.assertNotIn("does not take", p.stderr)
+            self.assertNotIn("only on personal machines", p.stderr)
+        p = self.run_cli("group", env=env)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "personal"), "the stub")
 
     def test_a_named_target_that_cannot_sign_in_is_refused(self):
         home = tempfile.mkdtemp()
@@ -2509,34 +1861,6 @@ class Refusals(unittest.TestCase):
             self.assertEqual(p.returncode, 2, (t, p.stderr))
             self.assertIn("read-only", p.stderr)
 
-    def test_work_content_never_reaches_another_persons_or_unallowed_accounts(self):
-        home = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, home)
-        env = {"HOME": home, "AGENT_DATA_GROUP": ""}
-        self.machine(home, profile="personal")
-        p = self.run_cli("run", "--group", "work", "--target", "agy:personal2", "--prompt", "x", env=env)
-        self.assertEqual(p.returncode, 1, p.stderr)  # it takes work content under its work line; there is no login here
-        self.assertIn("not started", p.stderr)
-        self.assertNotIn("does not take work content", p.stderr)
-        # The shared account takes work content when a fresh read finds room: there is no login here
-        p = self.run_cli("run", "--group", "work", "--target", "claude:personal2", "--prompt", "x", env=env)
-        self.assertEqual(p.returncode, 1, p.stderr)
-        self.assertIn("not started", p.stderr)
-        self.machine(home, profile="work")  # never on a work machine
-        p = self.run_cli("run", "--group", "work", "--target", "claude:personal2", "--prompt", "x", env=env)
-        self.assertEqual(p.returncode, 2, p.stderr)
-        self.machine(home, profile="personal")
-        for profile in ("personal", "work"):  # the user's own accounts may take it: here not set up, so exit 3
-            self.machine(home, profile=profile)
-            for t in ("codex:work", "codex:personal"):
-                p = self.run_cli("run", "--group", "work", "--target", t, "--prompt", "x", env=env)
-                self.assertEqual(p.returncode, 3, (profile, t, p.stderr))
-                self.assertIn("built-in subagents", p.stderr)
-        self.machine(home, profile="personal")  # auto with no signal: a guess, so no other person's account
-        p = self.run_cli("run", "--group", "auto", "--target", "agy:personal2", "--prompt", "x", env=env)
-        self.assertEqual(p.returncode, 2, p.stderr)
-        self.assertIn("another person's account", p.stderr)
-
     def test_the_callers_own_account_is_refused_by_name(self):
         p = self.run_cli("run", "--group", "personal", "--target", "claude:personal", "--prompt", "x",
                          env={"CLAUDECODE": "1", "CLAUDE_CONFIG_DIR": os.path.expanduser("~/.claude"),
@@ -2557,7 +1881,7 @@ class Refusals(unittest.TestCase):
                          env={"HOME": home, "PATH": empty, "ANTHROPIC_VERTEX_PROJECT_ID": "", "AGENT_DATA_GROUP": ""})
         self.assertEqual(p.returncode, 3, p.stderr)
         self.assertIn("built-in subagents", p.stderr)
-        self.assertIn("Never use --group personal", p.stderr)
+        self.assertNotIn("--group personal", p.stderr)
 
     def test_no_cli_installed_exits_3_at_once_with_the_reason(self):
         home, empty = tempfile.mkdtemp(), tempfile.mkdtemp()
@@ -2614,30 +1938,13 @@ class Refusals(unittest.TestCase):
         self.assertIn("claude:personal: left out (this session's own account)", why)
         self.assertIn("codex:personal: blocked: out", why)
         self.assertIn("agy:personal2: left out", why)  # no owner-first rule: only when named
-        self.assertEqual(asked, ["codex:personal"])  # nothing left out is read
+        self.assertEqual(asked, ["codex:personal", "codex:work", "claude:work"])  # nothing left out is read
         del asked[:]
         plain = cli.why_none("personal", NOW, False, False)
         self.assertIn("claude:personal2: unread", plain)
         self.assertNotIn("agy has no read-only mode", plain)
         self.assertIn("claude:personal: left out (this session's own account)", plain)
         self.assertNotIn("claude:personal", asked)
-
-    def test_another_persons_account_refused_off_a_personal_machine(self):
-        home = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, home)
-        for machine in (None, "{", '{"profile": "work"}', '["personal"]'):
-            if machine is not None:
-                os.makedirs(f"{home}/.local/share/laptop-setup", exist_ok=True)
-                with open(f"{home}/.local/share/laptop-setup/machine.json", "w") as f:
-                    f.write(machine)
-            for t in ("claude:personal2", "agy:personal2"):
-                p = self.run_cli("run", "--group", "personal", "--target", t, "--prompt", "x", env={"HOME": home})
-                self.assertEqual(p.returncode, 2, (machine, t, p.stderr))
-                self.assertIn("only on personal machines", p.stderr)
-            p = subprocess.run(["bash", os.path.join(SCRIPTS, "delegate.sh"), "codex:personal2", "/dev/null"],
-                               capture_output=True, text=True, env={**os.environ, "HOME": home, "DELEGATE_DEPTH": "0"})
-            self.assertEqual(p.returncode, 2, (machine, p.stderr))
-            self.assertIn("only on personal machines", p.stderr)
 
     def test_a_shared_account_is_started_only_by_delegate_run(self):
         home = tempfile.mkdtemp()
@@ -2766,9 +2073,9 @@ class SharedReads(unittest.TestCase):
         b.rows = lambda targets, now, *a, **k: got.append(k) or [row("claude:personal2", "spare")]
         cli.shared_ok = self.saved[5]
         self.assertEqual(cli.shared_ok("claude:personal2", NOW), (True, "spare"))
-        self.assertEqual(got[-1], {"probe_shared": ["claude:personal2"], "reuse": b.SHARED_PROBE_MAX_AGE, "work": False})
+        self.assertEqual(got[-1], {"probe_shared": ["claude:personal2"], "reuse": b.SHARED_PROBE_MAX_AGE})
         self.assertTrue(cli.owner_ok("claude:personal2", NOW)[0])
-        self.assertEqual(got[-1], {"probe_shared": ["claude:personal2"], "reuse": b.SHARED_RUN_REUSE, "work": False})
+        self.assertEqual(got[-1], {"probe_shared": ["claude:personal2"], "reuse": b.SHARED_RUN_REUSE})
         self.assertEqual(b.SHARED_RUN_REUSE, 30)
 
     def test_owner_ok_judges_the_owner_first_verdict(self):
@@ -2780,7 +2087,7 @@ class SharedReads(unittest.TestCase):
         asked = []  # an account that is another person's but has no shared slot: always read afresh, ok only when "ok"
         b.rows = lambda targets, now, *a, **k: asked.append(k) or [row("codex:personal", "spare")]
         self.assertFalse(cli.owner_ok("codex:personal", NOW)[0])
-        self.assertEqual(asked, [{"refresh": True, "work": False}])
+        self.assertEqual(asked, [{"refresh": True}])
         b.rows = lambda targets, now, *a, **k: [row("codex:personal", "ok")]
         self.assertTrue(cli.owner_ok("codex:personal", NOW)[0])
 
@@ -3063,8 +2370,7 @@ class NudgeParts(NudgeFixture, unittest.TestCase):
         self.assertEqual((verdict, r), ("hold", 0.55))
         self.assertIn("claude:personal week pool is at 33%", tight)
         self.assertIn("4d05h to reset", tight)
-        self.assertEqual(room, ["work: codex:work (metered), claude:work (metered), agy:personal (ok), codex:personal 33%",
-                                "personal: agy:personal (ok), codex:personal 33%"])  # work content may go to either
+        self.assertEqual(room, ["agy:personal (ok), codex:personal 33%, codex:work (metered), claude:work (metered)"])
 
     def test_room_leaves_out_the_stale_the_unusable_and_the_callers_own(self):
         self.cache["codex:work"]["at"] = NOW.timestamp() - cli.NUDGE_MAX_AGE - 1
