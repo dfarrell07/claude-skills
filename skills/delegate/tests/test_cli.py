@@ -492,8 +492,8 @@ class Pick(unittest.TestCase):
         with unittest.mock.patch.object(cli, "held_slots", lambda t: 1):
             self.assertEqual(cli.pick("personal", 0, NOW)[0], [])
 
-    def test_work_content_never_goes_to_agy_personal2(self):
-        self.assertNotIn("agy:personal2", b.group_targets("work"))
+    def test_agy_personal2_takes_work_content_only_under_its_work_line(self):
+        self.assertIn("agy:personal2", b.group_targets("work"))  # the owner-first rule with the work line decides, as for codex
         self.assertIn("agy:personal2", b.group_targets("personal"))
 
     def test_hold_only_when_nothing_else_and_once(self):
@@ -902,7 +902,7 @@ class Retry(unittest.TestCase):
 
 
 class WorkDelegation(unittest.TestCase):
-    """Work content: the work accounts first, then personal ones: the user's own and the shared account."""
+    """Work content: the work accounts first, then personal ones: the user's own and the other person's (work line)."""
 
     def setUp(self):
         self.saved = b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible, cli.know_shared
@@ -923,14 +923,14 @@ class WorkDelegation(unittest.TestCase):
         b.machine_facts, b.rows, b.caller, cli.slot_held, b.spare_possible, cli.know_shared = self.saved
 
     def test_without_work_accounts_work_goes_to_personal_accounts_and_only_the_shared_one_of_another_persons(self):
-        self.assertEqual(set(cli.pick("work", 6, NOW)[0]), {"agy:personal", "codex:personal"}, "nothing spare")
+        self.assertEqual(set(cli.pick("work", 6, NOW)[0]), {"agy:personal", "codex:personal", "agy:personal2"}, "nothing spare")
         b.spare_possible = lambda t, c, now, *a: b.TARGETS[t].shared
         got, _ = cli.pick("work", 6, NOW)
-        # never claude:personal (own), never another person's account without an owner-first rule
-        self.assertEqual(set(got), {"agy:personal", "codex:personal", "claude:personal2", "codex:personal2"})
+        # never claude:personal (own)
+        self.assertEqual(set(got), {"agy:personal", "codex:personal", "agy:personal2", "claude:personal2", "codex:personal2"})
         self.assertEqual(got.count("claude:personal2"), 1)
         self.assertEqual(sorted(t for t in b.group_targets("work") if b.TARGETS[t].other),
-                         ["claude:personal2", "codex:personal2"])
+                         ["agy:personal2", "claude:personal2", "codex:personal2"])
 
     def test_work_accounts_come_first_where_there_are_some(self):
         self.rows.update({"codex:work": row("codex:work"), "claude:work": row("claude:work", "metered")})
@@ -941,7 +941,7 @@ class WorkDelegation(unittest.TestCase):
         self.assertEqual(got[2:], ["agy:personal"])
 
     def test_the_old_work_delegation_key_changes_nothing(self):
-        mine = [t for t in b.GROUPS["personal"] if not b.TARGETS[t].other or b.TARGETS[t].shared]
+        mine = list(b.GROUPS["personal"])
         for value in (None, "work", "personal"):
             self.facts["work_delegation"] = value
             self.assertEqual(b.group_tiers("work"), [b.GROUPS["work"], mine], value)
@@ -978,6 +978,7 @@ class WorkDelegation(unittest.TestCase):
                           "claude:work": row("claude:work", "blocked"),
                           "agy:personal": row("agy:personal", "hold", why="pace"),
                           "codex:personal": row("codex:personal", "blocked"),
+                          "agy:personal2": row("agy:personal2", "blocked"),
                           "claude:personal2": row("claude:personal2", "blocked")})
         got, notes = cli.pick("work", 3, NOW)
         self.assertEqual(got, ["agy:personal"])  # the held work account waits behind the personal tier's
@@ -1904,6 +1905,60 @@ class KindPick(unittest.TestCase):
         self.assertTrue(any(n.startswith("skipped claude:work") for n in notes), notes)
 
 
+class Spill(unittest.TestCase):
+    """--spill: a named other-person account that will not start a run gives it to another one with room."""
+    MARGIN = ("FAIL claude:personal2: not started: the 5h window has room for 5 min above the owner's margin "
+              "(runs already going may still spend 0% of it), a run needs 6")
+
+    def setUp(self):
+        self.ran, self.picks = [], []
+        saved = cli.run_one, cli.pick_for_run
+        self.addCleanup(lambda: (setattr(cli, "run_one", saved[0]), setattr(cli, "pick_for_run", saved[1])))
+        self.results = {"claude:personal2": {"target": "claude:personal2", "ok": False, "line": self.MARGIN, "secs": 0},
+                        "codex:personal2": {"target": "codex:personal2", "ok": True, "line": "x.md 5B VERDICT: ok", "secs": 1}}
+        cli.run_one = lambda rundir, i, t, pf, plan: self.ran.append((t, plan["lapse_only"])) or dict(self.results[t])
+        cli.pick_for_run = lambda *a, **k: self.picks.append((a, k)) or (self.next, [])
+        self.next = ["codex:personal2"]
+        self.plan = {"group": "work", "effort": None, "keep_model": True, "lapse_only": True,
+                     "spill": {"exclude_agy": False, "guessed": False}}
+
+    def test_a_margin_refusal_moves_to_another_persons_account_without_the_lapse_rule(self):
+        res = cli.run_retrying("/r", 1, "claude:personal2", self.plan)
+        self.assertTrue(res["ok"])
+        self.assertEqual((res["target"], res["after"]), ("codex:personal2", "claude:personal2 not started"))
+        self.assertEqual(self.ran, [("claude:personal2", True), ("codex:personal2", False)])
+        skip = self.picks[0][1]["skip"]
+        self.assertIn("claude:personal2", skip)
+        self.assertTrue({"claude:personal", "claude:work", "codex:personal", "agy:personal"} <= skip)  # never the caller's own
+        self.assertNotIn("codex:personal2", skip)
+
+    def test_without_spill_or_with_nothing_to_spill_to_the_refusal_stands(self):
+        del self.plan["spill"]
+        self.assertFalse(cli.run_retrying("/r", 1, "claude:personal2", self.plan)["ok"])
+        self.assertEqual(self.picks, [])
+        self.plan["spill"] = {"exclude_agy": False, "guessed": False}
+        self.next = []
+        res = cli.run_retrying("/r", 1, "claude:personal2", self.plan)
+        self.assertFalse(res["ok"])
+        self.assertIn("a run needs 6", res["line"])  # a waiting loop still matches its text
+
+    def test_spill_pick_names_the_first_account_with_room_and_none_otherwise(self):
+        now = datetime.now(timezone.utc)
+        self.assertEqual(cli.spill_pick("work", now, False, False, None, "audit", {"claude:personal2": "x"}), "codex:personal2")
+        self.assertIn("claude:personal2", self.picks[0][1]["skip"])
+        self.next = []
+        self.assertIsNone(cli.spill_pick("work", now, False, False, None, "audit", {}))
+
+    def test_spill_needs_named_other_person_accounts_and_no_write(self):
+        run = lambda *x: subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "run", "--group", "work",
+                                         "--kind", "audit", "--spill", "--prompt", "x", *x], capture_output=True, text=True,
+                                        cwd=tempfile.gettempdir())
+        for extra in ((), ("--target", "codex:work"), ("--target", "claude:personal2", "--in-place", "--write")):
+            p = run(*extra)
+            self.assertEqual(p.returncode, 2, (extra, p.stderr))
+            self.assertTrue("--spill needs" in p.stderr or "--write" in p.stderr, p.stderr)
+
+
 class Kinds(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
@@ -2460,8 +2515,9 @@ class Refusals(unittest.TestCase):
         env = {"HOME": home, "AGENT_DATA_GROUP": ""}
         self.machine(home, profile="personal")
         p = self.run_cli("run", "--group", "work", "--target", "agy:personal2", "--prompt", "x", env=env)
-        self.assertEqual(p.returncode, 2, p.stderr)
-        self.assertIn("does not take work content", p.stderr)
+        self.assertEqual(p.returncode, 1, p.stderr)  # it takes work content under its work line; there is no login here
+        self.assertIn("not started", p.stderr)
+        self.assertNotIn("does not take work content", p.stderr)
         # The shared account takes work content when a fresh read finds room: there is no login here
         p = self.run_cli("run", "--group", "work", "--target", "claude:personal2", "--prompt", "x", env=env)
         self.assertEqual(p.returncode, 1, p.stderr)
@@ -2724,7 +2780,7 @@ class SharedReads(unittest.TestCase):
         asked = []  # an account that is another person's but has no shared slot: always read afresh, ok only when "ok"
         b.rows = lambda targets, now, *a, **k: asked.append(k) or [row("codex:personal", "spare")]
         self.assertFalse(cli.owner_ok("codex:personal", NOW)[0])
-        self.assertEqual(asked, [{"refresh": True}])
+        self.assertEqual(asked, [{"refresh": True, "work": False}])
         b.rows = lambda targets, now, *a, **k: [row("codex:personal", "ok")]
         self.assertTrue(cli.owner_ok("codex:personal", NOW)[0])
 

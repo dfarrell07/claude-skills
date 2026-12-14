@@ -284,6 +284,31 @@ class Shared(unittest.TestCase):
         self.assertNotEqual(b.shared_assess([self.used(line + 10)], when)[0], "blocked", "personal content: its share")
         self.assertEqual(b.shared_assess([self.used(0)], self.MON, work=True)[0], "blocked", "not from the start")
 
+    def test_codex_and_agy_of_another_person_give_work_the_idle_part_of_the_line_from_the_start(self):
+        month = lambda used, days: b.Pool("30d", 100 - used, timedelta(days=30), self.MON + timedelta(days=30))
+        early = self.MON + timedelta(days=2)
+        self.assertEqual(b.shared_assess([month(2, 2)], early, work=True)[0], "blocked", "the plain work line: 1%")
+        for days, used in ((2, 2), (5, 8)):  # idle: well under half the front-loaded line
+            when = self.MON + timedelta(days=days)
+            verdict, _, why = b.shared_assess([month(used, days)], when, work=True, idle_open=True)
+            self.assertEqual(verdict, "spare", why)
+            self.assertIn("work line", why)
+        when = early
+        verdict, _, why = b.shared_assess([month(25, 2)], when, work=True, idle_open=True)  # personal is using it
+        self.assertEqual(verdict, "blocked", why)
+        self.assertIn("kept for personal use", why)
+        self.assertAlmostEqual(b.work_line(month(0, 2), when, True),
+                               b.total_line(2 / 30, b.SHARED_TOP) * b.SHARED_WORK_IDLE)
+        self.assertEqual(b.work_line(month(0, 2), when), b.work_line(month(0, 2), when, False))
+
+    def test_judge_gives_the_idle_credit_to_codex_and_agy_not_to_claude(self):
+        when = self.MON + timedelta(days=2)
+        pools = [b.Pool("30d", 98, timedelta(days=30), self.MON + timedelta(days=30))]
+        gem = [b.Pool("Gemini week", 98, b.WEEK, self.MON + timedelta(days=5))]
+        self.assertEqual(b.judge("codex:personal2", pools, when, work=True)[0], "spare")
+        self.assertEqual(b.judge("agy:personal2", gem, when, work=True)[0], "ok")  # not shared: spare shows as ok
+        self.assertEqual(b.judge("codex:personal2", pools, when, work=False)[0], "spare")
+
     def test_a_quiet_week_is_spare_for_work_and_one_on_the_line_never(self):
         self.assertEqual(b.shared_assess([self.used(2)], self.MON + H, work=True)[0], "blocked", "start: personal first")
         for day in range(1, 6):  # (the last 36 hours lapse: test_the_last_day_is_burned_down_to_the_owners_margin)
