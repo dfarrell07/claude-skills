@@ -75,6 +75,7 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `SHARED_RECHECK` | 600 | 10..86400 | seconds a shared account read as unavailable is not read again by automatic picks |
 | `SHARED_RUN_REUSE` | 30 | 0..600 | seconds a reading is reused right before a run starts on a shared account |
 | `SHARED_WORK_MAX` | 75 | 0..75 | percent of a shared account's week that work content may use at most (not above 75) |
+| `SHARED_WORK_IDLE` | 0.5 | 0..1 | codex/agy of another person: line share work may use while personal use is idle (0: off) |
 | `SHARED_WORK_REREAD` | 10800 | 60..86400 | seconds an on-track reading keeps work content off a shared account unread |
 | `SHORT_HOLD` | 1800 | 60..86400 | seconds a bare 401 or 403 keeps an account out |
 | `SPARE_PACE` | 1.2 | 0.5..5.0 | your own pool has spare that would lapse at reset above this pace ratio |

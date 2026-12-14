@@ -50,7 +50,7 @@ delegate lease acquire|release TARGET [--ttl MIN]   a slot hold on another perso
 delegate advice [--json]                    where work should go now: runs to start, urgency, prompt kind (read-only, for schedulers)
 delegate resets add|list|used|remove|advice          declared usage resets and when each is worth a click: references/resets.md
 delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
-             [--in-place [--write]] [--lapse-only] (--prompt "text" | --prompt-file F)
+             [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F)
 delegate wait <dir> [--timeout S]           exit 0 all ok, 1 some failed, 124 still running: wait again
 delegate status <dir>                       never blocks; same exit codes as wait
 ```

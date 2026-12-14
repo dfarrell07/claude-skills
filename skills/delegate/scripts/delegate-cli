@@ -63,7 +63,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       value, default, allowed range and where the value came from. `set` writes ~/.config/delegate/limits.json (refused
       outside the range); DELEGATE_LIMIT_<NAME>=v sets one for one process tree. A change reaches the next command.
   delegate run --group work|personal|auto --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
-               [--in-place [--write]] [--lapse-only] (--prompt "text" | --prompt-file F | --prompt-file -)
+               [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
   delegate where                              (what this machine can use per group, from cached readings;
                                                unchecked: not read lately, a run checks it; not picked: never
@@ -645,6 +645,18 @@ def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None, skip=(
     return got, notes + more
 
 
+def spill_pick(group, now, exclude_agy, guessed, effort, kind, refused):
+    """-> the next of another person's accounts that has room for this group's content, or None: where a run goes when the
+    account it named will not start it. Never the caller's own accounts; agy:personal2 only for personal content (the
+    group's own rules). Reads accounts as a pick does."""
+    skip = set(refused) | {x for x in b.TARGETS if not b.TARGETS[x].other}
+    try:
+        got, _ = pick_for_run(group, 0, now, exclude_agy, False, guessed, effort, skip=skip, kind=kind)
+    except Exception:  # choosing again must not hide the refusal
+        return None
+    return got[0] if got else None
+
+
 def resolve_group(asked, cwd):
     """-> (group, note or None; a note with LEFT_OUT keeps other people's accounts out). Work is a floor: a repository with any work remote is never sent to personal
     accounts, whatever --group says. An explicit `work` is the caller saying the content is work's, which the shared
@@ -688,7 +700,7 @@ def owner_ok(target, now, work=False):
     """Another person's account, read afresh and judged by its owner-first rule (budget.judge)."""
     if b.TARGETS[target].shared:
         return shared_ok(target, now, b.SHARED_RUN_REUSE, work)  # just before the run: the pick's read, if seconds old, stands
-    (row,) = b.rows([target], now, refresh=True)
+    (row,) = b.rows([target], now, refresh=True, work=work)
     return row["verdict"] == "ok", row["why"] or row["verdict"]
 
 
@@ -1184,21 +1196,33 @@ def cmd_run(a):
                 die(f"{t} is another person's account: one run at a time")
         if len(a.target) > 6:
             die("at most 6 targets per run")
+        spilled = {}  # --spill: named accounts refused now, with the reason; others serve instead
         for t in dict.fromkeys(a.target):  # read another person's account only once every other check has passed
             if not b.TARGETS[t].other:
                 continue
             if slots_busy(t, now, a.group == "work"):
-                die(f"{t} not started: busy with another delegated run", 1)
-            good, why = owner_ok(t, now, a.group == "work")
-            if not good:
-                die(f"{t} not started: {why}", 1)
-            if a.lapse_only and not why.startswith("shared lapse"):
-                die(f"{t} not started: not in a lapse ({why})", 1)
+                refusal = "busy with another delegated run"
+            else:
+                good, why = owner_ok(t, now, a.group == "work")
+                refusal = why if not good else (f"not in a lapse ({why})"
+                                                if a.lapse_only and not why.startswith("shared lapse") else None)
+            if refusal:
+                if not a.spill:
+                    die(f"{t} not started: {refusal}", 1)
+                spilled[t] = refusal
         for r in b.rows([t for t in dict.fromkeys(a.target) if not b.TARGETS[t].other], now):
             if r["verdict"].startswith(("logged out", "not set up")):  # quota-blocked is the caller's call; this isn't
                 die(f"{r['target']} can't run here: {r['verdict']}. "
                     + no_target_advice(a.group), 3)
-        targets = a.target
+        targets = [t for t in a.target if t not in spilled]
+        if not targets:  # every named account is refused: another person's account with room serves instead
+            first = next(iter(spilled))
+            more = spill_pick(a.group, now, exclude_agy, guessed, a.effort, a.kind, spilled)
+            if not more:
+                die(f"{first} not started: {spilled[first]}; spill: no other personal account has room either", 1)
+            targets = [more]
+            a.lapse_only = False  # the lapse rule was for the named account
+            notes.append(f"spill: {', '.join(f'{t} not started ({w})' for t, w in spilled.items())}; using {more}")
         for t in dict.fromkeys(targets):  # a cheap model is no audit: a named account whose quota is spent is refused
             if a.kind == "audit" and mdl.quota_spent(t, tier="top"):
                 die(f"{t} not started: its quota is spent for the month, so only a cheap model answers; an audit needs a better one. "
@@ -1246,7 +1270,10 @@ def cmd_run(a):
                 "kind": a.kind, "tier": a.tier, "lapse_only": a.lapse_only,
                 # a lone picked, read-only run may move once to the next candidate when its account has no room
                 **({"repick": {"exclude_agy": exclude_agy, "guessed": guessed}}
-                   if not a.target and not a.write and not a.chain and len(targets) == 1 else {})}
+                   if not a.target and not a.write and not a.chain and len(targets) == 1 else {}),
+                # --spill: a lone named account that refuses at its start gives way to another person's account with room
+                **({"spill": {"exclude_agy": exclude_agy, "guessed": guessed, "refused": sorted(spilled) if a.target else []}}
+                   if a.spill and not a.write and not a.chain and len(targets) == 1 else {})}
         write_json(f"{rundir}/plan.json", plan)
         with open(f"{rundir}/supervisor.log", "w") as log:
             proc = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_supervise", rundir],
@@ -1815,17 +1842,21 @@ def run_retrying(rundir, i, target, plan):
     more try on the next candidate.
     Another candidate sees the same prompt and group rules as the first pick (the plan keeps its exclusions)."""
     res = run_one(rundir, i, target, f"{rundir}/prompt.md", plan)
-    again, cls = plan.get("repick"), fail_class(res["line"])
-    if res["ok"] or not again or STOPPING.is_set() or cls not in ("quota", "busy", "logged out", "unsupported", "missing"):
+    spill = plan.get("spill")  # a named account's run that did not start (its margin, a busy slot) goes to another person's
+    again, cls = plan.get("repick") or spill, fail_class(res["line"])
+    if res["ok"] or not again or STOPPING.is_set() or cls not in (
+            "quota", "busy", "logged out", "unsupported", "missing") + (("shared",) if spill else ()):
         return res
     now = datetime.now(timezone.utc)
     if cls in ("quota", "missing"):
         b.invalidate(target)  # the next read of this account is a new one
-    elif cls != "busy":
+    elif cls not in ("busy", "shared"):
         record_unusable([res], now)  # the first result is replaced below: the supervisor never sees it
     skip = {target}
     if cls == "missing":  # every account of that CLI fails the same way
         skip = {x for x in b.TARGETS if b.TARGETS[x].tool == b.TARGETS[target].tool}
+    if spill:  # only another person's accounts: a spill never reaches the caller's own, nor an account already refused
+        skip |= {x for x in b.TARGETS if not b.TARGETS[x].other} | set(spill.get("refused", []))
     try:
         more, _ = pick_for_run(plan["group"], 0, now, again["exclude_agy"], False,
                                again["guessed"], plan.get("effort"), skip=skip,
@@ -1836,9 +1867,10 @@ def run_retrying(rundir, i, target, plan):
         return {**res, "hint": f"no other usable target: {builtin_fallback()}"}
     if STOPPING.is_set():
         return res
-    nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind}
+    nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind,
+           **({"lapse_only": False} if spill else {})}  # the lapse rule was for the named account
     res2 = run_one(rundir, i, more[0], f"{rundir}/prompt.md", nxt)
-    return {**res2, "after": f"{target} {'not installed' if cls == 'missing' else cls}"}
+    return {**res2, "after": f"{target} {'not installed' if cls == 'missing' else 'not started' if cls == 'shared' else cls}"}
 
 
 def cmd_supervise(rundir):
@@ -2468,6 +2500,7 @@ def main():
         p.add_argument("--in-place", action="store_true")
         p.add_argument("--write", action="store_true")
         p.add_argument("--lapse-only", action="store_true")
+        p.add_argument("--spill", action="store_true")
         p.add_argument("--prompt")
         p.add_argument("--prompt-file")
         a = p.parse_args(rest)
@@ -2476,6 +2509,11 @@ def main():
                 + "\n".join(f"  {k:<7} {use}" for k, (_, _, use) in KINDS.items()))
         if a.lapse_only and not (a.target and all(t not in b.TARGETS or b.TARGETS[t].shared for t in a.target)):
             die("--lapse-only needs --target naming only shared accounts (it refuses unless the account's week is lapsing)")
+        spillable = (bool(a.target) and len(set(a.target)) == 1 and not a.write and not a.chain
+                     and all(t not in b.TARGETS or b.TARGETS[t].other for t in a.target))  # a mistyped one: unknown target
+        if a.spill and not spillable:
+            die("--spill needs one --target naming another person's account, and no --write or --chain")
+        a.spill = a.spill or (os.environ.get("DELEGATE_SPILL") == "1" and spillable)  # a waiting loop opts in without new flags
         if a.diverse and a.target:
             die("use --diverse or --target, not both")
         if not 0 <= a.diverse <= 6:

@@ -6,11 +6,12 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
 
 - **Another person's accounts** (`*:personal2`) exist only on personal machines: laptop-setup records the machine's
   `profile` in `~/.local/share/laptop-setup/machine.json`, and anything but `personal` counts as a work machine, where
-  `budget` hides them and `run` refuses them. Both follow the owner-first rule below; `agy:personal2` takes personal
-  content only, never work content. A personal2 account whose home is missing here is hidden, unless machine.json lists
+  `budget` hides them and `run` refuses them. They follow the owner-first rule below, and work content may use
+  every one of them under its work line (`agy:personal2` too). A personal2 account whose home is missing here is hidden,
+  unless machine.json lists
   its tool in `personal2_accounts` (laptop-setup writes it): then `budget` shows it as "not set up". Their owner has
-  given standing consent for agents to use them within these caps: don't ask. They take only work content (the shared
-  account alone) or content confirmed yours: a `personal_owners` repository that is not a fork of anyone else's, a
+  given standing consent for agents to use them within these caps: don't ask. They take only work content or content
+  confirmed yours: a `personal_owners` repository that is not a fork of anyone else's, a
   session started with `AGENT_DATA_GROUP=personal` (except in a repository nobody owns), or `--group personal` outside
   any repository with remotes, for a prompt that names no repository's files (for those, run from inside that repository
   so its remotes decide). In any other repository (an upstream project, a work one whose org isn't in `work_orgs`),
@@ -44,6 +45,13 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   `delegate run --lapse-only --target claude:personal2 ...` (for a scheduled job) starts only in a lapse and otherwise
   exits 1 with `not started: not in a lapse (...)`; outside it the normal owner-first rules apply. Knobs:
   `SHARED_LAPSE_HOURS`, `SHARED_LAPSE_KEEP_5H`, `LAPSE_SLOTS`, `LAPSE_SLOT_STEP` (`delegate limits list`).
+  `--spill` (or `DELEGATE_SPILL=1`, for a waiting loop that should not need new flags) goes with `--target` naming only
+  another person's accounts: when a named one will not start the run (busy, not in a lapse, or under `LAPSE_MIN_RUN`
+  minutes of room when the run starts), the same call runs on the next of another person's accounts that has room, under
+  the group's usual rules: personal2 accounts for personal work first, `agy:personal2` for personal content only, work
+  content only inside an account's work line. Never the caller's own accounts. If none has room, the original refusal
+  text stands, so a loop that matches it keeps waiting. The note `spill: ... using X` and the result's `after` say
+  where it went. Read-only runs only (no `--write`).
 - **Work content** goes second: personal projects get a shared account first, and work may use what they leave. It may
   start only while every weekly window's use, whoever spent it, is under the **work line**. The line is the work share
   of the front-loaded line: the share is zero at the start and rises roughly exponentially to all of it at the reset.
@@ -53,7 +61,11 @@ The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
   could (about 13% on Tuesday, 50% on Thursday for a Monday reset) and still ends near 60%; sooner when a weekend
   falls before its reset. A week within 15 minutes of its reset takes no shared
   run. It never passes 75%: the owner keeps the rest. A week personal use keeps on its line stays above the work line
-  and work never touches it. Never on a work machine; work content never goes to `agy:personal2`.
+  and work never touches it. Never on a work machine.
+  **Idle personal use** (codex and agy of another person; not Claude, whose pacing is unchanged): when the account is
+  used less than `SHARED_WORK_IDLE` (0.5) of the front-loaded line, work content may fill that part of the line from
+  the start of the window, so a 30-day Codex window that personal projects leave idle is not shut to work until
+  its last days. The line is a fraction of the window, so the same share opens a 30-day window as a week.
 - **Spare**: `spare` means tried first, for a single run ahead of the work accounts too, and in the Claude slot of a
   panel: while the week is behind the work line, or, for personal content, behind the front-loaded line. `--write`
   never goes there; a high-effort run gives it no priority, though it may fill a slot nothing else can, at its own
