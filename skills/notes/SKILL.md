@@ -55,11 +55,13 @@ tags: [<tags inferred from content>]
 <Concise, structured content>
 ```
 
-Then commit it locally. Run `git init` first if `~/notes-ai/.git` is missing:
+Then commit it locally. Run `git init` first if `~/notes-ai/.git` is missing.
+The path after `--` limits the commit to this note, leaving anything else
+already staged in `~/notes-ai` out of it:
 
 ```bash
 git -C "$HOME/notes-ai" add "<topic>/<filename>.md"
-git -C "$HOME/notes-ai" commit -s -m "Add note: <descriptive title>"
+git -C "$HOME/notes-ai" commit -s -m "Add note: <descriptive title>" -- "<topic>/<filename>.md"
 ```
 
 Report the file path and commit hash. If the commit fails (for example,
