@@ -977,8 +977,11 @@ def recorded(target, now):
     what = "week's allowance" if week else "budget"
     age = now - at
     old = age > timedelta(hours=RECORDED_FRESH_H)
-    why = (f"{what} {used}% used as of {at.astimezone():%m-%d}, resets in {until(reset, now)} (recorded figure"
-           f"{f', {age.days}d old: refresh it with `delegate used`' if old else ''})")
+    src = e.get("source") if isinstance(e.get("source"), str) else None  # a scheduled reader, not the owner's hand
+    how = f"read by {src}" if src else "recorded figure"
+    fix = "its last successful read was that long ago" if src else "refresh it with `delegate used`"
+    why = (f"{what} {used}% used as of {at.astimezone():%m-%d}, resets in {until(reset, now)} ({how}"
+           f"{f', {age.days}d old: {fix}' if old else ''})")
     if used >= 100:
         return "blocked", None, why
     if week:  # a weekly allowance follows the same even line as a read week

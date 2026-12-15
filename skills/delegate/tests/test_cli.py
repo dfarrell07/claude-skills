@@ -1896,6 +1896,20 @@ class Used(NudgeFixture, unittest.TestCase):
         self.used("codex:work", "--clear")
         self.assertIn("codex:work: no figure", self.used("codex:work"))
 
+    def test_a_scheduled_reader_names_itself_and_the_listing_has_json(self):
+        self.assertEqual(json.loads(self.used("--json"))[0]["percent"], None)
+        self.assertIn("codex:work:", self.used("codex:work", "30", "--source", "chrome-reader"))
+        self.assertIn("read by chrome-reader", self.used())
+        row = json.loads(self.used("codex:work", "--json"))[0]
+        self.assertEqual((row["target"], row["percent"], row["period"], row["source"]), ("codex:work", 30, "month", "chrome-reader"))
+        self.assertTrue(row["at"] and row["reset"] and row["verdict"])
+        self.used("codex:work", "31")  # a hand entry drops the source: the figure is the owner's again
+        self.assertIsNone(json.loads(self.used("codex:work", "--json"))[0]["source"])
+        self.assertIn("recorded figure", self.used())
+        for bad in (["codex:work", "--source", "x"], ["codex:work", "5", "--source", "a b"], ["codex:work", "5", "--json"]):
+            with self.assertRaises(SystemExit, msg=bad), contextlib.redirect_stderr(io.StringIO()):
+                self.used(*bad)
+
     def test_a_weekly_allowance_needs_its_reset_and_is_paced_on_the_week_line(self):
         for bad in (["codex:work", "40", "--week"], ["codex:work", "40", "--week", "--resets", f"{self.now + timedelta(days=9):%Y-%m-%d}"]):
             with self.assertRaises(SystemExit, msg=bad), contextlib.redirect_stderr(io.StringIO()):
