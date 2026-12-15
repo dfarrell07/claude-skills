@@ -46,6 +46,9 @@ delegate resets remove TARGET [KIND]
 delegate resets advice [TARGET] [--fresh] [--click-only] [--json]   click, wait or skip for each, with the reason and gain
 ```
 
+An entry that expired in the last 14 days is named, not dropped in silence: `delegate budget` says "expired Nh ago, not
+counted" with the `delegate resets set` command to re-declare it.
+
 The file is `~/.config/delegate/resets.json` (`$DELEGATE_RESETS_FILE` moves it). Expired entries stop counting. `delegate
 budget` prints a `reset` line for each declared reset of an account it reads. Nothing here clicks: a person does, then
 runs `delegate resets used`.
@@ -69,7 +72,8 @@ A declared reset that expires within `RESET_LAPSE_HOURS` (default and maximum 36
 a lapse: each 5h window is used down to the owner's margin (`SHARED_LAPSE_KEEP_5H`, never below 5%) until the expiry. The
 reason starts with "shared lapse", so run slots and caps work as they do for a lapsing week. Unlike a week that is about to
 reset, nothing lapses on its own: the extra room exists only once the owner clicks. So the lapse opens only while their week
-keeps more than `RESET_KEEP_WEEK` percent (default 40, never below 20), and a model's own week that does not lapse keeps
+keeps more than `RESET_KEEP_WEEK` percent (default 40, never below 20) counting what its live resets would refill (about
+a window each, `reset_extra_pct`; an empty week never opens), and a model's own week that does not lapse keeps
 its caps. Reaching further than 36 hours before an expiry needs the owner's agreement and a change to that range.
 
 ## Knobs

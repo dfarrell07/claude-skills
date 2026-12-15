@@ -182,6 +182,51 @@ class Lapse(unittest.TestCase):
                 b.Pool("week opus", 90, b.WEEK, week, "opus")]
         self.assertEqual(b.shared_assess(opus, NOW, reset_lapse=exp)[0], "spare")
 
+    def test_live_banked_resets_lift_the_share_cap_that_otherwise_blocks_the_week(self):
+        week = NOW + timedelta(days=5)  # the real reading: 5h window empty of use, week 44% used > a 33% share
+        ps = [b.Pool("session 5h", 100, b.H5, NOW + timedelta(hours=5)), b.Pool("week", 56, b.WEEK, week)]
+        verdict, _, why = b.shared_assess(ps, NOW)
+        self.assertEqual(verdict, "blocked")
+        self.assertIn("share so far", why)
+        verdict, _, why = b.shared_assess(ps, NOW, reset_lapse=NOW + timedelta(hours=6), reset_extra=24)
+        self.assertEqual(verdict, "spare")
+        self.assertTrue(why.startswith("shared lapse"), why)
+
+    def test_what_banked_resets_refill_counts_toward_the_week_that_must_stay_open_and_the_5h_margin_still_holds(self):
+        week = NOW + timedelta(days=5)
+        exp = NOW + timedelta(hours=6)
+        low = [b.Pool("session 5h", 100, b.H5, NOW + timedelta(hours=5)), b.Pool("week", 25, b.WEEK, week)]
+        self.assertNotEqual(b.shared_assess(low, NOW, reset_lapse=exp)[0], "spare")  # alone, 25% left is under the keep
+        self.assertEqual(b.shared_assess(low, NOW, reset_lapse=exp, reset_extra=24)[0], "spare")  # 25 + 24 > 40
+        empty = [b.Pool("session 5h", 100, b.H5, NOW + timedelta(hours=5)), b.Pool("week", 0, b.WEEK, week)]
+        self.assertEqual(b.shared_assess(empty, NOW, reset_lapse=exp, reset_extra=24)[0], "blocked")  # an empty week
+        busy = [b.Pool("session 5h", 4, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 56, b.WEEK, week)]
+        self.assertEqual(b.shared_assess(busy, NOW, reset_lapse=exp, reset_extra=24)[0], "blocked")  # the owner's margin
+
+    def test_a_target_with_live_declared_resets_is_credited_by_judge(self):
+        self.addCleanup(os.environ.pop, "DELEGATE_RESETS_FILE", None)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        os.environ["DELEGATE_RESETS_FILE"] = f"{tmp}/resets.json"
+        r.save([entry("full", 3, NOW + timedelta(hours=6))])
+        ps = [b.Pool("session 5h", 100, b.H5, NOW + timedelta(hours=5)), b.Pool("week", 56, b.WEEK, NOW + timedelta(days=5))]
+        self.assertEqual(b.judge(T, ps, NOW)[0], "spare")
+        self.assertEqual(b.reset_extra(T, NOW), 3 * r.RESET_WINDOW_WEEK)
+        r.save([])
+        self.assertEqual(b.judge(T, ps, NOW)[0], "blocked")
+
+    def test_an_expired_declaration_is_named_not_dropped_in_silence(self):
+        gone = [entry("full", 3, NOW - timedelta(hours=18))]
+        self.assertEqual(r.active(gone, T, NOW), [])
+        text = r.expired_notes(T, NOW, gone)
+        self.assertEqual(len(text), 1)
+        self.assertIn("full x3", text[0])
+        self.assertIn("expired 18h ago", text[0])
+        self.assertIn(f"delegate resets set {T} full 3 EXPIRES", text[0])  # the way to re-declare it if the app still shows them
+        self.assertEqual(r.expired_notes(T, NOW, [entry("full", 3, NOW - timedelta(days=30))]), [])  # long gone: no clutter
+        self.assertEqual(r.expired_notes(T, NOW, [entry("full", 3, NOW + timedelta(hours=1))]), [])  # live: not expired
+        self.assertEqual(r.expired_notes("claude:personal", NOW, gone), [])  # another account's
+
     def test_a_declared_reset_puts_the_account_in_lapse_mode_with_the_5h_margin(self):
         week = datetime(2026, 12, 19, tzinfo=timezone.utc)  # the week itself does not lapse for days
         ps = [b.Pool("session 5h", 60, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 70, b.WEEK, week)]
