@@ -312,28 +312,18 @@ def busy(verdict):
     return verdict.startswith("error") and ("did not answer in time" in verdict or "TimeoutExpired" in verdict)
 
 
-WATCH_DAYS = 2  # days of readings with no 5-hour window ever seen before an account is said to have none
+WATCH_DAYS = 2  # days, and
+WATCH_READINGS = 6  # distinct readings with no 5-hour window, before an account is said to show none
+LAST_SEEN_DAYS = 30  # a 5-hour window not seen for this long no longer counts as one the account has
 
 
-def _first_logged(log_path, target):
-    """Epoch of the earliest line of the budget log that mentions the target (readings are logged every few hours)."""
-    import calendar, time
-    try:
-        with open(log_path) as f:
-            for line in f:
-                if f" {target}=" in line:
-                    return calendar.timegm(time.strptime(line.split(" ", 1)[0], "%Y-%m-%dT%H:%M:%SZ"))
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-def plan_facts(accounts, path, run_status=None, now=None, max_age=7 * 86400, retry=3600, log_path=None, b=None):
-    """{target: {"tier", "first", "last_5h"}} for Claude accounts, learned from real data and kept in a small cache:
-    `tier` is the plan id the account itself reports (`run_status(target)` runs the slow `claude auth status`, at most
-    weekly; a failed read is not retried for `retry` seconds), `first` is when this account was first watched
-    (seeded from the budget log) and `last_5h` when a 5-hour window was last seen in its readings. No plan name or
-    limit is written down here: what an account has is what it reports."""
+def plan_facts(accounts, path, run_status=None, now=None, max_age=7 * 86400, retry=3600, b=None):
+    """{target: {"tier", "first", "last_5h", "obs"}} for Claude accounts, learned from real data and kept in a small
+    cache: `tier` is the plan id the account itself reports (`run_status(target)` runs the slow `claude auth status`, at
+    most weekly; a failed read is retried after `retry` seconds), `last_5h` is when a 5-hour window was last seen in its
+    readings, and `obs` how many distinct readings since then showed none (a window that is not open is not reported,
+    so one reading proves nothing). `first` is when this account was first watched. No plan name or limit is written
+    down here: what an account has is what it reports."""
     import json, os, time
     now = now or time.time()
     try:
@@ -343,22 +333,30 @@ def plan_facts(accounts, path, run_status=None, now=None, max_age=7 * 86400, ret
         cache = {}
     if not isinstance(cache, dict):
         cache = {}
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
     out, changed = {}, False
     for x in accounts:
         t = x["target"]
         c = cache.get(t) if isinstance(cache.get(t), dict) else {}
-        num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
         rec = {"tier": c.get("tier") if isinstance(c.get("tier"), str) else None, "at": num(c.get("at")) or 0,
-               "first": num(c.get("first")), "last_5h": num(c.get("last_5h"))}
-        if rec["first"] is None:
-            rec["first"] = (_first_logged(log_path, t) if log_path else None) or now
-            changed = True
-        if any(q.model is None and q.window <= b.H5 for q in x["pools"]):
-            rec["last_5h"], changed = now, True
+               "first": num(c.get("first")) or now, "last_5h": num(c.get("last_5h")),
+               "obs": int(num(c.get("obs")) or 0), "last_obs": num(c.get("last_obs")) or 0}
+        stamp = now - (num(x.get("age")) or 0)  # when this reading was taken: the same one is not counted twice
+        if x["pools"] and stamp - rec["last_obs"] > 300:
+            rec["last_obs"], changed = stamp, True
+            if any(q.model is None and q.window <= b.H5 for q in x["pools"]):
+                rec["last_5h"], rec["obs"] = now, 0
+            else:
+                rec["obs"] += 1
         if run_status and now - rec["at"] >= (max_age if rec["tier"] else retry):
             tier = run_status(t)
-            rec["tier"] = tier if isinstance(tier, str) else rec["tier"]
-            rec["at"], changed = now, True
+            if isinstance(tier, str):
+                rec["tier"], rec["at"] = tier, now
+            else:
+                rec["at"] = now - max_age + retry if rec["tier"] else now
+            changed = True
+        if cache.get(t) != rec:
+            changed = True
         cache[t] = rec
         out[t] = rec
     if changed:
@@ -377,13 +375,16 @@ def five_hour_note(f, now):
     """The 5-hour line of a Claude account that reports no 5-hour window right now, from what it has reported before."""
     if not f:
         return "    5-hour  not reported now (none open); starts with the next use"
-    if f.get("last_5h"):
-        return f"    5-hour  not open now (last seen {local_reset(datetime.fromtimestamp(f['last_5h'], timezone.utc), now)}); opens with the next use"
-    days = (now.timestamp() - (f.get("first") or now.timestamp())) / 86400
-    if days >= WATCH_DAYS:
-        plan = f" (account plan: {f['tier']})" if f.get("tier") else ""
-        return f"    5-hour  none seen in {days:.0f} days of readings: only a weekly limit{plan}"
-    return "    5-hour  not reported yet (watching: none seen so far); starts with the next use"
+    t = now.timestamp()
+    seen = f.get("last_5h")
+    if seen and t - seen < LAST_SEEN_DAYS * 86400:
+        return f"    5-hour  not open now (last seen {span(timedelta(seconds=t - seen))} ago); opens with the next use"
+    base = max(f.get("first") or t, seen or 0)
+    days, obs = (t - base) / 86400, f.get("obs") or 0
+    if days >= WATCH_DAYS and obs >= WATCH_READINGS:
+        plan = f" (plan: {str(f['tier'])[:24]})" if f.get("tier") else ""
+        return f"    5-hour  none seen in {obs} readings over {days:.0f} days: weekly limit only{plan}"
+    return f"    5-hour  not open now; none seen in {obs} readings so far (a plan with one shows it when open)"
 
 
 def unused(x, judged, b):
