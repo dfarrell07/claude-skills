@@ -173,6 +173,12 @@ class Advice(unittest.TestCase):
 
 
 class Lapse(unittest.TestCase):
+    def setUp(self):  # a test that saves declarations must never touch the owner's file
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        self.addCleanup(os.environ.pop, "DELEGATE_RESETS_FILE", None)
+        os.environ["DELEGATE_RESETS_FILE"] = f"{tmp}/resets.json"
+
     def test_a_reset_opens_the_lapse_only_while_the_week_keeps_room_and_a_model_week_does_not_block_it(self):
         week = datetime(2026, 12, 19, tzinfo=timezone.utc)
         exp = NOW + timedelta(hours=30)

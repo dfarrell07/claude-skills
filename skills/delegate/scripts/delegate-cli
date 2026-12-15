@@ -228,7 +228,10 @@ def reset_cut(why, cut, target, now):
     gone = b.reset_lapse(target, now)
     if gone is None:
         return 0
-    return max(0, min(cut, int((gone - now).total_seconds()) - limits.lookup(limits.KNOBS["KILL_GRACE"])[0]))
+    grace = limits.lookup(limits.KNOBS["KILL_GRACE"])[0]
+    if re.fullmatch(r"[1-9][0-9]*", os.environ.get("DELEGATE_KILL_GRACE") or ""):  # delegate.sh honors this override
+        grace = max(grace, int(os.environ["DELEGATE_KILL_GRACE"]))
+    return max(0, min(cut, int((gone - now).total_seconds()) - grace))
 
 
 def committed_burn(target, own, now):
