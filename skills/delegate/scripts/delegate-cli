@@ -1836,8 +1836,7 @@ def cmd_tokens(argv):
             return tier if isinstance(tier, str) else None
         facts = render.plan_facts([x for x in accounts if b.TARGETS[x["target"]].tool == "claude"
                                    and x["target"] != "claude:work"],
-                                  f"{b.HOME}/.cache/delegate/plans.json", plan_of, now.timestamp(),
-                                  log_path=f"{b.HOME}/.local/state/delegate/budget.log", b=b)
+                                  f"{b.HOME}/.cache/delegate/plans.json", plan_of, now.timestamp(), b=b)
         models = models_view([x["target"] for x in accounts], now)
         print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, facts=facts, models=models,
                             color=render.want_color(sys.stdout), width=render.width_of(sys.stdout),
