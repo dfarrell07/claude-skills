@@ -1766,6 +1766,9 @@ def cmd_tokens(argv):
     # Unless machine.json lists it in personal2_accounts: then its missing home is a fault, shown like a lost login.
     rs = [x for x in rs if not (b.TARGETS[x["target"]].other and x["verdict"].startswith("not set up")
                                 and not b.personal2_expected(b.TARGETS[x["target"]].tool))]
+    # Likewise a work account on a machine not meant to have it: its missing login is not a fault to show.
+    rs = [x for x in rs if not (b.TARGETS[x["target"]].group == "work" and x["verdict"].startswith(("logged out", "not set up"))
+                                and not b.work_expected(b.TARGETS[x["target"]].tool))]
     targets = [x["target"] for x in rs]
     for x in rs:  # each target's own windows, as budget shows them: agy and agy-claude share a login, not pools
         t = b.TARGETS[x["target"]]

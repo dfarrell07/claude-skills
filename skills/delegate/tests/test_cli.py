@@ -85,7 +85,7 @@ class Tokens(unittest.TestCase):
         self.assertTrue(all(len(ln) <= 100 for ln in out.splitlines()))
         self.assertIn("NEEDS ATTENTION", out)
         self.assertIn("codex:work  needs login", out)
-        self.assertIn("near limit: 5h 5% left", out)
+        self.assertNotIn("near limit", out)  # budgets are meant to be used: no action, no warning
         rows = [ln for ln in out.splitlines() if ln.lstrip("> ").startswith(("claude:personal ", "codex:personal "))]
         self.assertEqual(len(rows), 2)
         self.assertIn("behind", rows[0])
@@ -98,7 +98,7 @@ class Tokens(unittest.TestCase):
         m = b.Pool("Opus week", 4, b.WEEK, now + timedelta(days=2), model="opus")
         x = dict(row("claude:personal"), pools=[m, b.Pool("week", 50, b.WEEK, now + timedelta(days=3))])
         out = render.render([x], [], now, "t", "", b, width=100)
-        self.assertIn("near limit", out)
+        self.assertNotIn("NEEDS ATTENTION", out)
         colored = render.render([x], [], now, "t", "", b, width=100, color=True)
         self.assertIn("\033[", colored)
         self.assertTrue(all(len(ln) <= 40 for ln in render.render([x], [], now, "t", "", b, width=40).splitlines()))
@@ -206,6 +206,27 @@ class Tokens(unittest.TestCase):
             with unittest.mock.patch.object(b, "machine_facts", lambda facts=facts: facts), \
                     unittest.mock.patch.object(b, "machine_profile", lambda facts=facts: facts.get("profile")):
                 self.assertEqual(b.personal2_expected(tool), want, (facts, tool))
+
+    def test_work_login_missing_is_a_fault_only_where_work_accounts_are_expected(self):
+        for facts, tool, want in (({"profile": "personal"}, "codex", False),
+                                  ({"profile": "work"}, "codex", True),
+                                  ({"profile": "personal", "work_accounts": ["claude"]}, "claude", True),
+                                  ({"profile": "personal", "work_accounts": ["claude"]}, "codex", False),
+                                  ({"profile": "work", "work_accounts": []}, "codex", False)):
+            with unittest.mock.patch.object(b, "machine_facts", lambda facts=facts: facts), \
+                    unittest.mock.patch.object(b, "machine_profile", lambda facts=facts: facts.get("profile")):
+                self.assertEqual(b.work_expected(tool), want, (facts, tool))
+
+    def test_missing_work_login_on_a_personal_machine_is_not_listed(self):
+        self.rs = [row("claude:personal"), row("codex:work", "logged out: run login"),
+                   dict(row("claude:work", "ok"), pools=[])]
+        with unittest.mock.patch.object(b, "machine_facts", lambda: {"profile": "personal"}), \
+                unittest.mock.patch.object(b, "machine_profile", lambda: "personal"):
+            out = self.compact()
+        self.assertNotIn("codex:work", out)
+        self.assertIn("claude:work", out)  # logged in: shown whatever the machine
+        self.assertNotIn("NEEDS ATTENTION", out)
+        self.assertIn("usable now: 2 of 2", out)
 
     def test_unmade_home_of_another_persons_account_is_left_out(self):
         self.profile = "personal"
