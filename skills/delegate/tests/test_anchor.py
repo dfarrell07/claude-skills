@@ -298,6 +298,19 @@ class Sim(unittest.TestCase):
             cli.cmd_pick(["--kind", "review", "--json", "--baseline"])
             self.assertNotIn(ANCHOR, asked, "another account can serve the baseline, so the anchor is still not read")
 
+    def test_the_anchor_override_must_be_one_of_the_users_own_personal_accounts(self):
+        import subprocess
+        for bad in ("claude:personal2", "claude:work", "nonsense"):
+            out = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r); import budget; print(budget.ANCHOR)" % SCRIPTS],
+                                 env={**os.environ, "DELEGATE_ANCHOR": bad, "DELEGATE_LIMITS_FILE": os.devnull},
+                                 capture_output=True, text=True)
+            self.assertEqual(out.stdout.strip(), "claude:personal", bad)
+            self.assertIn("not one of your own personal accounts", out.stderr, bad)
+        ok = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r); import budget; print(budget.ANCHOR)" % SCRIPTS],
+                            env={**os.environ, "DELEGATE_ANCHOR": "codex:personal", "DELEGATE_LIMITS_FILE": os.devnull},
+                            capture_output=True, text=True)
+        self.assertEqual(ok.stdout.strip(), "codex:personal")
+
     def test_an_anchor_on_a_shared_account_is_reserved_before_its_lapse_rule(self):
         saved = b.ANCHOR
         self.addCleanup(setattr, b, "ANCHOR", saved)

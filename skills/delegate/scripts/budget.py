@@ -403,6 +403,10 @@ RANK = {"surge": -1, "spare": 0, "ok": 0, "metered": 1, "hold": 2, "stale": 2, "
 # out. delegate never spends its week below ANCHOR_FLOOR, spends every other account first, and never depends on it:
 # an empty anchor changes nothing about what the other accounts can do.
 ANCHOR = os.environ.get("DELEGATE_ANCHOR") or "claude:personal"
+if ANCHOR not in TARGETS or TARGETS[ANCHOR].other or TARGETS[ANCHOR].group != "personal":
+    # the anchor is one of the user's own quota-read accounts: not another person's, not org-billed (no week to keep a floor on)
+    print(f"delegate: DELEGATE_ANCHOR={ANCHOR!r} is not one of your own personal accounts; using claude:personal", file=sys.stderr)
+    ANCHOR = "claude:personal"
 ANCHOR_FLOOR = knob("ANCHOR_FLOOR", 30, 0, 90,
     "percent of the anchor account's week that delegate never spends (every other account goes first)")
 
