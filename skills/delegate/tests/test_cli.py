@@ -386,7 +386,7 @@ class Pick(unittest.TestCase):
     def test_no_restricted_run_is_steered_onto_the_callers_own_account(self):
         self.assertIn("personal content", cli.no_target_advice("personal", NOW))
         self.assertNotIn("built-in subagents (the Agent tool) instead", cli.no_target_advice("internal", NOW))
-        self.assertIsNone(cli.own_instead("claude:work", False, NOW, "personal"))
+        self.assertIsNone(cli.own_instead("claude:work", NOW, "personal"))
         self.assertIsNone(cli.own_spare(NOW, "internal"))
 
     def test_a_class_that_excludes_the_own_account_does_not_point_the_caller_at_it(self):
@@ -1958,7 +1958,7 @@ class Used(NudgeFixture, unittest.TestCase):
         self.verdicts["codex:work"] = ("hold", 0.4, "")
         self.assertNotIn("codex:work", cli.nudge_line(NOW).split("Room:")[1])
 
-    def start(self, *targets, diverse=None, write=False):
+    def start(self, *targets, diverse=None, write=False, picked="claude:work"):
         """-> (exit code, stderr) of a `run` that is refused before it starts; "started" when it would start one."""
         a = argparse.Namespace(group="open", content=None, target=list(targets) or None, diverse=diverse, chain=False, write=write,
                                in_place=write, prompt="x", prompt_file=None, effort=None, kind="review")
@@ -1966,7 +1966,7 @@ class Used(NudgeFixture, unittest.TestCase):
         self.addCleanup(lambda: (setattr(b, "rows", saved[0]), setattr(cli, "sweep", saved[1]),
                                  setattr(cli, "pick_for_run", saved[2])))
         b.rows = lambda ts, now, *x, **k: [row(t) for t in ts]
-        cli.pick_for_run = lambda *x, **k: (["claude:work"], [])
+        cli.pick_for_run = lambda *x, **k: ([picked], [])
 
         def started():
             raise RuntimeError("started")
@@ -1984,10 +1984,12 @@ class Used(NudgeFixture, unittest.TestCase):
         self.idle_others()
         self.assertEqual(self.start("codex:work")[0], "started", "no figure: nothing is held")
         self.behind()
-        for call in ({"targets": ["codex:work"]}, {"targets": ["codex:work"], "write": True}, {"targets": []}):
-            code, err = self.start(*call["targets"], write=call.get("write", False))
+        for call in ({"targets": ["codex:work"]}, {"targets": ["codex:work"], "write": True},
+                     {"targets": [], "picked": "codex:work"}):
+            code, err = self.start(*call["targets"], write=call.get("write", False), picked=call.get("picked", "claude:work"))
             self.assertEqual(code, 3, call)
             self.assertIn("built-in subagent", err, call)
+        self.assertEqual(self.start()[0], "started", "a picked claude:work: another account's budget, not the held one")
         self.assertEqual(self.start("codex:work", "codex:work")[0], 3, "the same account twice is no panel")
         self.assertEqual(self.start("claude:work")[0], "started", "named, and not the held one")
         self.assertEqual(self.start("codex:work", "claude:work")[0], "started", "a panel")
