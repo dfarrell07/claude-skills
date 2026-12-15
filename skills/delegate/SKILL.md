@@ -218,6 +218,10 @@ and reconciliations as leads to verify; reviewers invent defects too. Always ope
 
 ## Settings
 
+The anchor reserve: `claude:personal` (where sessions and the scheduler run) is spent last and never below 30% of its week
+(`reserved` in `budget`); an empty anchor changes nothing for the other accounts. Details:
+[references/accounts.md](references/accounts.md#the-anchor-reserve-claudepersonal).
+
 Each run uses the account's newest models (Claude aliases, Codex's own ranking, the newest Gemini generation),
 skips a refused one for a week (claude:work: until the 1st), and `budget` names models released this week; see
 [references/models.md](references/models.md). The kind sets the effort (a work account behind

@@ -243,7 +243,11 @@ class Pick(unittest.TestCase):
         self.readings(rows)
         self.assertEqual(cli.pick("open", 3, NOW)[0], ["agy:personal", "codex:personal", "claude:personal2"])
         self.as_caller("codex")
-        self.assertEqual(cli.pick("open", 3, NOW)[0], ["claude:personal", "agy:personal", "codex:personal"])
+        self.assertEqual(cli.pick("open", 3, NOW)[0], ["claude:personal2", "agy:personal", "codex:personal"],
+                         "the anchor is after every other account, even for its own family's slot")
+        self.readings([r for r in rows if r["target"] != "claude:personal2"])
+        self.assertEqual(cli.pick("open", 3, NOW)[0], ["agy:personal", "codex:personal", "claude:personal"],
+                         "but it still fills the slot when no other account of its family has room")
 
     def test_a_panel_takes_a_held_missing_family_before_repeating(self):
         self.readings([row("agy-claude:personal", r=1.0), row("codex:personal", "hold", r=0.4),
@@ -1334,6 +1338,49 @@ class KindPick(unittest.TestCase):
         self.assertIn("an audit needs a better one", err.getvalue())
         self.assertIn("top", self.asked)
 
+    def run_single(self, picks, instead, verdict="ok"):
+        """A picked single run (no --target): -> (targets it would start on, exit code). Stops before anything starts."""
+        class Stop(Exception):
+            pass
+        seen, calls = [], []
+
+        def pick_for_run(group, n, now, ex, write, guessed, effort=None, skip=(), kind=None):
+            calls.append(set(skip))
+            return (picks[len(calls) - 1], []) if len(calls) <= len(picks) else ([], [])
+
+        def held(t, now):
+            seen.append(t)
+            return False
+
+        def stop():
+            raise Stop
+        with unittest.mock.patch.object(cli, "pick_for_run", pick_for_run), \
+                unittest.mock.patch.object(b, "rows", lambda ts, now, **k: [{"target": t, "verdict": verdict} for t in ts]), \
+                unittest.mock.patch.object(cli, "own_instead", lambda t, *a: instead if t in cli.METERED_TARGETS else None), \
+                unittest.mock.patch.object(cli, "budget_held", held), unittest.mock.patch.object(cli, "sweep", stop), \
+                unittest.mock.patch.object(cli, "box_usable", lambda: True), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                cli.cmd_run(argparse.Namespace(kind="review", effort=None, group="open", content=None, target=None, diverse=None,
+                                               write=False, in_place=False, chain=False, prompt="x", prompt_file=None))
+            except Stop:
+                return seen, 0, calls
+            except SystemExit as e:
+                return seen, e.code, calls
+
+    def test_a_steered_away_org_billed_pick_gives_way_to_an_account_with_room(self):
+        seen, code, calls = self.run_single([["codex:work"], ["agy:personal"]], "not started: use the Agent tool. Use the Agent tool")
+        self.assertEqual((code, seen), (0, ["agy:personal"]))
+        self.assertTrue(set(cli.METERED_TARGETS) <= calls[1], "the second pick leaves every org-billed account out")
+
+    def test_a_steered_away_pick_does_not_fall_to_an_account_that_is_behind_pace(self):
+        seen, code, _ = self.run_single([["codex:work"], ["agy:personal"]], "not started: x. Use the Agent tool", verdict="hold")
+        self.assertEqual((code, seen), (3, []))
+
+    def test_a_steered_away_pick_with_nothing_else_still_says_use_built_in_subagents(self):
+        seen, code, calls = self.run_single([["codex:work"]], "not started: use the Agent tool. Use the Agent tool")
+        self.assertEqual((code, seen), (3, []))
+
     def test_an_audit_with_nothing_else_says_why(self):
         self.spent = {"claude:work"}
         self.readings([row("claude:work", r=1.0)])
@@ -1639,6 +1686,18 @@ class Advice(unittest.TestCase):
         shared = [self.week_row("claude:personal2", "hold", 80, 5)]
         self.assertEqual(self.pick_json(shared, [["claude:personal2"]], "--baseline")["action"], "skip",
                          "a baseline never goes past another person's hold")
+
+    def test_pick_baseline_takes_the_anchor_only_when_no_other_account_can(self):
+        held = self.week_row("codex:personal", "hold", 80, 5)
+        anchor = self.week_row(b.ANCHOR, "ok", 40, 3)
+        tiers = [[b.ANCHOR, "codex:personal"]]
+        got = self.pick_json([anchor, held], tiers, "--baseline")
+        self.assertEqual(got["target"], "codex:personal", "a held account goes before the anchor")
+        got = self.pick_json([anchor], tiers, "--baseline")
+        self.assertEqual(got["target"], b.ANCHOR, "the anchor is the last resort, not never")
+        reserved = self.week_row(b.ANCHOR, "reserved", 80, 3)
+        self.assertEqual(self.pick_json([reserved, held], tiers, "--baseline")["target"], "codex:personal")
+        self.assertEqual(self.pick_json([reserved], tiers, "--baseline")["action"], "skip", "never below the floor")
 
     def test_pick_family_and_own_only_narrow_the_accounts(self):
         rows = [self.week_row("codex:personal", "surge", 20, 2), self.week_row("claude:personal2", "ok", 20, 2)]

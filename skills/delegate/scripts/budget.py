@@ -397,7 +397,50 @@ def shared_assess(pools, now, reset_lapse=None):
     return ("spare" if on_plan else "ok"), pace(w, now), f"shared: {w.name} {100 - w.left:.0f}% used of a {cap(w):.0f}% share so far"
 
 
-RANK = {"surge": -1, "spare": 0, "ok": 0, "metered": 1, "hold": 2, "stale": 2, "blocked": 3}
+RANK = {"surge": -1, "spare": 0, "ok": 0, "metered": 1, "hold": 2, "stale": 2, "blocked": 3, "reserved": 3}
+
+# The anchor is the account the sessions and the scheduler live on (claude:personal): it must be the LAST account to run
+# out. delegate never spends its week below ANCHOR_FLOOR, spends every other account first, and never depends on it:
+# an empty anchor changes nothing about what the other accounts can do.
+ANCHOR = os.environ.get("DELEGATE_ANCHOR") or "claude:personal"
+ANCHOR_FLOOR = knob("ANCHOR_FLOOR", 30, 0, 90,
+    "percent of the anchor account's week that delegate never spends (every other account goes first)")
+
+
+def anchor_week(pools, now):
+    """-> the anchor's week pool as it stands now (the lowest if several), or None when none is reported."""
+    wk = [fresh(p, now) for p in pools if p.window == WEEK and p.model is None and p.reset]
+    return min(wk, key=lambda p: p.left) if wk else None
+
+
+def reserved(target, pools, now):
+    """-> why delegate may not spend this account, or None. Only the anchor: its week is at or below ANCHOR_FLOOR, or
+    unreadable (fail closed: a run could not say what it leaves)."""
+    if target != ANCHOR or isinstance(pools, str):
+        return None
+    w = anchor_week(pools, now)
+    if w is None:
+        return "anchor reserve: no week reading, so no run may take it"
+    if w.left <= ANCHOR_FLOOR:
+        return (f"anchor reserve: week {w.left:.0f}% left <= the {ANCHOR_FLOOR}% floor kept for sessions and the scheduler, "
+                f"resets in {until(w.reset, now)}")
+    return None
+
+
+def anchor_line(got, now):
+    """-> one line on the anchor's floor for budget/advice, or None when it is not set up here."""
+    x = got.get(ANCHOR)
+    if not x:
+        return None
+    if isinstance(x["pools"], str):
+        return f"anchor {ANCHOR}: floor {ANCHOR_FLOOR}% of its week kept; week not readable ({x['verdict']})"
+    w = anchor_week(x["pools"], now)
+    if w is None:
+        return f"anchor {ANCHOR}: floor {ANCHOR_FLOOR}% of its week kept; no week reading"
+    above = w.left - ANCHOR_FLOOR
+    return (f"anchor {ANCHOR}: floor {ANCHOR_FLOOR}% of its week kept; week {w.left:.0f}% left, "
+            + (f"{above:.0f} points above the floor" if above > 0 else "AT the floor: delegate spends the other accounts only")
+            + "; spent last, after every other allowed account")
 
 
 def order(results):
@@ -963,10 +1006,13 @@ def judge(target, pools, now, own=None, learned=None):
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why
         return ("ok" if verdict == "spare" and not t.shared else verdict), r, why
-    hot = None if target == own else surge(mine, now, ratio_of(learned, mine),
-                                           (learned or {}).get("on"))  # own: the Agent tool's
-    verdict, r, why = assess(mine, now, orchestrator=target == own, floor=SURGE_KEEP_5H if hot else None,
+    anchor = target == ANCHOR
+    hot = None if target == own or anchor else surge(mine, now, ratio_of(learned, mine),
+                                                     (learned or {}).get("on"))  # own: the Agent tool's; the anchor never surges
+    verdict, r, why = assess(mine, now, orchestrator=target == own or anchor, floor=SURGE_KEEP_5H if hot else None,
                              surging=bool(hot))
+    if verdict != "blocked" and target != own and (why2 := reserved(target, mine, now)):
+        return "reserved", r, why2
     return ("surge", r, hot) if hot and verdict == "ok" else (verdict, r, why)
 
 
@@ -1127,6 +1173,8 @@ first-choice model, notes].
            account): not used until the reset shown. "Near" the floor is within twice it.
   metered  billed per token, no quota to read; work accounts take at most 2 runs per call. `delegate used` records
            such an account's month so far: used faster than the month passes it is on hold, used up blocked.
+  reserved the anchor account (claude:personal), whose week is at or below its floor ({ANCHOR_FLOOR}%): delegate never
+           spends it below that, and spends every other account first, so sessions and the scheduler never run dry.
   stale    another person's shared account, read too long ago: read afresh right before a run would use it.
   -        not usable here, or not read yet; the reason follows (not set up, logged out, unread, an error).
   pace     how fast the account may spend: 1.00 is on its line (every window is spent evenly), above 1 there is spare that lapses unused at the reset, below 1 spending now would run
@@ -1212,7 +1260,8 @@ def main(argv=None):
     seen = {title: got for title, _ in groups}
     if as_json:
         print(json.dumps({"now": now.isoformat(), "groups": {title: rows_json([seen[title][t] for t in order_of(ts, seen[title])])
-                                                             for title, ts in groups}, "new_models": news}, indent=1))
+                                                             for title, ts in groups}, "new_models": news,
+                          "anchor": {"target": ANCHOR, "floor_pct": ANCHOR_FLOOR, "line": anchor_line(got, now)}}, indent=1))
     else:
         # The legend is the same every time and stays in the caller's context: one line points to it.
         print(f"now {now:%Y-%m-%dT%H:%MZ}" + ("" if legend else "  (what the columns mean: delegate budget --legend)"))
@@ -1223,6 +1272,8 @@ def main(argv=None):
         for t in targets:
             for line in reset_lines(t, got[t], now):
                 print(line)
+        if (line := anchor_line(got, now)):
+            print(line)
         hot = [t for t in targets if got[t]["verdict"] == "surge"]
         if hot:
             print(f"SURGE on {', '.join(hot)}: its week lapses unless used hard. Send real work there now (reviews, "

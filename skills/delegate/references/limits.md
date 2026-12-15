@@ -65,6 +65,7 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `SHARED_5H_MAX_USED` | 20 | 0..95 | percent of a 5h window used above which the owner of a shared account is taken to be working |
 | `SHARED_5H_SPARE_USED` | 60 | 0..95 | percent of a 5h window up to which a spare run on a shared account may start |
 | `SHARED_LAPSE_HOURS` | 36 | 0..36 | hours before a shared account's week resets in which what is left lapses and may be used |
+| `ANCHOR_FLOOR` | 30 | 0..90 | percent of the anchor's (claude:personal) week never spent: at or below it, `reserved` |
 | `SHARED_LAPSE_KEEP_5H` | 5 | 5..50 | percent of each 5h window kept for the owner of a shared account in a lapse (not below 5) |
 | `SHARED_MARGIN` | 10 | 0..50 | points above the pacing line that personal content may still run on a shared account |
 | `SHARED_PROBE_MAX_AGE` | 120 | 10..3600 | seconds a shared account's reading is reused, and older ones read as stale |
