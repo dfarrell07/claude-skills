@@ -197,6 +197,13 @@ class Tokens(unittest.TestCase):
         self.assertTrue(five and not any("\033[33;1m" in ln for ln in five))  # the refilling 5h: dim only
         self.assertIn("N behind = N points under the target", out)  # the legend says what the words mean
 
+    def test_a_per_model_sub_limit_is_never_far_behind(self):
+        now = datetime.now(timezone.utc)
+        sub = b.Pool("opus week", 100, b.WEEK, now + b.WEEK / 2, "opus")  # unused model sub-limit, half the week gone
+        j = render.judge(sub, now, b, False)
+        self.assertEqual(j["state"], "under")
+        self.assertFalse(j["far"])
+
     def test_an_unused_far_behind_account_is_the_loudest_thing_on_the_page(self):
         now = datetime.now(timezone.utc)
         unused = b.Pool("week", 100, b.WEEK, now + b.WEEK / 2)  # nothing used, half the week gone
