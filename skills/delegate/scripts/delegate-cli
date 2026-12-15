@@ -2238,7 +2238,10 @@ def cmd_used(argv):
         b.save_used_many({a.target: {**entry, "period": "week"}})
     else:  # one shared monthly figure: an older per-account one must not outlive it; one file replacement
         b.save_used_many({"work": entry, **{t: None for t in b.WORK_TARGETS}})
-    verdict, r, why = b.recorded(a.target if a.week else "codex:work", now)
+    if a.week:  # the weekly figure is read through its own account, not the monthly pool
+        print(f"{a.target}: weekly allowance recorded, resets {reset:%Y-%m-%d}; the monthly budget is untouched (phase {b.work_phase(now)})")
+        return
+    verdict, r, why = b.recorded("codex:work", now)
     print(f"work: {verdict}{f', pace {r:.2f}' if r is not None else ''}, {why}; resets {reset:%Y-%m-%d}; phase {b.work_phase(now)}")
 
 
