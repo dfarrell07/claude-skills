@@ -301,13 +301,31 @@ class Pick(unittest.TestCase):
         self.assertTrue(any("this session's own account" in n for n in notes), notes)
         self.assertIn("stop and tell the user", cli.no_target_advice("internal", NOW))
 
+    def test_declared_resets_in_advice_follow_the_class(self):
+        import resets
+        self.readings([row("claude:personal2"), row("claude:work", "metered", None)])
+        exp = datetime.now(timezone.utc) + timedelta(days=2)
+        saved = resets.load, resets.advice, b.available
+        self.addCleanup(lambda: (setattr(resets, "load", saved[0]), setattr(resets, "advice", saved[1]),
+                                 setattr(b, "available", saved[2])))
+        resets.load = lambda: [{"target": "claude:personal2", "kind": "5h", "expires": exp, "count": 1},
+                               {"target": "claude:work", "kind": "5h", "expires": exp, "count": 1}]
+        resets.advice = lambda t, pools, now, entries=None: [{"kind": "5h", "action": "use", "text": t}]
+        b.available = lambda t: True
+        for cls, want in (("open", {"claude:personal2", "claude:work"}), ("internal", {"claude:work"}),
+                          ("personal", {"claude:personal2"})):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cli.cmd_advice(["--content", cls, "--json"])
+            self.assertEqual({a["target"] for a in json.loads(out.getvalue())["resets"]}, want, cls)
+
     def test_the_supervisor_refuses_a_plan_that_breaks_the_class(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         for plan in ({"targets": ["codex:work"], "group": "personal"}, {"targets": ["agy:personal"], "group": "internal"},
                      {"targets": ["codex:work"]}, {"targets": ["codex:work"], "group": "persnal"},
                      {"targets": ["bogus:acct"], "group": "open"}, {"targets": [], "group": "persnal"}, {"targets": []},
-                     {"group": "open"}, {"targets": [["codex:work"]], "group": "open"}, {"targets": "codex:work", "group": "open"}):
+                     {"group": "open"}, ["codex:work"], {"targets": [["codex:work"]], "group": "open"}, {"targets": "codex:work", "group": "open"}):
             with open(f"{d}/plan.json", "w") as f:
                 json.dump(plan, f)
             with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()):
@@ -1927,11 +1945,11 @@ class Refusals(unittest.TestCase):
 
     def test_an_explicit_empty_class_is_unknown_not_open(self):
         env = self.content_env()
-        for args in (("advice", "--content", ""), ("pick", "--content", ""),
+        for args in (("advice", "--content", ""), ("pick", "--content", "", "--kind", "review"),
                      ("run", "--content", "", "--kind", "review", "--prompt", "x")):
             p = self.run_cli(*args, env=env)
             self.assertEqual(p.returncode, 2, args)
-            self.assertIn("content", p.stderr, args)
+            self.assertIn("--content is one of", p.stderr, args)
         p = self.run_cli("advice", "--content=internal", env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("personal", p.stdout.replace("personal2", ""), "only work accounts are considered")
