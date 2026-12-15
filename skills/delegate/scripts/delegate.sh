@@ -15,7 +15,7 @@
 #                      and a claude:work run (default and maximum 3)
 #   DELEGATE_WRITE=1   allow edits (default read-only; agy always runs with edits allowed)
 #   DELEGATE_TIMEOUT   seconds before the run is killed (default 1800; agy 3000, since high effort takes ~17 min); a
-#                      timeout ends the run (no fallback model gets a fresh full timeout), and a tool that ignores the
+#                      timeout ends the run (a fallback model gets only what is left of it), and a tool that ignores the
 #                      TERM is KILLed DELEGATE_KILL_GRACE seconds later (default 30)
 set -Eeuo pipefail
 umask 077
@@ -174,12 +174,15 @@ trap 'trap - ERR; echo "FAIL $target: ...$({ tail -c 300 "$err"; head -c 300 "$o
 # process group of its own, which a TERM to this script's group would miss.
 tpid=''
 trap '{ [[ -z $tpid ]] || { kill -TERM "$tpid" 2>/dev/null; wait "$tpid"; }; } || true; exit 143' TERM HUP
+total_s=$timeout_s run_t0=  # (set by the first run) DELEGATE_TIMEOUT bounds the whole run: a fallback model gets what is left of it
 run() {
-  local t0=$SECONDS rc=0
-  "$timeout_bin" -k "$kill_grace" "$timeout_s" "$@" & tpid=$!
+  local t0=$SECONDS rc=0 lim=$timeout_s left; : "${run_t0:=$SECONDS}"; left=$((total_s - (SECONDS - run_t0)))
+  ((left >= lim)) || lim=$left
+  ((lim >= 1)) || return 124  # nothing left of the run's time
+  "$timeout_bin" -k "$kill_grace" "$lim" "$@" & tpid=$!
   wait "$tpid" || rc=$?; tpid=''
   # `timeout` exits 124, or 137 when it had to KILL a tool that ignored its TERM: both are a timeout.
-  ((rc != 137 || SECONDS - t0 < timeout_s)) || rc=124
+  ((rc != 137 || SECONDS - t0 < lim)) || rc=124
   return "$rc"
 }
 
