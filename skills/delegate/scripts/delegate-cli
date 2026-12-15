@@ -1821,8 +1821,7 @@ def cmd_tokens(argv):
     if not a.verbose:
         import resets
         es = resets.load()  # declared limit resets (banked), shown under their account
-        banked = {x["target"]: [f"{e['kind']} x{e['count']}, expires {render.local_reset(e['expires'], now)}"
-                                for e in resets.active(es, x["target"], now)] for x in accounts}
+        banked = {x["target"]: render.banked_entries(es, x["target"], now) for x in accounts}
         def plan_of(target):  # `claude auth status` is slow on a busy machine; plan_tiers asks once a week
             acct = b.TARGETS[target].account
             env = {"CLAUDE_CODE_USE_VERTEX": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
