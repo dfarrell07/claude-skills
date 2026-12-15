@@ -120,9 +120,10 @@ NO_5H_TIERS = {"max_20x"}  # Claude plans (`claude auth status` planTier) that h
 PLAN_NAMES = {"max_20x": "Max 20x", "max_5x": "Max 5x", "pro": "Pro"}
 
 
-def plan_tiers(targets, path, run_status=None, now=None, max_age=7 * 86400):
+def plan_tiers(targets, path, run_status=None, now=None, max_age=7 * 86400, retry=3600):
     """{target: planTier} for Claude accounts, from a small cache file; a missing or week-old entry is read once with
-    `run_status(target)` (a slow `claude auth status`) and saved. Anything unreadable is left out: the view then says
+    `run_status(target)` (a slow `claude auth status`) and saved. A failed read is saved too, and not retried for
+    `retry` seconds, so a busy machine is not asked every run. Anything unreadable is left out: the view then says
     nothing about the plan rather than guessing."""
     import json, os, time
     now = now or time.time()
@@ -131,21 +132,28 @@ def plan_tiers(targets, path, run_status=None, now=None, max_age=7 * 86400):
             cache = json.load(f)
     except (OSError, ValueError):
         cache = {}
+    if not isinstance(cache, dict):
+        cache = {}
     out, changed = {}, False
     for t in targets:
-        c = cache.get(t) if isinstance(cache, dict) else None
-        if not (isinstance(c, dict) and now - c.get("at", 0) < max_age) and run_status:
+        c = cache.get(t)
+        at = c.get("at") if isinstance(c, dict) else None
+        at = at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0
+        tier = c.get("tier") if isinstance(c, dict) else None
+        fresh = now - at < (max_age if isinstance(tier, str) else retry)
+        if not fresh and run_status:
             tier = run_status(t)
-            if tier:
-                c, changed = {"tier": tier, "at": now}, True
-                cache[t] = c
-        if isinstance(c, dict) and isinstance(c.get("tier"), str):
-            out[t] = c["tier"]
+            cache[t] = {"tier": tier if isinstance(tier, str) else None, "at": now}
+            changed = True
+        if isinstance(tier, str):
+            out[t] = tier
     if changed:
         try:
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            with open(path, "w") as f:
+            tmp = f"{path}.{os.getpid()}"
+            with open(tmp, "w") as f:
                 json.dump(cache, f)
+            os.replace(tmp, path)
         except OSError:
             pass
     return out
