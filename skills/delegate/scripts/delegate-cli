@@ -1798,9 +1798,10 @@ def cmd_tokens(argv):
                                 for e in resets.active(es, x["target"], now)] for x in accounts}
         def plan_of(target):  # `claude auth status` is slow on a busy machine; plan_tiers asks once a week
             acct = b.TARGETS[target].account
-            env = {"CLAUDE_CONFIG_DIR": f"{b.HOME}/.claude-per2" if acct == "personal2" else f"{b.HOME}/.claude"}
+            env = {"CLAUDE_CODE_USE_VERTEX": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                   "CLAUDE_CONFIG_DIR": f"{b.HOME}/.claude-per2" if acct == "personal2" else f"{b.HOME}/.claude"}
             try:
-                out = b.run(["claude", "auth", "status"], env, timeout=45)
+                out = b.run(["claude", "auth", "status"], env, timeout=20)
                 tier = json.loads(out).get("planTier")
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 return None

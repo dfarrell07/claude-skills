@@ -30,6 +30,7 @@ cli = importlib.util.module_from_spec(_spec)
 _loader.exec_module(cli)
 b = cli.b
 render = cli.render
+real_plan_tiers = render.plan_tiers
 
 
 def _open_work_pool():
@@ -72,6 +73,9 @@ class Tokens(unittest.TestCase):
             return [x for x in self.rs if x["target"] in targets]
         b.rows = rows
         b.with_models = lambda rs: [dict(x, model="test-model") for x in rs]
+        self.plans = unittest.mock.patch.object(render, "plan_tiers", lambda *a, **k: {})  # never the real CLI or cache
+        self.plans.start()
+        self.addCleanup(self.plans.stop)
 
     def tearDown(self):
         b.rows, b.caller, b.machine_profile, b.with_models = self.saved
@@ -289,10 +293,22 @@ class Tokens(unittest.TestCase):
         def status(t):
             asked.append(t)
             return "max_20x"
-        self.assertEqual(render.plan_tiers(["claude:personal"], path, status), {"claude:personal": "max_20x"})
-        self.assertEqual(render.plan_tiers(["claude:personal"], path, status), {"claude:personal": "max_20x"})
+        self.assertEqual(real_plan_tiers(["claude:personal"], path, status), {"claude:personal": "max_20x"})
+        self.assertEqual(real_plan_tiers(["claude:personal"], path, status), {"claude:personal": "max_20x"})
         self.assertEqual(asked, ["claude:personal"])
-        self.assertEqual(render.plan_tiers(["claude:personal2"], path, lambda t: None), {})  # unreadable: left out
+        self.assertEqual(real_plan_tiers(["claude:personal2"], path, lambda t: None), {})  # unreadable: left out
+        tried = []
+        real_plan_tiers(["claude:personal2"], path, lambda t: tried.append(t))  # a failure is not retried at once
+        self.assertEqual(tried, [])
+        real_plan_tiers(["claude:personal"], path, status, now=time.time() + 8 * 86400)  # a week-old entry is read again
+        self.assertEqual(asked, ["claude:personal"] * 2)
+
+    def test_a_corrupt_plan_cache_is_ignored(self):
+        for text in ("[]", '{"claude:personal": {"tier": "pro", "at": "x"}}', "not json"):
+            path = os.path.join(tempfile.mkdtemp(), "plans.json")
+            with open(path, "w") as f:
+                f.write(text)
+            self.assertEqual(real_plan_tiers(["claude:personal"], path, lambda t: "max_20x"), {"claude:personal": "max_20x"})
 
     def test_missing_work_login_on_a_personal_machine_is_not_listed(self):
         self.rs = [row("claude:personal"), row("codex:work", "logged out: run login"),
