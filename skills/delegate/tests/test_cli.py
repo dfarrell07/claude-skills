@@ -1863,12 +1863,17 @@ class Advice(unittest.TestCase):
         self.assertEqual((a["prefer_kind"], a["long_prompts"]), ("audit", True))
 
     def test_another_persons_agy_week_nobody_has_started_gets_a_run_but_not_a_started_or_own_one(self):
-        a = cli.account_advice(self.week_row("agy:personal2", "ok", 0, 7), NOW)
+        def agy(target, verdict, left, days, name="Gemini week"):
+            return {**row(target, verdict, 1.0, ""), "pools": [b.Pool(name, left, b.WEEK, NOW + timedelta(days=days))]}
+        a = cli.account_advice(agy("agy:personal2", "ok", 100, 7), NOW)
         self.assertEqual(a["runs_now"], 1)
         self.assertGreater(a["urgency"], 0)
-        self.assertEqual(cli.account_advice(self.week_row("agy:personal2", "ok", 5, 6.9), NOW)["runs_now"], 0)  # started, on plan
-        self.assertEqual(cli.account_advice(self.week_row("agy:personal", "ok", 0, 7), NOW)["runs_now"], 0)  # its own
-        self.assertEqual(cli.account_advice(self.week_row("agy:personal2", "blocked", 0, 7), NOW)["runs_now"], 0)
+        self.assertEqual(cli.account_advice(agy("agy:personal2", "ok", 95, 6.9), NOW)["runs_now"], 0)  # started, on plan
+        self.assertEqual(cli.account_advice(agy("agy:personal", "ok", 100, 7), NOW)["runs_now"], 0)  # its own
+        self.assertEqual(cli.account_advice(agy("agy:personal2", "blocked", 100, 7), NOW)["runs_now"], 0)
+        mixed = {**row("agy:personal2", "ok", 1.0, ""), "pools": [  # its Gemini week is started: an idle Claude/GPT week is not its own
+            b.Pool("Gemini week", 95, b.WEEK, NOW + timedelta(days=6.9)), b.Pool("Claude/GPT week", 100, b.WEEK, NOW + timedelta(days=7))]}
+        self.assertEqual(cli.account_advice(mixed, NOW)["runs_now"], 0)
 
     def test_an_account_on_plan_or_held_gets_no_runs_and_no_urgency(self):
         line = b.total_line(5 / 7)
@@ -2477,9 +2482,10 @@ class Refusals(unittest.TestCase):
     def test_agy_is_not_picked_in_a_snapshot_where_bubblewrap_does_not_work(self):
         stub = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, stub)
-        with open(f"{stub}/bwrap", "w") as f:
-            f.write("#!/bin/sh\nexit 1\n")
-        os.chmod(f"{stub}/bwrap", 0o755)
+        for tool in ("bwrap", "sandbox-exec"):  # whichever box this platform picks does not work
+            with open(f"{stub}/{tool}", "w") as f:
+                f.write("#!/bin/sh\nexit 1\n")
+            os.chmod(f"{stub}/{tool}", 0o755)
         p = self.run_cli("run", "--group", "personal", "--target", "agy:personal", "--prompt", "x",
                          env={"PATH": f"{stub}:{os.environ['PATH']}"})
         self.assertEqual(p.returncode, 2, p.stderr)

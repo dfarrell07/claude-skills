@@ -28,6 +28,8 @@ expect "snapshot writable" ok /usr/bin/touch "$snap/new"
 expect "scratch writable" ok /usr/bin/touch "$scratch/new"
 expect "the rest of the home is read-only" no /usr/bin/touch "$fh/other/escape"
 expect "a new file in the home is refused" no /usr/bin/touch "$fh/escape"
+touch "$fh/control" && /usr/bin/touch "$fh/other/control" && echo "ok   (control: the same writes work outside the box)" ||
+  { echo "FAIL control writes fail outside the box"; fail=1; }
 expect "the system is read-only" no /usr/bin/touch /usr/local/escape
 expect "launchctl (a way to start a job outside the box) does not run" no /bin/launchctl list
 expect "open (LaunchServices) does not run" no /usr/bin/open -a Finder
