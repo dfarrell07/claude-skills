@@ -40,7 +40,7 @@ delegate subagent-gate                      the plugin's PreToolUse hook: an unn
                                             lifts it
 delegate group [--dir D] [--strict]         a stub for old launchers: prints personal, exits 0 (use `run --content`)
 delegate budget [--json] [--fresh] [--probe-shared] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
-delegate tokens [--json] [--fresh]                  every account this machine should use, tokens left, and resets
+delegate tokens [--json] [--fresh] [--verbose]       every account this machine should use: each window's use against its even-spend target, and resets
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
 delegate limits list|get|set|reset [NAME [VALUE]]  the tunable limits (runs at once, pacing, timeouts, caps): references/limits.md
 delegate pick --kind K [--json]      the account for a scheduled run (agent-start pair), or skip with the next reset;
@@ -90,10 +90,11 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   tell it to use built-in Opus subagents (beside a spare, surge or lapse line, only to leave the account out), and it does
   not count as tight. A figure is judged as of when it was taken and nothing refreshes it: record a newer one to
   release the account.
-- **Machine token report**: `delegate tokens` shows every account expected here (each window's percent left and
-  reset, a recorded work month, and for each week where it stands against the even plan: on plan, ahead, or
-  under-used and lapsing unless used, with the percent a day that finishes it; a `Weeks:` line totals them) and warns about
-  missing logins;
+- **Machine token report**: `delegate tokens` draws every window of every account expected here as use against its
+  even-spend target (bar, used %, target %, status, local reset). The goal is to use the quota: ON TARGET is good;
+  UNDER-USED (quota that will lapse) and RUNS OUT (empty before the reset) are listed under NEEDS ACTION with missing
+  logins and failed readings; ahead of the target alone, and a window near its limit, are not warnings. `--verbose`
+  keeps the long per-window listing (with the `Weeks:` line); `--json` is unchanged;
   laptop-setup installs `token-stats` as an alias for it.
 - **`--kind` is required** and sets the model tier and effort; `delegate models` shows the result per account.
   `lookup` (find or summarize; cheap model, low effort), `review` (a second opinion or diff review, the usual case;
