@@ -71,6 +71,16 @@ TARGETS = {t.id: t for t in [
     Target("claude:work", "work", "claude"),
 ]}
 GROUPS = {g: [t.id for t in TARGETS.values() if t.group == g] for g in ("personal", "work")}
+HARNESS_ORDER = {"claude": 0, "agy": 1, "codex": 2}  # the usage views list every Claude account, then agy, then Codex
+ACCOUNT_ORDER = {"personal": 0, "personal2": 1, "work": 2}
+
+
+def harness_key(target):
+    """Sort key for a stable listing: by harness (claude, agy, codex), then by account (personal, personal2, work), then
+    as TARGETS lists them (agy before agy-claude on one account). Take a target id."""
+    t = TARGETS[target]
+    return (HARNESS_ORDER.get(t.tool, len(HARNESS_ORDER)), ACCOUNT_ORDER.get(t.account, len(ACCOUNT_ORDER)),
+            list(TARGETS).index(target))
 # The `personal2` accounts belong to another person and exist only on personal machines. laptop-setup writes the
 # machine's `profile` here; anything but a readable "personal" counts as a work machine.
 MACHINE_FILE = ".local/share/laptop-setup/machine.json"
