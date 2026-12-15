@@ -975,7 +975,7 @@ def cmd_run(a):
         plan = {"targets": targets, "chain": a.chain, "write": a.write, "workdir": workdir, "group": a.group,
                 "caller": b.caller()[0], "started": now.timestamp(), "from": os.getcwd(), "session": caller_session(),
                 "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort,
-                "kind": a.kind, "tier": a.tier, "lapse_only": a.lapse_only,
+                "kind": a.kind, "tier": a.tier, "lapse_only": a.lapse_only, "named": bool(a.target),
                 # a lone picked, read-only run may move once to the next candidate when its account has no room
                 **({"repick": {"exclude_agy": exclude_agy, "guessed": guessed}}
                    if not a.target and not a.write and not a.chain and len(targets) == 1 else {}),
@@ -1468,6 +1468,9 @@ def run_one(rundir, i, target, prompt_file, plan):
         for r in b.rows([target], datetime.now(timezone.utc)):
             if r["verdict"] not in ("ok", "spare", "surge", "hold"):  # reserved, empty or unreadable: fail closed
                 return {"target": target, "ok": False, "line": f"FAIL {target}: {r['why'] or r['verdict']}", "secs": 0}
+    if target in b.WORK_TARGETS and not plan.get("named") and not b.work_routable(target):  # the budget's phase moved meanwhile
+        return {"target": target, "ok": False, "secs": 0,
+                "line": f"FAIL {target}: not routed to in this phase of the work budget (a run that names it still runs)"}
     if b.TARGETS[target].other:  # another person's account: one run at a time, re-read just before it starts
         # The lock fd is passed down, so it stays held while the child runs even if this process dies.
         shared = b.TARGETS[target].shared
@@ -2010,7 +2013,7 @@ def cmd_pick(argv):
     else:
         soon = min((x["next_reset"] for x in flat if x["next_reset"]), default=None)
         why = "; ".join(f"{x['target']} {x['verdict']}" for x in flat) or "no account may take this group here"
-        unknown = [x["target"] for x in flat if x["verdict"] == "metered" and "recorded" not in x["reason"]]
+        unknown = [x["target"] for x in flat if x["verdict"] == "metered" and not b.recorded(x["target"], now)]
         hint = f"; no figure for {', '.join(unknown)}: record one with `delegate used`" if unknown else ""
         out = {"action": "skip", "group": group, "kind": a.kind, "reason": why + hint, "next_reset": soon}
     if a.json:
@@ -2037,7 +2040,7 @@ def account_advice(row, now):
     r = row["r"]
     rec = None
     try:
-        rec = datetime.fromtimestamp(b.load_used()[t]["reset"], timezone.utc)
+        rec = datetime.fromtimestamp(((b.pool_entry(now) if t in METERED_TARGETS else None) or b.load_used()[t])["reset"], timezone.utc)
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
         pass
     if rec and rec > now and not weeks:
@@ -2131,7 +2134,9 @@ def cmd_advice(argv):
 
 def usd(text, what):
     """Dollars from "1234", "1234.56" or "$1,234.56"; dies on anything else."""
-    t = text.replace(",", "").lstrip("$")
+    t = text.lstrip("$")
+    if re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d{1,2})?", t):
+        t = t.replace(",", "")
     if not re.fullmatch(r"\d{1,9}(\.\d{1,2})?", t):
         die(f"{what}: give dollars as a plain number such as 1234.56")
     return float(t)
@@ -2168,12 +2173,14 @@ def cmd_used(argv):
     p.add_argument("--source", help="name of the scheduled reader that took this figure (shown instead of 'recorded figure')")
     a = p.parse_args(argv)
     now = datetime.now(timezone.utc)
-    if a.resets and a.percent is None and a.spent is None:
+    if a.resets is not None and a.percent is None and a.spent is None:
         die("--resets goes with a percent or --spent")
-    if a.source and (a.percent is None and a.spent is None or not re.fullmatch(r"[\w.:-]{1,40}", a.source)):
+    if a.source is not None and (a.percent is None and a.spent is None or not re.fullmatch(r"[\w.:-]{1,40}", a.source)):
         die("--source goes with a figure and is a short name (letters, digits, . : _ -)")
-    if (a.budget or a.claude or a.codex) and a.spent is None:
+    if (a.budget is not None or a.claude is not None or a.codex is not None) and a.spent is None:
         die("--budget, --claude and --codex go with --spent")
+    if a.week and a.target == "work":
+        die("--week names one account (codex:work or claude:work): a weekly allowance is not the shared monthly budget")
     if a.spent is not None and (a.percent is not None or a.week or a.clear or not a.target):
         die("--spent takes a work account (or `work`) and no percent, --week or --clear")
     if a.json and (a.percent is not None or a.spent is not None or a.clear):
@@ -2189,21 +2196,20 @@ def cmd_used(argv):
               f"; phase {b.work_phase(now)}: routes to {', '.join(t for t in b.WORK_TARGETS if b.work_routable(t, now))}")
         return
     if a.clear:
-        for k in ("work", *b.WORK_TARGETS):
-            b.save_used(k, None)
+        b.save_used_many({k: None for k in ("work", *b.WORK_TARGETS)})
         print("work: figure removed")
         return
     cfg = b.work_config()
     extra = {}
     if a.spent is not None:
         spent = usd(a.spent, "--spent")
-        budget = usd(a.budget, "--budget") if a.budget else float(cfg["budget_usd"])
+        budget = usd(a.budget, "--budget") if a.budget is not None else float(cfg["budget_usd"])
         if budget <= 0:
             die("--budget must be more than 0")
-        split = {k: usd(v, f"--{k}") for k, v in (("claude", a.claude), ("codex", a.codex)) if v}
+        split = {k: usd(v, f"--{k}") for k, v in (("claude", a.claude), ("codex", a.codex)) if v is not None}
         if any(v > spent + 0.005 for v in split.values()) or sum(split.values()) > spent + 0.01:
             die("--claude and --codex cannot add up to more than --spent")
-        pct = int(100 * spent / budget)  # floor: 100 means the budget is spent
+        pct = int(100 * spent / budget + 1e-9)  # floor: 100 means the budget is spent
         extra = {"spent": spent, "budget": budget, **split}
     else:
         if not re.fullmatch(r"\d{1,3}%?", a.percent) or int(a.percent.rstrip("%")) > 100:
@@ -2228,10 +2234,11 @@ def cmd_used(argv):
     entry = {"used": pct, "at": now.timestamp(), "reset": reset.timestamp(), **extra}
     if a.source:
         entry["source"] = a.source
-    for t in b.WORK_TARGETS:  # one shared figure: an older per-account one must not outlive it
-        b.save_used(t, None)
-    b.save_used("work", {**entry, "period": "week"} if a.week else entry)
-    verdict, r, why = b.recorded("codex:work", now)
+    if a.week:  # a weekly allowance stays with its account and never touches the monthly budget
+        b.save_used_many({a.target: {**entry, "period": "week"}})
+    else:  # one shared monthly figure: an older per-account one must not outlive it; one file replacement
+        b.save_used_many({"work": entry, **{t: None for t in b.WORK_TARGETS}})
+    verdict, r, why = b.recorded(a.target if a.week else "codex:work", now)
     print(f"work: {verdict}{f', pace {r:.2f}' if r is not None else ''}, {why}; resets {reset:%Y-%m-%d}; phase {b.work_phase(now)}")
 
 

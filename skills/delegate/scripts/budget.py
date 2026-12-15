@@ -948,10 +948,16 @@ def load_used():
 
 def save_used(target, entry):
     """Record one account's figure ({used, at, reset}); None removes it."""
+    save_used_many({target: entry})
+
+
+def save_used_many(changes):
+    """Apply {key: entry or None} in one file replacement: a reader never sees a half-made change."""
     data = load_used()
-    data.pop(target, None)
-    if entry:
-        data[target] = entry
+    for key, entry in changes.items():
+        data.pop(key, None)
+        if entry:
+            data[key] = entry
     path = os.path.join(HOME, USED_FILE)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}"
@@ -991,7 +997,7 @@ def work_config():
         print(f"delegate: {WORK_POOL_FILE}: {what} ignored", file=sys.stderr)
 
     if "budget_usd" in got:
-        if isinstance(got["budget_usd"], (int, float)) and not isinstance(got["budget_usd"], bool) and got["budget_usd"] > 0:
+        if isinstance(got["budget_usd"], (int, float)) and not isinstance(got["budget_usd"], bool) and 0 < got["budget_usd"] < 1e9:
             cfg["budget_usd"] = got["budget_usd"]
         else:
             bad("budget_usd")
@@ -1001,7 +1007,9 @@ def work_config():
             cfg["switch_at_pct"] = v
         else:
             bad("switch_at_pct")
-    for n, ph in (got.get("phases") or {}).items() if isinstance(got.get("phases"), dict) else []:
+    if "phases" in got and not isinstance(got["phases"], dict):
+        bad("phases")
+    for n, ph in got["phases"].items() if isinstance(got.get("phases"), dict) else []:
         if n not in cfg["phases"] or not isinstance(ph, dict):
             bad(f"phase {n!r}")
             continue
@@ -1020,14 +1028,14 @@ def work_config():
 
 
 def pool_entry(now=None):
-    """The shared work budget's figure ({used, at, reset, ...}): the "work" entry, else the newest per-account figure
-    recorded before the pool existed. None without one."""
+    """The shared work budget's monthly figure ({used, at, reset, ...}): the newest unexpired of the "work" entry and the
+    per-account figures recorded before the pool existed. None without one. A weekly allowance is not the budget: it
+    stays under its own account and never stands in for, or replaces, the monthly figure."""
+    now = (now or datetime.now(timezone.utc)).timestamp()
     data = load_used()
-    e = data.get("work")
-    if not isinstance(e, dict):
-        old = [x for t in WORK_TARGETS if isinstance(x := data.get(t), dict) and isinstance(x.get("at"), (int, float))]
-        e = max(old, key=lambda x: x["at"]) if old else None
-    return e
+    live = [x for k in ("work", *WORK_TARGETS) if isinstance(x := data.get(k), dict) and x.get("period") != "week"
+            and isinstance(x.get("at"), (int, float)) and isinstance(x.get("reset"), (int, float)) and x["reset"] > now]
+    return max(live, key=lambda x: x["at"]) if live else None
 
 
 def work_phase(now=None):
@@ -1035,14 +1043,14 @@ def work_phase(now=None):
     the budget is not known to be spent."""
     now = now or datetime.now(timezone.utc)
     try:
-        e = pool_entry()
-        if not e or e.get("period") == "week" or now >= datetime.fromtimestamp(e["reset"], timezone.utc):
+        e = pool_entry(now)
+        if not e:
             return 1
         if isinstance(e.get("spent"), (int, float)) and isinstance(e.get("budget"), (int, float)) and e["budget"] > 0:
             pct = 100.0 * e["spent"] / e["budget"]
         else:
             pct = float(e["used"])
-        return 2 if pct >= work_config()["switch_at_pct"] else 1
+        return 2 if pct >= work_config()["switch_at_pct"] - 1e-6 else 1  # exact spend must not miss on float rounding
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
         return 1
 
@@ -1070,9 +1078,7 @@ def recorded(target, now):
     holds an account back: on pace, it ranks like no figure at all, so an old one can't promote the account. A fresh
     weekly or monthly figure showing the period well under-used promotes it ("ok", RECORDED_FRESH_H)."""
     try:
-        e = pool_entry() if target in WORK_TARGETS else load_used()[target]
-        if e is None:
-            return None
+        e = (pool_entry(now) if target in WORK_TARGETS else None) or load_used()[target]
         used = int(e["used"])
         at = datetime.fromtimestamp(e["at"], timezone.utc)
         reset = datetime.fromtimestamp(e["reset"], timezone.utc)
@@ -1124,6 +1130,10 @@ def judge(target, pools, now, own=None, learned=None):
     target's window/week sums (learn_ratio) and whether its last reading surged ("on"), for the surge test. "surge" is
     "ok" with a week that lapses unless used hard: picked first, each 5h window down to SURGE_KEEP_5H. "spare": shared_assess."""
     t = TARGETS[target]
+    if target in WORK_TARGETS and not isinstance(pools, str):  # one budget: a read quota does not lift the pool's hold
+        got = recorded(target, now)
+        if got and got[0] in ("hold", "blocked"):
+            return got
     if isinstance(pools, str):
         if not pools.startswith(METERED):
             return pools, None, ""

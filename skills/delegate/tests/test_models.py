@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """models.py: newest models first, refusals remembered for a week, new releases reported."""
+import json
+import subprocess
 import os
 import shutil
 import sys
@@ -14,6 +16,8 @@ for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:  # the test
     del os.environ[_k]
 os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
 import models as m  # noqa: E402
+
+SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 
 AGY = """Fetching available models...
 gemini-4-neon-high\tGemini 4 Neon (High)
@@ -297,6 +301,52 @@ class Kinds(Base):
     def test_another_persons_account_on_a_work_machine_gets_nothing(self):
         m.budget.machine_profile = lambda: "work"
         self.assertEqual(self.models("claude:personal2", "review"), [])
+
+
+class WorkTierLimit(unittest.TestCase):
+    """The shared work budget's phase 2 limits both work accounts to their lowest tier, whatever chose the model."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        for name in ("USED_FILE", "WORK_POOL_FILE"):
+            self.addCleanup(setattr, m.budget, name, getattr(m.budget, name))
+        m.budget.USED_FILE = os.path.join(self.d, "used.json")
+        m.budget.WORK_POOL_FILE = os.path.join(self.d, "none.json")
+
+    def spend(self, spent):
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        m.budget.save_used("work", {"used": min(100, int(spent / 20)), "at": now.timestamp(), "reset": m.budget.next_month(now).timestamp(),
+                                    "spent": spent, "budget": 2000})
+
+    def test_a_models_tier_is_its_name_and_an_unknown_one_counts_as_top(self):
+        self.assertEqual([m.model_tier("claude:work", x) for x in ("haiku", "sonnet", "opus", "claude-haiku-5-5", "mystery")],
+                         ["cheap", "balanced", "top", "cheap", "top"])
+        self.assertEqual([m.model_tier("codex:work", x) for x in ("gpt-5.6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-x", "o3")],
+                         ["cheap", "balanced", "top", "top", "top"])
+
+    def test_phase_1_lets_every_model_through_and_phase_2_only_the_lowest(self):
+        every = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-luna"]
+        self.assertEqual(m.work_allow("codex:work", every), every)
+        self.spend(2000)
+        self.assertEqual(m.work_allow("codex:work", every), ["gpt-5.6-luna"], "the static fallbacks, a list with no tier names, DELEGATE_MODEL")
+        self.assertEqual(m.work_allow("codex:work", ["gpt-6.2-astra"]), [], "nothing left fails the run, never a dearer model")
+        self.assertEqual(m.work_allow("claude:work", ["opus", "sonnet", "haiku"]), ["haiku"])
+        self.assertEqual(m.work_allow("claude:personal", ["opus"]), ["opus"], "personal accounts are not limited")
+
+    def test_the_launcher_reads_the_limit_through_the_command_line(self):
+        run = lambda *a: subprocess.run([sys.executable, os.path.join(SCRIPTS, "models.py"), *a], capture_output=True, text=True,  # noqa: E731
+                                        env={**os.environ, "HOME": self.d}).stdout.strip()
+        self.assertEqual(run("--work-cap", "claude:work"), "")
+        os.makedirs(os.path.join(self.d, ".local/state/delegate"))
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        with open(os.path.join(self.d, ".local/state/delegate/used.json"), "w") as f:
+            json.dump({"work": {"used": 100, "at": now.timestamp(), "reset": m.budget.next_month(now).timestamp(), "spent": 2000, "budget": 2000}}, f)
+        self.assertEqual(run("--work-cap", "claude:work"), "cheap")
+        self.assertEqual(run("--work-allow", "claude:work", "sonnet", "haiku"), "haiku")
+        self.assertEqual(run("--work-allow", "codex:work", "gpt-6.2-astra"), "")
 
 
 class OneAgyListing(unittest.TestCase):
