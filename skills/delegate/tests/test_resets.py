@@ -209,11 +209,30 @@ class Lapse(unittest.TestCase):
         self.addCleanup(__import__("shutil").rmtree, tmp)
         os.environ["DELEGATE_RESETS_FILE"] = f"{tmp}/resets.json"
         r.save([entry("full", 3, NOW + timedelta(hours=6))])
-        ps = [b.Pool("session 5h", 100, b.H5, NOW + timedelta(hours=5)), b.Pool("week", 56, b.WEEK, NOW + timedelta(days=5))]
-        self.assertEqual(b.judge(T, ps, NOW)[0], "spare")
+        ps = [b.Pool("session 5h", 100, b.H5, NOW + timedelta(hours=5)), b.Pool("week", 30, b.WEEK, NOW + timedelta(days=5))]
+        self.assertEqual(b.judge(T, ps, NOW)[0], "spare")  # 30% left alone is under the keep: the credit opens it
         self.assertEqual(b.reset_extra(T, NOW), 3 * r.RESET_WINDOW_WEEK)
+        r.save([entry("full", 3, NOW + timedelta(hours=6)), entry("full", 5, NOW + timedelta(hours=72))])
+        self.assertEqual(b.reset_extra(T, NOW), 3 * r.RESET_WINDOW_WEEK)  # one beyond the lapse term adds nothing
+        r.save([entry("full", 3, NOW + timedelta(minutes=20))])
+        self.assertEqual(b.reset_extra(T, NOW), 0.0)  # in its last minutes a run could outlast it
+        self.assertEqual(b.judge(T, ps, NOW)[0], "blocked")
+        r.save([entry("full", 5, NOW + timedelta(hours=72))])
+        self.assertEqual(b.judge(T, ps, NOW)[0], "blocked")
         r.save([])
         self.assertEqual(b.judge(T, ps, NOW)[0], "blocked")
+
+    def test_the_credit_never_exceeds_what_the_week_lacks(self):
+        week = NOW + timedelta(days=5)
+        ps = [b.Pool("session 5h", 100, b.H5, NOW + timedelta(hours=5)), b.Pool("week", 90, b.WEEK, week)]
+        self.assertTrue(b.shared_assess(ps, NOW, reset_lapse=NOW + timedelta(hours=6), reset_extra=500)[2].startswith("shared lapse"))
+        keep = b.RESET_KEEP_WEEK
+        try:
+            b.RESET_KEEP_WEEK = 100  # (an owner's strictest setting: nothing a reset adds can open it)
+            why = b.shared_assess(ps, NOW, reset_lapse=NOW + timedelta(hours=6), reset_extra=500)[2]
+            self.assertFalse(why.startswith("shared lapse"), why)
+        finally:
+            b.RESET_KEEP_WEEK = keep
 
     def test_an_expired_declaration_is_named_not_dropped_in_silence(self):
         gone = [entry("full", 3, NOW - timedelta(hours=18))]

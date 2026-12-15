@@ -220,6 +220,14 @@ def lapse_minutes(why, committed=0.0):
     return None if left is None else (left - b.SHARED_LAPSE_KEEP_5H - committed) / LAPSE_BURN
 
 
+def reset_cut(why, cut, target, now):
+    """-> `cut` seconds, or fewer when the run was admitted on a declared usage reset: it ends before that reset expires."""
+    if "a usage reset expires in" not in why:
+        return cut
+    gone = b.reset_lapse(target, now)
+    return cut if gone is None else max(1, min(cut, int((gone - now).total_seconds())))
+
+
 def committed_burn(target, own, now):
     """Percent of the 5h window the other runs holding this account may still spend before their own deadlines (each
     run writes its deadline, epoch seconds, into its slot file when it starts)."""
@@ -1505,7 +1513,7 @@ def run_one(rundir, i, target, prompt_file, plan):
                                 "line": f"FAIL {target}: not started: the 5h window has room for {max(mins, 0):.0f} min above the "
                                         f"owner's margin (runs already going may still spend {committed:.0f}% of it), "
                                         f"a run needs {LAPSE_MIN_RUN}"}
-                    cut = int(min(mins, LAPSE_RUN_MAX) * 60)
+                    cut = reset_cut(why, int(min(mins, LAPSE_RUN_MAX) * 60), target, datetime.now(timezone.utc))
                     if re.fullmatch(r"[1-9][0-9]*", env.get("DELEGATE_TIMEOUT") or ""):
                         cut = min(cut, int(env["DELEGATE_TIMEOUT"]))  # (delegate.sh rejects any other value itself)
                     env["DELEGATE_TIMEOUT"] = str(cut)

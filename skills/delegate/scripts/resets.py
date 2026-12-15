@@ -96,7 +96,7 @@ def expired_notes(target, now, entries=None, days=14):
     out = []
     for e in sorted(load() if entries is None else entries, key=lambda x: x["expires"]):
         gone = now - e["expires"]
-        if e["target"] == target and timedelta(0) < gone <= timedelta(days=days):
+        if e["target"] == target and timedelta(0) <= gone <= timedelta(days=days):
             ago = f"{int(hours(gone))}h" if gone < timedelta(days=2) else f"{gone.days}d"
             out.append(f"{e['kind']} x{e['count']} expired {ago} ago, not counted; if still live: "
                        f"delegate resets set {target} {e['kind']} {e['count']} EXPIRES")

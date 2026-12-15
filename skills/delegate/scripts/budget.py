@@ -376,7 +376,7 @@ def shared_assess(pools, now, reset_lapse=None, reset_extra=0.0):
     acct = next(w for w in weeks if w.model is None)
     week_lapses = acct.reset - now <= timedelta(hours=SHARED_LAPSE_HOURS)
     # A reset's extra room only exists once the owner clicks, so until then it opens the lapse only while the week keeps room.
-    reset_open = bool(reset_lapse) and acct.left > 0 and acct.left + reset_extra > RESET_KEEP_WEEK
+    reset_open = bool(reset_lapse) and acct.left > 0 and acct.left + min(reset_extra, 100 - acct.left) > RESET_KEEP_WEEK
     if (week_lapses or reset_open) and acct.left > 0:  # this week lapses (or a reset expires): use it, keep a margin
         for p in pools:
             if is_short(p, pools) and (p.reset is None or p.left < SHARED_LAPSE_KEEP_5H):
@@ -1134,11 +1134,17 @@ def reset_lapse(target, now):
         return None
 
 
+RESET_CREDIT_LAST = timedelta(minutes=30)  # a reset this close to its expiry adds no credit: a run could outlast it
+
+
 def reset_extra(target, now):
-    """Percent of a week the live declared resets of another person's account refill, 0 with none or on a failure."""
+    """Percent of a week the declared resets of another person's account that expire inside the lapse term (and not in
+    its last minutes) refill, 0 with none or on a failure. Resets beyond the term are not the owner's agreed lapse."""
     try:
         import resets
-        return resets.extra_pct(target, now) if resets.lapse_until(target, now) else 0.0
+        near = [e for e in resets.active(resets.load(), target, now)
+                if RESET_CREDIT_LAST < e["expires"] - now <= timedelta(hours=resets.RESET_LAPSE_HOURS)]
+        return resets.extra_pct(target, now, near) if near else 0.0
     except Exception:  # noqa: BLE001 - resets are optional
         return 0.0
 
@@ -1448,10 +1454,11 @@ def reset_lines(target, row, now):
     """Lines saying what each declared usage reset of the account is worth now (resets.py); none when none declared."""
     try:
         import resets
+        gone = [f"reset  {target} {n}" for n in resets.expired_notes(target, now)]
         if not resets.active(resets.load(), target, now) or not row["pools"]:
-            return resets.expired_notes(target, now)
-        return [f"reset  {target} {a['kind']} x{a['count']} (expires in {until(a['expires'], now)}): {a['action']}: {a['text']}"
-                for a in resets.advice(target, row["pools"], now)]
+            return gone
+        return gone + [f"reset  {target} {a['kind']} x{a['count']} (expires in {until(a['expires'], now)}): {a['action']}: {a['text']}"
+                       for a in resets.advice(target, row["pools"], now)]
     except Exception:  # noqa: BLE001 - resets are optional in the report
         return []
 
