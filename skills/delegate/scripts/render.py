@@ -69,9 +69,30 @@ def bar(used, target, n=BAR):
     return "".join(cells)
 
 
-def judge(p, now, b, short):
-    """-> dict for one window: name, used, target, state and what lapses.
-    State: on (good), under (behind the target: quota will lapse, act), idle (a short window with room: nothing that
+def spend_blocked(p, pools, now, b):
+    """True when `p`'s quota cannot be spent before it resets: a short window of the same scope (a Codex 1d beside its
+    week) is at its floor and refills only after `p` resets, so no run can draw on `p` first. What is left of `p`
+    then lapses whatever delegate routes: capacity the plan cannot spend, not a routing miss."""
+    p = b.fresh(p, now)
+    if p.reset is None:
+        return False
+    group = lambda x: x.name.split(" ")[0] if x.name.startswith(("Gemini ", "Claude/GPT ")) else ""  # agy's families
+    for q in pools:
+        q = b.fresh(q, now)
+        if p.model is None and q.model is None and group(q) != group(p):
+            continue  # another family's pool (agy draws on each separately)
+        if (q.model in (None, p.model) and q.window < p.window and q.reset is not None and b.is_short(q, pools)
+                and q.left <= min(b.FLOOR_5H, b.SURGE_KEEP_5H, b.SHARED_LAPSE_KEEP_5H)  # the lowest floor any policy uses
+                and q.reset >= p.reset):
+            return True
+    return False
+
+
+def judge(p, now, b, short, blocked=False):
+    """-> dict for one window: name, used, target, state and what lapses. `blocked`: spend_blocked(), so a window
+    behind its target reads "capped" (not spendable before the reset) instead of "under".
+    State: on (good), under (behind the target: quota will lapse, act), capped (behind, but not spendable
+    before the reset), idle (a short window with room: nothing that
     matters lapses), ahead (spent faster than the target: fine), runs_out (ahead and empty before the reset), empty
     (spent; waiting for the reset), fresh (not started), unknown (no reset time)."""
     p = b.fresh(p, now)
@@ -92,7 +113,7 @@ def judge(p, now, b, short):
             if now + gone < p.reset - RUNOUT_MARGIN * p.window:  # a near miss is only a fast pace
                 out["state"], out["out_at"] = "runs_out", now + gone
     elif used < out["target"] - b.PLAN_BAND:
-        out["state"] = "idle" if short else "under"
+        out["state"] = "idle" if short else "capped" if blocked else "under"
         days = max((p.reset - now).total_seconds() / 86400, 1)
         out["lapse"], out["per_day"] = round(p.left), round(p.left / days)
     return out
@@ -100,14 +121,15 @@ def judge(p, now, b, short):
 
 STATUS = {  # state -> (word, color)
     "on": ("ON TARGET", GREEN), "under": ("UNDER-USED", YELLOW + ";" + BOLD), "idle": ("idle", DIM),
-    "ahead": ("ahead", CYAN), "runs_out": ("RUNS OUT", RED + ";" + BOLD), "empty": ("used up", CYAN),
+    "capped": ("capped", DIM), "ahead": ("ahead", CYAN), "runs_out": ("RUNS OUT", RED + ";" + BOLD), "empty": ("used up", CYAN),
     "fresh": ("not started", DIM), "unknown": ("?", DIM)}
 
 
 def judge_account(x, b, now):
     """The account's windows, shortest first, each judged; a window is short beside a longer one of its scope."""
     pools = x["pools"]
-    return [judge(p, now, b, b.is_short(p, [q for q in pools if q.model == p.model] or pools))
+    return [judge(p, now, b, b.is_short(p, [q for q in pools if q.model == p.model] or pools),
+                  spend_blocked(p, pools, now, b))
             for p in sorted(pools, key=lambda p: (p.window, p.model or ""))]
 
 
@@ -245,6 +267,7 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
            "ahead": "ahead = spent faster than the target; fine unless it would run out first",
            "runs_out": "RUNS OUT = at the current rate it is empty before the reset",
            "idle": "idle = a short window with room; nothing important lapses", "empty": "used up = empty until the reset",
+           "capped": "capped = behind the target, but a short window is at its floor past the reset: it cannot be used",
            "fresh": "not started = the window opens at its first use, so no target yet"}
     seen = {j["state"] for js in judged.values() for j in js}
     lines += [paint(ln, DIM) for ln in textwrap.wrap("  ".join(v + "." for k, v in key.items() if k in seen), width)]

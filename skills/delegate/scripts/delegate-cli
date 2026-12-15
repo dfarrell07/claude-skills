@@ -1733,10 +1733,13 @@ def newer_copy(me):
     return clone if skill_version(clone) > skill_version(me) else None
 
 
-def plan_note(pl):
-    """-> the tail of a weekly pool's line: where it stands against the even line, or ''."""
+def plan_note(pl, capped=False):
+    """-> the tail of a weekly pool's line: where it stands against the even line, or ''. capped: a short window is
+    spent past the reset (render.spend_blocked), so a week behind its line cannot be used up."""
     if not pl or pl["state"] == "unstarted":
         return ""
+    if capped and pl["state"] == "behind":
+        return f"  {pl['used']}% used, plan {pl['line']}%: capped, no run can use it before the reset"
     gap = {"on": "on plan", "ahead": "ahead", "behind": f"under-used, lapses unless used ({pl['per_day']}%/day finishes it)"}
     return f"  {pl['used']}% used, plan {pl['line']}%: {gap[pl['state']]}"
 
@@ -1744,8 +1747,9 @@ def plan_note(pl):
 def plan_summary(accounts, now):
     """-> one line: how many accounts' weeks are on plan, ahead of it, or under-used against it (naming those)."""
     got = {"on": [], "ahead": [], "behind": []}
-    for x in accounts:
-        states = [pl for pl in (b.plan(p, now) for p in x["pools"]) if pl and pl["state"] in got]
+    for x in accounts:  # a week behind its line that a spent short window keeps unusable is not under-used
+        states = [pl for p in x["pools"] for pl in [b.plan(p, now)]
+                  if pl and pl["state"] in got and not (pl["state"] == "behind" and render.spend_blocked(p, x["pools"], now, b))]
         if states:  # the week furthest under its plan line decides
             got[max(states, key=lambda pl: pl["line"] - pl["used"])["state"]].append(x["target"])
     behind = got["behind"]
@@ -1838,7 +1842,8 @@ def cmd_tokens(argv):
         for pool in sorted(x["pools"], key=lambda pool: pool.window.total_seconds()):
             reset = f"{pool.reset:%Y-%m-%dT%H:%MZ}  {b.until(pool.reset, now)}" if pool.reset else "unknown"
             tag = " (model only)" if pool.model else " unstarted" if b.unstarted(pool, now) else ""
-            print(f"            {pool.name:<22} {pool.left:>3.0f}% left  resets {reset}{tag}{plan_note(b.plan(pool, now))}")
+            note = plan_note(b.plan(pool, now), render.spend_blocked(pool, x["pools"], now, b))
+            print(f"            {pool.name:<22} {pool.left:>3.0f}% left  resets {reset}{tag}{note}")
     if unauthenticated:
         n = len(unauthenticated)
         print(f"WARNING: {n} account(s) should be authenticated on this machine but are not; their tokens can't be "
@@ -2048,7 +2053,8 @@ def account_advice(row, now):
     t, v, pools = row["target"], row["verdict"], row["pools"]
     weeks = [] if isinstance(pools, str) else [p for p in pools if p.model is None and p.window == b.WEEK and p.reset]
     plans = [x for x in (b.plan(p, now) for p in weeks) if x]
-    behind = max((x["line"] - x["used"] for x in plans if x["state"] == "behind"), default=0)
+    behind = max((b.plan(p, now)["line"] - b.plan(p, now)["used"] for p in weeks
+                  if (b.plan(p, now) or {}).get("state") == "behind" and not render.spend_blocked(p, pools, now, b)), default=0)
     days = max(0.0, min(((p.reset - now).total_seconds() / 86400 for p in weeks), default=7.0))
     r = row["r"]
     rec = None

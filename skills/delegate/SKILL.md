@@ -98,8 +98,10 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **Machine token report**: `delegate tokens` draws every window of every account expected here as use against its
   even-spend target (bar, used %, target %, status, local reset). The goal is to use the quota: ON TARGET is good;
   UNDER-USED (quota that will lapse) and RUNS OUT (empty before the reset) are listed under NEEDS ACTION with missing
-  logins and failed readings; ahead of the target alone, and a window near its limit, are not warnings. `--verbose`
-  keeps the long per-window listing (with the `Weeks:` line); `--json` is unchanged;
+  logins and failed readings; ahead of the target alone, and a window near its limit, are not warnings. A week behind
+  its target while a short window (Codex's 1d, Claude's 5h) is at its floor until after the week resets reads
+  `capped`: nothing can be run before the reset, so it is not a routing miss and not listed (`--verbose` and the
+  advice agree). `--verbose` keeps the long per-window listing (with the `Weeks:` line); `--json` is unchanged;
   laptop-setup installs `token-stats` as an alias for it.
 - **`--kind` is required** and sets the model tier and effort; `delegate models` shows the result per account.
   `lookup` (find or summarize; cheap model, low effort), `review` (a second opinion or diff review, the usual case;
