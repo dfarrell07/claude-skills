@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""The anchor reserve: claude:personal (where sessions and the scheduler live) is the LAST account to run out.
+
+Simulated weeks drive the real judge() and pick() with random mixes of accounts, demand and interactive use, and check:
+  1. the floor: delegate never starts a run on the anchor when its week is at or below ANCHOR_FLOOR;
+  2. last: it never takes the anchor while any other allowed account has room (a usable verdict);
+  3. never first to zero: delegate alone never takes the anchor to zero, whatever the demand;
+  4. independence: with the anchor at zero, reserved, unreadable or logged out, run/pick choose exactly as if it did not exist;
+  5. even pace: under steady demand the other accounts burn down together, and content classes still hold.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import random
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(HERE, "..", "scripts")
+sys.path.insert(0, SCRIPTS)
+for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:
+    del os.environ[_k]
+os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
+os.environ["DELEGATE_RESETS_FILE"] = os.path.join(tempfile.mkdtemp(), "no-resets.json")
+_loader = importlib.machinery.SourceFileLoader("delegate_cli", os.path.join(SCRIPTS, "delegate-cli"))
+_spec = importlib.util.spec_from_loader("delegate_cli", _loader)
+cli = importlib.util.module_from_spec(_spec)
+_loader.exec_module(cli)
+b = cli.b
+
+START = datetime(2026, 12, 14, 8, 0, tzinfo=timezone.utc)  # a week's start
+STEP = timedelta(minutes=30)
+STEPS = 7 * 48
+ANCHOR = b.ANCHOR
+OTHERS = ("codex:personal", "agy:personal", "agy-claude:personal")
+ALL = (ANCHOR,) + OTHERS
+b.USED_FILE = os.devnull
+b.unmade = lambda t: False
+
+
+class World:
+    """Accounts with a week pool each (percent left) plus a 5h pool; judged by the real b.judge as a cron script (no caller)."""
+
+    def __init__(self, rng, accounts=ALL):
+        self.rng, self.now, self.accounts = rng, START, list(accounts)
+        self.left = {t: 100.0 for t in self.accounts}
+        self.down = {}  # target -> a reading string ("logged out: x"): the account cannot be read
+        self.week_end = START + b.WEEK
+
+    def pools(self, t):
+        pre = "Claude " if t == "agy-claude:personal" else "Gemini " if t == "agy:personal" else ""
+        r5 = random.Random(f"{t}{self.now}")  # per account and moment, so two worlds read the same short window
+        return [b.Pool(f"{pre}session 5h", r5.uniform(35, 100), b.H5, self.now + timedelta(hours=r5.uniform(0.5, 5))),
+                b.Pool(f"{pre}week", max(self.left[t], 0.0), b.WEEK, self.week_end)]
+
+    def row(self, t):
+        if t in self.down:
+            return {"target": t, "verdict": self.down[t], "r": None, "why": "", "age": 0, "pools": self.down[t], "own": False}
+        pools = self.pools(t)
+        v, r, why = b.judge(t, pools, self.now)
+        return {"target": t, "verdict": v, "r": r, "why": why, "age": 0, "pools": pools, "own": False}
+
+    def rows(self, targets, now, *a, **k):
+        return [self.row(t) for t in targets if t in self.accounts]
+
+
+class Sim(unittest.TestCase):
+    def setUp(self):
+        self.saved = b.rows, b.caller, b.machine_profile, b.with_models
+        b.machine_profile = lambda: "personal"
+        b.caller = lambda: ("other", None)  # a timer script: no Claude session, so no account of its own to skip
+        b.with_models = lambda rs: rs
+        cli.shared_ok = lambda *a, **k: (True, "")
+
+    def tearDown(self):
+        b.rows, b.caller, b.machine_profile, b.with_models = self.saved
+
+    def week(self, seed, demand, interactive=0.0, accounts=ALL, check=None):
+        """One simulated week: a scheduled run each step with `demand` percent of a week's quota (sometimes), the anchor drained
+        by interactive use `interactive` percent per step on average. -> the world and what each pick chose."""
+        rng = random.Random(seed)
+        w = World(rng, accounts)
+        b.rows = w.rows
+        log = []
+        for i in range(STEPS):
+            w.now = START + i * STEP
+            if ANCHOR in w.left:
+                w.left[ANCHOR] -= rng.uniform(0, 2 * interactive)
+                w.left[ANCHOR] = max(w.left[ANCHOR], 0.0)
+            if rng.random() < 0.9:
+                before = dict(w.left)
+                rows = {t: w.row(t) for t in w.accounts}
+                got, _ = cli.pick("open", 0, w.now)
+                if check:
+                    check(w, before, rows, got)
+                log.append((w.now, got[0] if got else None))
+                if got:
+                    w.left[got[0]] = max(w.left[got[0]] - rng.uniform(0.3, 2) * demand, 0.0)
+        return w, log
+
+    def test_the_floor_and_last_resort_hold_in_every_simulated_week(self):
+        floor = b.ANCHOR_FLOOR
+
+        def check(w, before, rows, got):
+            if got and got[0] == ANCHOR:
+                self.assertGreater(before[ANCHOR], floor, f"{w.now}: a run took the anchor at {before[ANCHOR]:.1f}% left")
+                others = [t for t in w.accounts if t != ANCHOR and rows[t]["verdict"] in cli.USABLE]
+                self.assertEqual(others, [], f"{w.now}: the anchor was used while {others} had room")
+
+        for seed in range(40):
+            rng = random.Random(1000 + seed)
+            demand, interactive = rng.choice((0.4, 1, 2, 4)), rng.choice((0.0, 0.2, 0.6))
+            accounts = [ANCHOR] + [t for t in OTHERS if rng.random() < 0.8]
+            self.week(seed, demand, interactive, accounts, check)
+
+    def test_delegate_alone_never_takes_the_anchor_to_zero_or_before_the_others(self):
+        for seed in range(30):
+            for demand in (0.5, 2, 5):  # up to far more work than the accounts hold
+                w, log = self.week(seed, demand)
+                self.assertGreaterEqual(w.left[ANCHOR], b.ANCHOR_FLOOR - 2 * demand, (seed, demand, w.left))
+                self.assertGreater(w.left[ANCHOR], 0, (seed, demand))
+                if demand >= 2:  # enough demand to exhaust: the others went first
+                    self.assertLessEqual(max(w.left[t] for t in OTHERS), 12, (seed, demand, w.left))
+
+    def test_an_anchor_at_zero_changes_nothing_for_every_other_account(self):
+        for seed in range(25):
+            rng = random.Random(seed)
+            world = World(rng)
+            world.now = START + timedelta(hours=rng.uniform(1, 150))
+            for t in OTHERS:
+                world.left[t] = rng.uniform(0, 100)
+            gone = World(random.Random(seed), OTHERS)
+            gone.now, gone.left = world.now, {t: world.left[t] for t in OTHERS}
+            for how in ("zero", "reserved", "logged out: x", "error: probe timed out", "not set up"):
+                world.left[ANCHOR] = 0.0 if how == "zero" else 20.0
+                world.down = {ANCHOR: how} if how not in ("zero", "reserved") else {}
+                for n in (0, 1, 3):
+                    for careful in (False, True):
+                        b.rows = world.rows
+                        a = cli.pick("open", n, world.now, careful=careful)[0]
+                        b.rows = gone.rows
+                        c = cli.pick("open", n, world.now, careful=careful)[0]
+                        self.assertEqual(a, c, (seed, how, n, careful))
+
+    def test_even_pace_under_steady_demand_and_content_classes_hold(self):
+        for seed in range(20):
+            w, log = self.week(seed, 1.2)
+            others = [w.left[t] for t in OTHERS]
+            self.assertLessEqual(max(others) - min(others), 40, (seed, w.left))
+            self.assertGreaterEqual(w.left[ANCHOR], b.ANCHOR_FLOOR - 3, (seed, w.left))
+        w = World(random.Random(1))
+        b.rows = w.rows
+        for n in (0, 1, 3):
+            for t in cli.pick("personal", n, START + timedelta(days=3))[0]:
+                self.assertNotEqual(b.TARGETS[t].group, "work")
+
+    def test_the_floor_is_shown_and_the_reserved_verdict_explains_itself(self):
+        w = World(random.Random(3))
+        w.now = START + timedelta(days=2)
+        w.left[ANCHOR] = 25.0
+        row = w.row(ANCHOR)
+        self.assertEqual(row["verdict"], "reserved")
+        self.assertIn("floor", row["why"])
+        line = b.anchor_line({ANCHOR: row}, w.now)
+        self.assertIn("AT the floor", line)
+        w.left[ANCHOR] = 80.0
+        self.assertIn("50 points above the floor", b.anchor_line({ANCHOR: w.row(ANCHOR)}, w.now))
+        self.assertIsNone(b.anchor_line({}, w.now), "not set up on this machine: no line")
+        self.assertIn("not readable", b.anchor_line({ANCHOR: {"pools": "logged out: x", "verdict": "logged out: x"}}, w.now))
+
+    def test_advice_never_asks_for_work_on_the_anchor_and_shows_the_floor(self):
+        import contextlib
+        import io
+        import json
+        w = World(random.Random(5))
+        w.now = START + timedelta(days=4)
+        w.left = {ANCHOR: 90.0, "codex:personal": 10.0, "agy:personal": 10.0, "agy-claude:personal": 10.0}  # the anchor far behind
+        b.rows = w.rows
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.cmd_advice(["--json"])
+        got = json.loads(out.getvalue())
+        mine = next(a for a in got["accounts"] if a["target"] == ANCHOR)
+        self.assertEqual((mine["runs_now"], mine["urgency"]), (0, 0.0))
+        self.assertIn("points above the floor", got["anchor"])
+
+    def test_an_unreadable_week_fails_closed_and_the_anchor_never_surges(self):
+        now = START + timedelta(days=5)
+        no_week = [b.Pool("session 5h", 90, b.H5, now + timedelta(hours=2))]
+        self.assertIn("no week reading", b.reserved(ANCHOR, no_week, now))
+        self.assertIsNone(b.reserved("codex:personal", no_week, now), "only the anchor is reserved")
+        early = [b.Pool("session 5h", 100, b.H5, now + timedelta(hours=5)), b.Pool("week", 100, b.WEEK, now + timedelta(days=1))]
+        self.assertNotEqual(b.judge(ANCHOR, early, now, learned={"on": True})[0], "surge")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1004,8 +1004,10 @@ class Surge(unittest.TestCase):
 
     def test_judge_says_surge_except_for_the_callers_own_account(self):
         pools, learned = [week(72, timedelta(hours=45))], {"d5": 100, "dw": 15}
-        self.assertEqual(b.judge("claude:personal", pools, NOW, None, learned)[0], "surge")
-        self.assertNotEqual(b.judge("claude:personal", pools, NOW, "claude:personal", learned)[0], "surge")
+        self.assertEqual(b.judge("claude:personal2", pools, NOW, None, learned)[0] != "surge", True, "another person's never")
+        self.assertEqual(b.judge("codex:personal", pools, NOW, None, learned)[0], "surge")
+        self.assertNotEqual(b.judge("codex:personal", pools, NOW, "codex:personal", learned)[0], "surge")
+        self.assertNotEqual(b.judge(b.ANCHOR, pools, NOW, None, learned)[0], "surge", "the anchor is the last resort, never first")
 
     def test_a_surge_beats_the_pace_hold(self):
         held = [five(80, timedelta(hours=2)), week(30, timedelta(hours=100))]

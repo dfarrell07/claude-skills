@@ -424,8 +424,8 @@ def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=Fals
     """Targets of a group to try before its tier order: your own accounts whose last reading says surge, and a shared
     account with spare quota (not for a `careful` run: its runs are at most medium effort)."""
     own = b.caller()[1]
-    ts = [t for t in b.here(b.group_targets(group)) if not left_out(t, own, exclude_agy, exclude_shared, skip)]
-    cache = b.load_cache() if careful else know_shared(ts, now)
+    ts = [t for t in b.here(b.group_targets(group)) if t != b.ANCHOR and not left_out(t, own, exclude_agy, exclude_shared, skip)]
+    cache = b.load_cache() if careful else know_shared(ts, now)  # the anchor is never read here: it is the last resort
     ready = {r["target"] for r in b.rows([t for t in cheap_first if t in ts], now) if r["verdict"] != "hold"}  # a hold stays held
     return [t for t in cheap_first if t in ready] + [r["target"] for r in b.rows(ts, now) if r["verdict"] == "surge"] + [
         t for t in ts if not careful and b.spare_possible(t, cache.get(t), now)]
@@ -437,7 +437,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
     single ordinary run ahead of every tier; `careful` (--write, high effort) keeps the tier order, since a personal
     account's best model may be far below the work account's. `skip`: targets already tried and failed."""
     want = diverse or 1
-    picked, notes, held = [], [], {}
+    picked, notes, held, repeats = [], [], {}, []
     hot = [t for t in first_tier(group, now, exclude_agy, exclude_shared, careful, skip, cheap_first) if t not in last]
     tiers = [[t for t in tier if t not in hot] for tier in b.group_tiers(group)]
     if len(tiers) > 1 and not careful:  # a work account behind pace waits with the personal ones: they go first
@@ -448,6 +448,8 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
     if last:  # a Haiku-only account (quota spent) waits behind every account with room
         tiers = [[t for t in tier if t not in last] for tier in tiers]
         tiers = (tiers or [[]]) + [list(last)]
+    if any(b.ANCHOR in tier for tier in tiers):  # the anchor (claude:personal) goes after every other account, Haiku-only too
+        tiers = [[t for t in tier if t != b.ANCHOR] for tier in tiers] + [[b.ANCHOR]]
     if diverse or careful:  # a panel keeps its family order; a first_tier account takes its family's slot first
         tiers = tiers or [[]]
         home = [next((i for i, tier in enumerate(b.group_tiers(group)) if t in tier), len(tiers) - 1) for t in hot]
@@ -464,10 +466,18 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
                               avoid={b.TARGETS[t].family for t in picked}, skip=skip,
                               allow_hold=not any(n.endswith(": one run only") for n in notes),  # one hold per call
                               first=hot, group=group)
+        if diverse and tiers[-1] == [b.ANCHOR] and i < len(tiers) - 1:  # the anchor still to come: it joins a panel only for a
+            fams = {b.TARGETS[t].family for t in picked}  # family nobody else has, and a repeat only if it adds nothing
+            kept = []
+            for t in got:
+                (repeats if b.TARGETS[t].family in fams else kept).append(t)
+                fams.add(b.TARGETS[t].family)
+            got = kept
         picked += got
         notes += [n for n in more if n not in notes and not n.startswith("fewer model families")]
         if len(picked) >= want:
             break
+    picked += repeats[:max(want - len(picked), 0)]
     if diverse and len({b.TARGETS[t].family for t in picked}) < min(want, 3):
         notes.append("fewer model families have room than asked for")
     return picked, notes
@@ -912,6 +922,12 @@ def cmd_run(a):
             die(no_target(a.group, "; ".join([why] + [n for n in notes if n.startswith("skipped")])), 3)
     if len(set(targets)) == 1 and (a.diverse or 0) < 2:
         instead = own_instead(targets[0], bool(a.target), now, a.group)
+        if instead and not a.target:  # a picked org-billed account steered away: any other account with room serves first
+            other, more = pick_for_run(a.group, 0, now, exclude_agy, a.write, guessed, a.effort,
+                                       skip=set(METERED_TARGETS) | {targets[0]}, kind=a.kind)
+            if other and not set(other) & METERED_TARGETS and all(r["verdict"] in ("ok", "spare", "surge") for r in b.rows(other, now)):  # a held one has no spare
+                why = instead.split(". Use")[0].removeprefix("not started: ")
+                targets, notes, instead = other, notes + [f"{why}; using {', '.join(other)} instead"] + more, None
         if instead:
             die(instead, 3)
     if auto:
@@ -1950,7 +1966,7 @@ def cmd_pick(argv):
                  and (not b.TARGETS[x["target"]].other or x["verdict"] in ("ok", "spare", "surge"))  # never past a shared hold
                  and not (b.TARGETS[x["target"]].other and not x["runs_now"])]  # held, or all its runs already going
         if cands:
-            baseline = min(cands, key=lambda x: (b.RANK[x["verdict"]], -x["urgency"]))
+            baseline = min(cands, key=lambda x: (x["target"] == b.ANCHOR, b.RANK[x["verdict"]], -x["urgency"]))  # the anchor last
             got = {**baseline, "runs_now": 1}
     clicks = [{"target": x["target"], "pair": x["pair"], **c} for x in flat for c in x["clicks"]]
     if got:
@@ -2029,6 +2045,8 @@ def account_advice(row, now):
         keep = b.SHARED_LAPSE_KEEP_5H if b.TARGETS[t].other else 0
         room = round(max(0.0, left - keep - (committed_burn(t, None, now.timestamp()) if b.TARGETS[t].other else 0.0))
                      / LAPSE_BURN)
+    if t == b.ANCHOR:  # spent last by `run` itself: advice never asks for work to go there
+        runs, urgency = 0, 0.0
     return {"target": t, "verdict": v, "pace": None if row["r"] is None else round(row["r"], 2), "room_min": room,
             "pace_with_resets": pace2, "reset_extra_pct": round(extra, 1), "clicks": clicks,
             "pair": pair_of(t), "reason": row["why"], "runs_now": runs, "urgency": urgency,
@@ -2053,7 +2071,9 @@ def cmd_advice(argv):
         die("usage: delegate advice [--content personal|internal|open] [--json]")
     now = datetime.now(timezone.utc)
     targets = b.here(b.group_targets(resolve_content(content)))
-    out = [account_advice(r, now) for r in b.rows(targets, now)]
+    got = b.rows(targets, now)
+    out = [account_advice(r, now) for r in got]
+    anchor = b.anchor_line({r["target"]: r for r in got}, now)
     out.sort(key=lambda a: (-a["runs_now"], -a["urgency"]))
     declared = []
     try:
@@ -2065,13 +2085,15 @@ def cmd_advice(argv):
     except Exception:  # noqa: BLE001 - resets are optional
         pass
     if as_json:
-        print(json.dumps({"now": now.isoformat(), "accounts": out, "resets": declared}, indent=1))
+        print(json.dumps({"now": now.isoformat(), "accounts": out, "resets": declared, "anchor": anchor}, indent=1))
         return
     for a in out:
         print(f"{a['target']:<17} {a['verdict']:<8} runs_now={a['runs_now']} urgency={a['urgency']:.2f} "
               f"{'long prompts ' if a['long_prompts'] else ''}kind={a['prefer_kind']}  {a['reason'][:70]}")
     for a in declared:
         print(f"reset {a['target']} {a['kind']}: {a['action']}: {a['text']}")
+    if anchor:
+        print(anchor)
 
 
 def cmd_used(argv):
