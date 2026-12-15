@@ -306,7 +306,8 @@ class Pick(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d)
         for plan in ({"targets": ["codex:work"], "group": "personal"}, {"targets": ["agy:personal"], "group": "internal"},
                      {"targets": ["codex:work"]}, {"targets": ["codex:work"], "group": "persnal"},
-                     {"targets": ["bogus:acct"], "group": "open"}, {"targets": [], "group": "persnal"}, {"targets": []}):
+                     {"targets": ["bogus:acct"], "group": "open"}, {"targets": [], "group": "persnal"}, {"targets": []},
+                     {"group": "open"}, {"targets": [["codex:work"]], "group": "open"}, {"targets": "codex:work", "group": "open"}):
             with open(f"{d}/plan.json", "w") as f:
                 json.dump(plan, f)
             with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()):
@@ -1926,10 +1927,14 @@ class Refusals(unittest.TestCase):
 
     def test_an_explicit_empty_class_is_unknown_not_open(self):
         env = self.content_env()
-        for args in (("advice", "--content", ""), ("pick", "--content", ""), ("run", "--content", "", "--prompt", "x")):
-            self.assertEqual(self.run_cli(*args, env=env).returncode, 2, args)
+        for args in (("advice", "--content", ""), ("pick", "--content", ""),
+                     ("run", "--content", "", "--kind", "review", "--prompt", "x")):
+            p = self.run_cli(*args, env=env)
+            self.assertEqual(p.returncode, 2, args)
+            self.assertIn("content", p.stderr, args)
         p = self.run_cli("advice", "--content=internal", env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("personal", p.stdout.replace("personal2", ""), "only work accounts are considered")
 
     def test_the_classes_split_the_targets_by_their_account(self):
         for t in b.group_targets("personal"):

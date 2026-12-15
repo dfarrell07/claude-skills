@@ -97,7 +97,8 @@ Exit 4 from run: a named --target breaks the --content rule: nothing runs and no
   review  a second opinion or a diff review, the usual case (balanced model, medium effort)
   audit   a security review, hard debugging, release gating (best model, high effort)
   An org-billed account behind pace on its budget runs at medium effort at most, and a run on it alone exits 3 while the
-  calling Claude session's own pool is not behind pace: use a built-in subagent. claude:personal2 and codex:personal
+  calling Claude session's own pool is not behind pace: for open content, use a built-in subagent (personal or internal
+  content is never steered to your own account). claude:personal2 and codex:personal
   never take the best tier. claude:work's monthly quota: once Sonnet and Opus are refused it runs Haiku until the
   month resets, so it takes lookups first and no audits. Accounts are picked best pace first, so they drain evenly.
 Targets: agy:personal agy:personal2 agy-claude:personal codex:personal codex:personal2 claude:personal claude:personal2 codex:work
@@ -1541,10 +1542,12 @@ def run_retrying(rundir, i, target, plan):
 def cmd_supervise(rundir):
     with open(f"{rundir}/plan.json") as f:
         plan = json.load(f)
-    if plan.get("group") not in b.CONTENTS or any(t not in b.TARGETS for t in plan.get("targets", ())):
+    tl = plan.get("targets")
+    if (plan.get("group") not in b.CONTENTS or not isinstance(tl, list)
+            or any(not isinstance(t, str) or t not in b.TARGETS for t in tl)):
         die("plan.json has a missing or unknown content class or target: nothing started", 4)
-    refuse_content(plan.get("targets", ()), plan["group"])  # a plan that breaks the class starts nothing
-    targets = plan["targets"]
+    refuse_content(tl, plan["group"])  # a plan that breaks the class starts nothing
+    targets = tl
     results = {}
 
     def stop(signum, frame):
@@ -2048,7 +2051,7 @@ def cmd_advice(argv):
     try:
         import resets
         declared = [{"target": t, **{k: (v.isoformat() if k == "expires" else v) for k, v in a.items()}}
-                    for t in sorted({e["target"] for e in resets.load()}) if b.available(t)
+                    for t in sorted({e["target"] for e in resets.load()}) if t in targets and b.available(t)
                     for r in b.rows([t], now) if not isinstance(r["pools"], str)
                     for a in resets.advice(t, r["pools"], now)]
     except Exception:  # noqa: BLE001 - resets are optional
