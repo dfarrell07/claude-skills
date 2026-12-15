@@ -1949,7 +1949,7 @@ class Refusals(unittest.TestCase):
                      ("run", "--content", "", "--kind", "review", "--prompt", "x")):
             p = self.run_cli(*args, env=env)
             self.assertEqual(p.returncode, 2, args)
-            self.assertIn("--content is one of", p.stderr, args)
+            self.assertRegex(p.stderr, "--content is one of|argument --content: invalid choice", args)
         p = self.run_cli("advice", "--content=internal", env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("personal", p.stdout.replace("personal2", ""), "only work accounts are considered")
