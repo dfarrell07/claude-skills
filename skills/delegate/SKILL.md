@@ -38,7 +38,7 @@ delegate subagent-gate                      the plugin's PreToolUse hook: an unn
                                             excepted) only while your own pool is spent or your own week is down to
                                             OWN_SCARCE_LEFT (10%) and delegate has room; DELEGATE_ALLOW_SUBAGENTS=1
                                             lifts it
-delegate group [--dir D] [--strict]         a stub for old launchers: prints personal, exits 0 (`--group` no longer routes)
+delegate group [--dir D] [--strict]         a stub for old launchers: prints personal, exits 0 (use `run --content`)
 delegate budget [--json] [--fresh] [--probe-shared] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
 delegate tokens [--json] [--fresh]                  every account this machine should use, tokens left, and resets
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
@@ -59,9 +59,13 @@ delegate status <dir>                       never blocks; same exit codes as wai
 `<n> <target> ok <file> <size>B VERDICT: ...` (or `no VERDICT line`); a line without `ok` is a failure and gives the
 reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` means not finished yet.
 
-- **Any account that exists on this machine may serve any work.** There is no work/personal routing: `--group` is
-  accepted and ignored, and `delegate group` only prints `personal`. Every token pool is paced the same way, an even
-  line against its own reset, so all of them burn down together ([references/accounts.md](references/accounts.md)).
+- **One data rule: `--content personal|internal|open`** (default `open`; `DELEGATE_CONTENT` sets it for a process
+  tree). Personal content (personal or health data) never runs on a work account; internal content (non-public work
+  data) runs only on one; open content (nearly all work) runs on any account here. Mark the run: delegate cannot see
+  what a prompt holds. A named `--target` that breaks the rule exits 4, no allowed account with room exits 3, and
+  nothing falls back. Apart from that there is no work/personal routing: `--group` is accepted and ignored, and
+  `delegate group` only prints `personal`. Every token pool is paced the same way, an even line against its own
+  reset, so all of them burn down together ([references/accounts.md](references/accounts.md)).
 - **Targets come from live budget**: `ok` (by `pace`: what is left over what its line leaves, the line being even
   over every window), then `metered` (billed per token, no quota readout:
   work accounts, at most 2 of them per run, and a work Claude run stops at $3; a personal Codex on an API key also
@@ -124,7 +128,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   productive work by default (start every independent run the task needs; one at a time on a normal week, several in a lapse as the 5h
   window has room: references/accounts.md), and never ask the user whether to run N jobs, how fast, or how hard to
   burn an account. A refusal ("room for N min", "busy with another delegated run") is delegate pacing: wait and resubmit,
-  don't ask. Delegate paces the shared one by itself, so don't ask about it or work it out: every kind of content
+  don't ask. Delegate paces the shared one by itself, so don't ask about it or work it out: open and personal content
   uses it within its share of the
   week and its 5h limit (`spare` while it is behind the even line); in the last 36 hours before its week
   resets everything left lapses, so it is picked first and used down to 5% of each 5h window, Opus included. Details:

@@ -45,13 +45,13 @@ delegate: hand a self-contained task to agents on other models and accounts.
       Every account this machine should use: tokens left in each window and when each resets; warns about any that
       should be logged in here and aren't.
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
-  delegate pick --kind K [--json]   the account for the next scheduled run, or skip and why
+  delegate pick --kind K [--content personal|internal|open] [--json]   the account for the next scheduled run, or skip and why
       [--baseline]  a run that must happen: the least-bad account that is not blocked (a hold counts as one run)
       [--family F]  only a tool (claude, codex, agy) or an agent-start pair (claude/personal)   [--own-only] never another person's
       [--in-flight TARGET=N]  sessions already started there (runs_now is net of them)   [--probe-shared] re-read a stale shared account
   delegate lease acquire TARGET --ttl MINUTES | release TARGET [ID] | list
       A slot hold on another person's account for a session you start yourself (it holds no slot); lapses at its ttl.
-  delegate advice [--json]
+  delegate advice [--content personal|internal|open] [--json]
       Where work should go now (read-only): per account the runs to start now, urgency of burn-down 0..1, long-prompt
       and kind hints, plus declared resets. For schedulers; agents just submit work and delegate paces it.
   delegate resets list [--json] | set TARGET KIND COUNT [EXPIRES] | add TARGET 5h|weekly|fable|full EXPIRES [COUNT] | used TARGET KIND | remove TARGET [KIND]
@@ -62,7 +62,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       The tunable limits (runs at once on a lapsing account, pacing lines, timeouts, dollar caps, cache lifetimes):
       value, default, allowed range and where the value came from. `set` writes ~/.config/delegate/limits.json (refused
       outside the range); DELEGATE_LIMIT_<NAME>=v sets one for one process tree. A change reaches the next command.
-  delegate run --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
+  delegate run --kind lookup|review|audit [--content personal|internal|open] [--diverse N | --target T ...] [--chain]
                [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F | --prompt-file -)
       Starts in the background and prints the run directory at once.
   delegate where                              (what this machine can use per group, from cached readings;
@@ -80,9 +80,13 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 0 all ok, 1 some failed, 124 still running)
   delegate status <dir>                      (never blocks; same exit codes)
 Exit 3 from run: no usable target: use your built-in subagents (unless it says your own week is nearly used up).
+Exit 4 from run: a named --target breaks the --content rule: nothing runs and nothing falls back.
 
---group: accepted and ignored (old scripts pass it). Every account that exists on this machine may serve any work,
-  and all pools are spent evenly down against their own resets; `delegate where` and `delegate budget` show them.
+--content personal|internal|open (run, pick; default open, or $DELEGATE_CONTENT): the one data rule. personal (personal or
+  health data) never runs on a work account (claude:work, codex:work); internal (non-public work data) runs only on one;
+  open (nearly all work, which is public) runs on any account here, and all pools are spent evenly down against their
+  own resets. A named --target that breaks the rule exits 4; with nothing allowed left the run exits 3. Never a fallback.
+--group: accepted and ignored (old scripts pass it).
 --diverse N: N agents from different model families (gemini, gpt, claude) on the same prompt, for
   independent errors: a review panel, a second opinion. Without it, the one best target.
 --chain: each agent after the first checks and improves the previous answer.
@@ -361,10 +365,21 @@ def spill_pick(group, now, exclude_agy, guessed, effort, kind, refused):
     return got[0] if got else None
 
 
-def resolve_group(asked, cwd):
-    """-> (group, None). The group no longer routes: every account on this machine may take any content, so --group is
-    accepted (callers and old scripts pass it) and ignored."""
-    return "personal", None
+def resolve_content(asked):
+    """-> the content class of a run: --content, else $DELEGATE_CONTENT, else open. It is the one routing rule left:
+    personal content never runs on a work account, internal content only on one (b.content_ok)."""
+    got = asked or os.environ.get("DELEGATE_CONTENT") or "open"
+    if got not in b.CONTENTS:
+        die(f"--content is one of {', '.join(b.CONTENTS)} (got {got!r})")
+    return got
+
+
+def refuse_content(targets, content):
+    """Exit 4 when a named target breaks the content rule: checked before anything else, never a fallback."""
+    for t in targets or ():
+        if t in b.TARGETS and not b.content_ok(t, content):
+            die(f"{t} is {'a work' if b.TARGETS[t].group == 'work' else 'not a work'} account: {content} content "
+                f"{'never runs on a work account' if content == 'personal' else 'runs only on a work account'}", 4)
 
 
 def owner_ok(target, now):
@@ -684,7 +699,7 @@ SPARE_PACE = knob("SPARE_PACE", 1.2, 0.5, 5.0,
 def personal_paces(own, now):
     """Paces of the user's other personal targets with room, from recent cached readings."""
     cache = b.load_cache()
-    for t in b.here(b.group_targets("personal")):
+    for t in b.here(b.group_targets("open")):
         c = cache.get(t)
         if t == own or b.TARGETS[t].other or not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
             continue
@@ -708,8 +723,8 @@ def own_instead(target, named, now, group):
     """Why a run on `target` alone should be the caller's own built-in subagent instead, else None: a work account is
     behind pace and the calling Claude session's own pool has the headroom (behind_note). A named target only when it
     is the held one; a picked one when it is any org-billed account, which a built-in subagent saves paying for."""
-    if target not in METERED_TARGETS or (named and not budget_held(target, now)):
-        return None
+    if group != "open" or target not in METERED_TARGETS or (named and not budget_held(target, now)):
+        return None  # restricted content is never steered onto the caller's own account: delegate cannot tell if it may hold it
     # stricter than the nudge: work moves onto the own pool only while that pool is not itself behind pace
     note = behind_note(now, group, b.HOLD_BELOW)
     return note and (f"not started: {note}. Use the Agent tool (opus for review or judgment, sonnet for "
@@ -785,6 +800,8 @@ def own_spare(now, group=None):
     cli_name, own = b.caller()
     if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other:
         return None
+    if group not in (None, "open"):
+        return None
     note = behind_note(now, group)
     if note:
         return note
@@ -815,7 +832,7 @@ def cmd_run(a):
     if a.write and not a.in_place:
         die("--write needs --in-place: a snapshot is thrown away")
     a.tier, a.effort = kind_settings(a.kind, a.effort)
-    a.group, auto = resolve_group(a.group, os.getcwd())
+    a.group, auto = resolve_content(a.content), None  # a.group carries the content class from here on
     guessed = False  # kept for the plan's repick/spill records
     if a.chain and not (a.diverse or len(a.target or []) > 1):
         die("--chain needs --diverse N or several --target")
@@ -836,6 +853,7 @@ def cmd_run(a):
     exclude_agy = (a.in_place and not a.write) or no_box
     notes = []
     if a.target:
+        refuse_content(a.target, a.group)  # first of all: the content class is the caller's rule, never a preference
         for t in a.target:
             if t not in b.TARGETS:
                 die(f"unknown target {t}; use one of {', '.join(b.TARGETS)}")
@@ -994,6 +1012,9 @@ def no_target_advice(group, now=None):
     """What to do instead when a group has nothing usable (the sentence after the reason)."""
     other = ""
     now = now or datetime.now(timezone.utc)
+    if group != "open":
+        return (f"This is {group} content: delegate runs it on no other account. Do it in this session, or use a built-in "
+                f"subagent only if your own account may hold {group} content.")
     if own_scarce(now):
         text = builtin_fallback(now)
         return f"{text[:1].upper()}{text[1:]}.{other}"
@@ -1002,7 +1023,8 @@ def no_target_advice(group, now=None):
 
 def no_target(group, why, now=None):
     """The answer when a group has nothing usable: not an error to retry, and never a reason to switch groups."""
-    return f"no usable {group} target on this machine ({why}). {no_target_advice(group, now)}"
+    where = "" if group == "open" else (f" for {group} content ({'never a work account' if group == 'personal' else 'only a work account'})")
+    return f"no usable target{where} on this machine ({why}). {no_target_advice(group, now)}"
 
 
 NUDGE_MAX_AGE = knob("NUDGE_MAX_AGE", 6 * 3600, 60, 604800,
@@ -1023,10 +1045,10 @@ def nudge_line(now, alone=True):
     if verdict == "scarce":
         return (f"delegate: {tight}. Do close to NO built-in subagent work on this account: a built-in subagent is refused "
                 f"(haiku lookups excepted) while delegate has room. Send every panel, review, audit, search and "
-                f"self-contained task through `delegate run --group auto --kind review --prompt-file F`, then `delegate wait DIR`. "
+                f"self-contained task through `delegate run --kind review --prompt-file F`, then `delegate wait DIR`. "
                 f"Room: {where}.")
     return (f"delegate: {tight} ({verdict}, pace {'-' if r is None else f'{r:.2f}'}, 1.00 is on pace). Room: {where}. Send "
-            "panels, reviews, audits and self-contained side tasks through `delegate run --group auto --kind review --prompt-file F`"
+            "panels, reviews, audits and self-contained side tasks through `delegate run --kind review --prompt-file F`"
             " (built-in subagents spend your own pool).")
 
 
@@ -1056,7 +1078,7 @@ def nudge_parts(now):
     else:  # blocked, or near a floor: judge's own reason says which limit
         tight = f"your {own} pool is {verdict}: {why}"
     room = []
-    for group in ("personal",):  # the group no longer routes: every account is listed once
+    for group in ("open",):  # every account is listed once
         names = []
         for t in b.here(b.group_targets(group)):
             if t == own or b.TARGETS[t].other or t not in cache or stamp - cache[t].get("at", 0) > NUDGE_MAX_AGE:
@@ -1106,7 +1128,7 @@ def subagent_steer(hook, now):
     got = nudge_parts(now)
     room = got[3] if got else []
     pointer = (f"While your own pool is tight, hand self-contained work to other models: write the prompt to a file, "
-               f"`delegate run --group auto --kind review --prompt-file F` (`--diverse 2` for a panel, `--write --in-place` for an "
+               f"`delegate run --kind review --prompt-file F` (`--diverse 2` for a panel, `--write --in-place` for an "
                f"implementation chunk; `--kind lookup|review|audit` by what it is), then `delegate wait DIR`. Room: {'; '.join(room)}.") if room else ""
     pick = None
     if not named and not fork and not (env_model and kind in ENV_FOLLOWS):
@@ -1163,7 +1185,7 @@ def surge_line(now):
     cache, stamp = b.load_cache(), now.timestamp()
     _, own = b.caller()
     hot = []
-    for t in b.here(b.group_targets("personal")):
+    for t in b.here(b.group_targets("open")):
         c = cache.get(t)
         if b.TARGETS[t].other or t == own or not c or stamp - c.get("at", 0) > NUDGE_MAX_AGE:
             continue
@@ -1174,14 +1196,14 @@ def surge_line(now):
         return None
     return (f"delegate SURGE: {', '.join(hot)} will lose most of this week's quota unless used hard before its reset. "
             "Send real work there now: reviews, panels, audits, research and side tasks you would do anyway, through "
-            "`delegate run --group auto --kind review --prompt-file F` (it picks a surging account first). "
+            "`delegate run --kind review --prompt-file F` (it picks a surging account first). "
             "Never invent work to spend it.")
 
 
 def spare_line(now):
     """-> one line when a shared account is open to side work (budget.spare_hint), else None. No request here."""
     cache = b.load_cache()
-    open_ = [t for t in b.here(b.group_targets("personal")) if b.spare_hint(t, cache.get(t), now)]
+    open_ = [t for t in b.here(b.group_targets("open")) if b.spare_hint(t, cache.get(t), now)]
     if not open_:
         return None
     return (f"delegate: {', '.join(open_)} has quota that would lapse: send reviews, audits, research and other side "
@@ -1230,7 +1252,7 @@ def where_lines(now):
     cache, stamp = b.load_cache(), now.timestamp()
     own = b.caller()[1]
     out = []
-    for group in ("personal",):  # one tier: every account that exists here
+    for group in ("open",):  # every account that exists here
         usable, unchecked = [], []
         extra = []
         for t in b.here(b.group_targets(group)):
@@ -1504,7 +1526,8 @@ def run_retrying(rundir, i, target, plan):
     except Exception:  # choosing again must not hide the first failure
         return res
     if not more or own_instead(more[0], False, now, plan["group"]):
-        return {**res, "hint": f"no other usable target: {builtin_fallback()}"}
+        return {**res, "hint": "no other usable target" + (f": {builtin_fallback()}" if plan["group"] == "open"
+                                                          else f" for {plan['group']} content")}
     if STOPPING.is_set():
         return res
     nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind,
@@ -1516,6 +1539,8 @@ def run_retrying(rundir, i, target, plan):
 def cmd_supervise(rundir):
     with open(f"{rundir}/plan.json") as f:
         plan = json.load(f)
+    refuse_content([t for t in plan.get("targets", ()) if t in b.TARGETS], plan.get("group") if plan.get("group") in b.CONTENTS
+                   else "unknown")  # a plan with a missing or unknown class starts nothing
     targets = plan["targets"]
     results = {}
 
@@ -1865,6 +1890,7 @@ def cmd_pick(argv):
     never hard-codes a pair or asks anyone. Prints `run PAIR ...` or `skip: reason (next reset ...)`; --json for scripts."""
     p = argparse.ArgumentParser(prog="delegate pick", add_help=False)
     p.add_argument("--group", default="auto", choices=["work", "personal", "auto"], help="accepted and ignored: every account here may serve any work")
+    p.add_argument("--content", choices=list(b.CONTENTS), help="personal: never a work account; internal: only a work account; open (default)")
     p.add_argument("--kind", required=True, choices=list(KINDS), metavar="{lookup,review,audit}")
     p.add_argument("--dir", default=os.getcwd())
     p.add_argument("--json", action="store_true")
@@ -1883,7 +1909,7 @@ def cmd_pick(argv):
     fams = {b.TARGETS[t].tool for t in b.TARGETS} | {pair_of(t) for t in b.TARGETS}
     if a.family and a.family not in fams:
         die(f"--family is a tool or an agent-start pair: {', '.join(sorted(fams))}")
-    group, note = resolve_group(a.group, os.path.abspath(a.dir))
+    group = resolve_content(a.content)
     now = datetime.now(timezone.utc)
     skip_other = a.own_only
     tiers = [[x for x in b.here(t) if x and not left_out(x, None, False, skip_other, ())
@@ -1925,7 +1951,7 @@ def cmd_pick(argv):
         hint = f"; no figure for {', '.join(unknown)}: record one with `delegate used`" if unknown else ""
         out = {"action": "skip", "group": group, "kind": a.kind, "reason": why + hint, "next_reset": soon}
     if a.json:
-        print(json.dumps({**out, "click": clicks, "note": note, "accounts": flat}, indent=1))
+        print(json.dumps({**out, "click": clicks, "content": group, "note": None, "accounts": flat}, indent=1))
         return
     for c in clicks:  # delegate never clicks: a person does, in Settings > Usage
         print(f"click now: ONE {c['kind']} reset on {c['target']}, by that account's owner, one at a time "
@@ -2003,10 +2029,14 @@ def cmd_advice(argv):
     to start, how urgent burn-down is, and the kind of prompt that fits. Read-only: it never probes a shared account. Callers just submit work:
     `delegate run` still decides concurrency and refuses what the margin or window cannot take."""
     as_json = "--json" in argv
-    if [a for a in argv if a != "--json"]:
-        die("usage: delegate advice [--json]")
+    rest = [a for a in argv if a != "--json"]
+    content = None
+    if len(rest) == 2 and rest[0] == "--content":
+        content, rest = rest[1], []
+    if rest:
+        die("usage: delegate advice [--content personal|internal|open] [--json]")
     now = datetime.now(timezone.utc)
-    targets = b.here(b.group_targets("personal"))
+    targets = b.here(b.group_targets(resolve_content(content)))
     out = [account_advice(r, now) for r in b.rows(targets, now)]
     out.sort(key=lambda a: (-a["runs_now"], -a["urgency"]))
     declared = []
@@ -2125,6 +2155,7 @@ def main():
     elif cmd == "run":
         p = argparse.ArgumentParser(prog="delegate run", add_help=False)
         p.add_argument("--group", default="auto", choices=["work", "personal", "auto"], help="accepted and ignored: every account here may serve any work")
+        p.add_argument("--content", choices=list(b.CONTENTS), help="personal: never a work account; internal: only a work account; open (default)")
         p.add_argument("--diverse", type=int, default=0)
         p.add_argument("--target", action="append")
         p.add_argument("--chain", action="store_true")
@@ -2137,6 +2168,7 @@ def main():
         p.add_argument("--prompt")
         p.add_argument("--prompt-file")
         a = p.parse_args(rest)
+        refuse_content(a.target, resolve_content(a.content))  # before any other check: exit 4, nothing starts
         if not a.kind:
             die("--kind is required: what is this run for?\n"
                 + "\n".join(f"  {k:<7} {use}" for k, (_, _, use) in KINDS.items()))
@@ -2174,9 +2206,8 @@ def main():
             die(f"--dir {a.dir}: {e.strerror}")
         if nested():
             die("not available inside a delegated run")
-        g, _ = resolve_group("auto", os.getcwd())  # the group no longer routes: every account serves any content
-        print("the group no longer routes: every account on this machine may take any content", file=sys.stderr)
-        print(g)
+        print("the group no longer routes: use `delegate run --content personal|internal|open`", file=sys.stderr)
+        print("personal")
     elif cmd in ("wait", "status"):
         p = argparse.ArgumentParser(prog=f"delegate {cmd}", add_help=False)
         p.add_argument("dir")

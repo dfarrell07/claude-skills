@@ -97,15 +97,25 @@ def machine_profile():
     return "personal" if machine_facts().get("profile") == "personal" else "work"
 
 
-def group_tiers(group):
-    """One tier: every target on this machine may take any content. The group no longer routes: an account that exists
-    here is used whatever the content, and ranked like any other by its pace."""
-    return [list(TARGETS)]
+CONTENTS = ("open", "personal", "internal")  # what a run's content is (delegate run --content); open is the default
 
 
-def group_targets(group):
-    """Every target here, whatever the group asked for."""
-    return list(TARGETS)
+def content_ok(target, content):
+    """Whether a run whose content is `content` may use the target. The one data rule: personal content (personal or
+    health data) never runs on a work account; internal content (non-public work data) runs only on one; open content
+    (nearly all work: public, open source) runs anywhere. An unknown class is refused, so a typo fails closed."""
+    work = TARGETS[target].group == "work"
+    return {"open": True, "personal": not work, "internal": work}.get(content, False)
+
+
+def group_tiers(content):
+    """One tier: the targets that may take the content, ranked like any other by their pace."""
+    return [group_targets(content)]
+
+
+def group_targets(content):
+    """The targets that may take the content."""
+    return [t for t in TARGETS if content_ok(t, content)]
 
 
 def available(target):
