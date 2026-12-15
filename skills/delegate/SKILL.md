@@ -104,8 +104,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   until the 1st of next month and the run falls back to Haiku. In that state it takes lookups first, reviews last, and
   no audit.
 - **A work account behind pace** runs at medium effort at most, whatever the kind says (`low` stays). A run on it
-  alone (named, or a picked org-billed account) exits 3 while your own Claude pool is not behind pace: spawn a
-  built-in subagent (opus for review, sonnet for implementation) instead. A `--diverse` panel still includes it.
+  alone (named, or a picked org-billed account) exits 3 while your own Claude pool is not behind pace: for open
+  content, spawn a built-in subagent (opus for review, sonnet for implementation) instead; personal and internal content
+  is never steered to your own account. A `--diverse` panel still includes it.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): for open content use your built-in
   subagents (the Agent tool), which run on your own account and may handle the same data (for personal or internal content
   the message says to handle it only if your own account may hold it, else stop and tell the user); but when your own week is nearly spent (OWN_SCARCE_LEFT)
@@ -139,6 +140,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   panels, audits and side tasks you would do anyway through `delegate run --kind ...` now, instead of built-in
   subagents; never invent work to spend it. Details:
   [references/accounts.md](references/accounts.md#surge-use-it-or-lose-it).
+- A named `--target` that breaks the `--content` rule exits 4. A named other-person account that is refused with no
+  `--spill` replacement left exits 1.
 - `--target` names targets explicitly (at most 6; repeat one to run it twice); a named target is tried even when
   `blocked`, except another person's account.
 
