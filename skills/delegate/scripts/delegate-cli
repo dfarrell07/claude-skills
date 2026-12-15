@@ -464,6 +464,8 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
             n = 1
         if n and held and i < len(tiers) - 1:  # one moved down: no repeats while a later tier may add an account
             n = min(n, len(tier))
+        if diverse and tier == [b.ANCHOR] and b.TARGETS[b.ANCHOR].family in {b.TARGETS[t].family for t in picked}:
+            continue  # its family is already there: not even read
         got, more = pick_tier(tier, n, now, exclude_agy, exclude_shared,
                               avoid={b.TARGETS[t].family for t in picked}, skip=skip,
                               allow_hold=not any(n.endswith(": one run only") for n in notes),  # one hold per call
@@ -904,8 +906,8 @@ def cmd_run(a):
             if r["verdict"].startswith(("logged out", "not set up")):  # quota-blocked is the caller's call; this isn't
                 die(f"{r['target']} can't run here: {r['verdict']}. "
                     + no_target_advice(a.group), 3)
-            if r["verdict"] == "reserved":  # the anchor's floor is not the caller's call: sessions and the scheduler live on it
-                die(f"{r['target']} not started: {r['why']}. " + no_target_advice(a.group), 3)
+            if r["target"] == b.ANCHOR and r["verdict"] not in ("ok", "spare", "surge", "hold"):  # the floor is not the caller's call:
+                die(f"{r['target']} not started: {r['why'] or r['verdict']}. " + no_target_advice(a.group), 3)  # sessions and the scheduler live on it
         targets = [t for t in a.target if t not in spilled]
         if not targets:  # every named account is refused: another person's account with room serves instead
             first = next(iter(spilled))
@@ -929,9 +931,13 @@ def cmd_run(a):
     if len(set(targets)) == 1 and (a.diverse or 0) < 2:
         instead = own_instead(targets[0], bool(a.target), now, a.group)
         if instead and not a.target:  # a picked org-billed account steered away: any other account with room serves first
-            other, more = pick_for_run(a.group, 0, now, exclude_agy, a.write, guessed, a.effort,
-                                       skip=set(METERED_TARGETS) | {targets[0]}, kind=a.kind)
-            if other and not set(other) & METERED_TARGETS and all(r["verdict"] in ("ok", "spare", "surge") for r in b.rows(other, now)):  # a held one has no spare
+            skipping, other, more = set(METERED_TARGETS) | {targets[0]}, [], []
+            for _ in range(len(b.TARGETS)):  # the best pick may be a held account: look past it for one with room
+                other, more = pick_for_run(a.group, 0, now, exclude_agy, a.write, guessed, a.effort, skip=skipping, kind=a.kind)
+                if not other or all(r["verdict"] in ("ok", "spare", "surge") for r in b.rows(other, now)):
+                    break
+                skipping, other = skipping | set(other), []
+            if other and not set(other) & METERED_TARGETS:
                 why = instead.split(". Use")[0].removeprefix("not started: ")
                 targets, notes, instead = other, notes + [f"{why}; using {', '.join(other)} instead"] + more, None
         if instead:
@@ -1454,6 +1460,10 @@ def run_one(rundir, i, target, prompt_file, plan):
     lock = None
     if not b.available(target):
         return {"target": target, "ok": False, "line": f"FAIL {target}: not on a work machine", "secs": 0}
+    if target == b.ANCHOR:  # the floor is checked again as the run starts: a chain step may start late
+        for r in b.rows([target], datetime.now(timezone.utc)):
+            if r["verdict"] == "reserved":
+                return {"target": target, "ok": False, "line": f"FAIL {target}: {r['why']}", "secs": 0}
     if b.TARGETS[target].other:  # another person's account: one run at a time, re-read just before it starts
         # The lock fd is passed down, so it stays held while the child runs even if this process dies.
         shared = b.TARGETS[target].shared
@@ -1974,7 +1984,9 @@ def cmd_pick(argv):
                  and (not b.TARGETS[x["target"]].other or x["verdict"] in ("ok", "spare", "surge"))  # never past a shared hold
                  and not (b.TARGETS[x["target"]].other and not x["runs_now"])]  # held, or all its runs already going
         if not cands and anchor_here:  # last resort: the anchor, read only now, and never below its floor
-            cands = [x for t in [advised(0, [b.ANCHOR])] for x in t if x["verdict"] in ("ok", "spare")]
+            cands = [x for t in [advised(0, [b.ANCHOR])] for x in t if x["verdict"] in ("ok", "spare")
+                     and not b.TARGETS[b.ANCHOR].other
+                     and not any(b.reserved(b.ANCHOR, r["pools"], now) for r in b.rows([b.ANCHOR], now))]  # even the caller's own
         if cands:
             baseline = min(cands, key=lambda x: (b.RANK[x["verdict"]], -x["urgency"]))
             got = {**baseline, "runs_now": 1}

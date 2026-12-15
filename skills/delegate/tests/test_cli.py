@@ -1413,7 +1413,8 @@ class KindPick(unittest.TestCase):
                 unittest.mock.patch.object(cli, "own_instead", lambda t, *a: instead if t in cli.METERED_TARGETS else None), \
                 unittest.mock.patch.object(cli, "budget_held", held), unittest.mock.patch.object(cli, "sweep", stop), \
                 unittest.mock.patch.object(cli, "box_usable", lambda: True), \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.stderr = err
             try:
                 cli.cmd_run(argparse.Namespace(kind="review", effort=None, group="open", content=None, target=None, diverse=None,
                                                write=False, in_place=False, chain=False, prompt="x", prompt_file=None))
@@ -1434,6 +1435,7 @@ class KindPick(unittest.TestCase):
     def test_a_steered_away_pick_with_nothing_else_still_says_use_built_in_subagents(self):
         seen, code, calls = self.run_single([["codex:work"]], "not started: use the Agent tool. Use the Agent tool")
         self.assertEqual((code, seen), (3, []))
+        self.assertIn("Use the Agent tool", self.stderr.getvalue())
 
     def test_an_audit_with_nothing_else_says_why(self):
         self.spent = {"claude:work"}
@@ -2463,6 +2465,9 @@ esac
             self.addCleanup(patch.stop)
         patch = unittest.mock.patch.object(b, "load_cache", lambda: {})
         patch.start()
+        self.addCleanup(patch.stop)
+        patch = unittest.mock.patch.object(b, "rows", lambda ts, now, *a, **k: [{"target": t, "verdict": "ok", "why": ""} for t in ts])
+        patch.start()  # the anchor's floor is read as its run starts: not a real quota request here
         self.addCleanup(patch.stop)
         self.rundir = f"{self.tmp}/run"
         os.makedirs(self.rundir)
