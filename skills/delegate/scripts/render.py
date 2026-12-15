@@ -64,11 +64,11 @@ def window_name(p, b):
 RESET_KINDS = {"5h": "refills the 5-hour window", "weekly": "refills the weekly limit",
                "fable": "gives back the week's Fable use and refills the 5-hour window",
                "full": "refills the 5-hour window and the weekly limit"}
-EXPIRED_SHOWN = timedelta(days=7)  # a declared reset that ran out is still said once, so it does not vanish silently
+EXPIRED_SHOWN = timedelta(days=14)  # a declared reset that ran out is still said once, so it does not vanish silently
 
 
 def banked_entries(entries, target, now):
-    """The declared resets of one account worth showing: unexpired ones, and ones that ran out in the last week."""
+    """The declared resets of one account worth showing: unexpired ones, and ones that ran out in the last two weeks."""
     return sorted((e for e in entries if e["target"] == target and now - e["expires"] < EXPIRED_SHOWN),
                   key=lambda e: e["expires"])
 
