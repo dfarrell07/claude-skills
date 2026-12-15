@@ -11,6 +11,7 @@ import time
 import shutil
 import subprocess
 import sys
+import atexit
 import tempfile
 import unittest
 import unittest.mock
@@ -29,6 +30,19 @@ cli = importlib.util.module_from_spec(_spec)
 _loader.exec_module(cli)
 b = cli.b
 render = cli.render
+
+
+def _open_work_pool():
+    """The production default sends phase 1 to codex:work only; these tests exercise routing among both work accounts."""
+    d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, True)
+    path = os.path.join(d, "work-pool.json")
+    with open(path, "w") as f:
+        json.dump({"phases": {"1": {"accounts": ["codex:work", "claude:work"]}}}, f)
+    b.WORK_POOL_FILE = path
+
+
+_open_work_pool()
 
 NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
 b.USED_FILE = os.devnull  # never the owner's recorded figures
@@ -1876,6 +1890,8 @@ class Used(NudgeFixture, unittest.TestCase):
         for t in ("claude:personal", "agy:personal", "codex:personal"):
             self.cache[t]["at"] = self.now.timestamp() - 60
         self.verdicts["claude:personal"] = ("hold", 0.98, "week")
+        self.addCleanup(setattr, b, "WORK_POOL_FILE", b.WORK_POOL_FILE)
+        b.WORK_POOL_FILE = os.path.join(d, "no-such-work-pool.json")  # the shipped rule: phase 1 routes to codex:work only
 
     def idle_others(self):
         self.verdicts["agy:personal"] = self.verdicts["codex:personal"] = ("hold", 0.2, "week")
@@ -1891,17 +1907,18 @@ class Used(NudgeFixture, unittest.TestCase):
         b.save_used("codex:work", {"used": 60, "at": self.now.timestamp(), "reset": reset.timestamp()})
 
     def test_a_figure_is_recorded_shown_and_removed(self):
-        self.assertIn("codex:work: blocked", self.used("codex:work", "100%"))
+        self.assertIn("work: metered", self.used("codex:work", "100%"))
         self.assertIn("budget 100% used", self.used())
         self.used("codex:work", "--clear")
-        self.assertIn("codex:work: no figure", self.used("codex:work"))
+        self.assertIn("no figure for this month", self.used("codex:work"))
 
     def test_a_scheduled_reader_names_itself_and_the_listing_has_json(self):
         self.assertEqual(json.loads(self.used("--json"))[0]["percent"], None)
-        self.assertIn("codex:work:", self.used("codex:work", "30", "--source", "chrome-reader"))
+        self.assertEqual(json.loads(self.used("--json"))[0]["phase"], 1)
+        self.assertIn("work: ", self.used("codex:work", "30", "--source", "chrome-reader"))
         self.assertIn("read by chrome-reader", self.used())
         row = json.loads(self.used("codex:work", "--json"))[0]
-        self.assertEqual((row["target"], row["percent"], row["period"], row["source"]), ("codex:work", 30, "month", "chrome-reader"))
+        self.assertEqual((row["pool"], row["percent"], row["period"], row["source"]), ("work", 30, "month", "chrome-reader"))
         self.assertTrue(row["at"] and row["reset"] and row["verdict"])
         self.used("codex:work", "31")  # a hand entry drops the source: the figure is the owner's again
         self.assertIsNone(json.loads(self.used("codex:work", "--json"))[0]["source"])
@@ -1910,14 +1927,46 @@ class Used(NudgeFixture, unittest.TestCase):
             with self.assertRaises(SystemExit, msg=bad), contextlib.redirect_stderr(io.StringIO()):
                 self.used(*bad)
 
+    def test_dollars_go_to_the_shared_work_pool_with_the_split_and_the_phase(self):
+        out = self.used("work", "--spent", "$1,250.50", "--budget", "2000", "--claude", "250", "--codex", "1000.50", "--source", "slack-bot")
+        self.assertIn("phase 1", out)
+        row = json.loads(self.used("--json"))[0]
+        self.assertEqual((row["pool"], row["percent"], row["spent_usd"], row["budget_usd"], row["claude_usd"], row["codex_usd"]),
+                         ("work", 62, 1250.5, 2000.0, 250.0, 1000.5))
+        self.assertEqual((row["source"], row["period"], row["phase"], row["routable"]), ("slack-bot", "month", 1, ["codex:work"]))
+        self.assertTrue(row["at"] and row["reset"])
+        self.assertIn("$1,250.50 of $2,000", self.used())
+        self.assertIn("claude $250, codex $1,000.50", self.used())
+        self.assertEqual(self.used("claude:work", "--json"), self.used("--json"), "either account is the one pool")
+        self.assertIn("phase 2", self.used("work", "--spent", "2000", "--budget", "2000"))
+        row = json.loads(self.used("--json"))[0]
+        self.assertEqual((row["phase"], row["routable"], row["tier_cap"]),
+                         (2, ["codex:work", "claude:work"], {"codex:work": "cheap", "claude:work": "cheap"}))
+        self.assertIn("phase 1", self.used("codex:work", "75"), "the older percent form sets the same pool")
+        self.assertEqual((b.load_used()["work"]["spent"], b.load_used()["work"]["budget"]), (1500, 2000.0))
+        self.assertEqual(set(b.load_used()), {"work"})
+        self.used("claude:work", "--clear")
+        self.assertEqual(b.load_used(), {})
+
+    def test_a_failed_read_leaves_the_figure_and_a_bad_dollar_call_writes_nothing(self):
+        self.used("work", "--spent", "100", "--budget", "2000", "--source", "slack-bot")
+        before = b.load_used()
+        for bad in (["work", "--spent", "abc"], ["work", "--spent", "-5"], ["work", "--spent", "100", "--budget", "0"],
+                    ["work", "--spent", "100", "--claude", "80", "--codex", "80"], ["work", "--spent", "100", "--claude", "200"],
+                    ["work", "--claude", "5"], ["work", "--spent", "5", "40"], ["work", "--spent", "5", "--week"],
+                    ["--spent", "5"], ["work", "--spent", "5", "--clear"], ["work", "--spent", "5", "--json"]):
+            with self.assertRaises(SystemExit, msg=bad), contextlib.redirect_stderr(io.StringIO()):
+                self.used(*bad)
+        self.assertEqual(b.load_used(), before)
+
     def test_a_weekly_allowance_needs_its_reset_and_is_paced_on_the_week_line(self):
         for bad in (["codex:work", "40", "--week"], ["codex:work", "40", "--week", "--resets", f"{self.now + timedelta(days=9):%Y-%m-%d}"]):
             with self.assertRaises(SystemExit, msg=bad), contextlib.redirect_stderr(io.StringIO()):
                 self.used(*bad)
         out = self.used("codex:work", "40", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
-        self.assertIn("codex:work: ok", out)
+        self.assertIn("work: ok", out)
         self.assertIn("under-used", out)
-        self.assertEqual(b.load_used()["codex:work"]["period"], "week")
+        self.assertEqual(b.load_used()["work"]["period"], "week")
 
     def test_a_mistyped_figure_or_a_far_reset_is_refused(self):
         for bad in (["codex:work", "7.5"], ["codex:work", "101"], ["codex:work", "-1"], ["codex:personal", "5"],
@@ -2003,9 +2052,9 @@ class Used(NudgeFixture, unittest.TestCase):
             code, err = self.start(*call["targets"], write=call.get("write", False), picked=call.get("picked", "claude:work"))
             self.assertEqual(code, 3, call)
             self.assertIn("built-in subagent", err, call)
-        self.assertEqual(self.start()[0], "started", "a picked claude:work: another account's budget, not the held one")
+        self.assertEqual(self.start()[0], 3, "a picked claude:work shares the budget: held too")
         self.assertEqual(self.start("codex:work", "codex:work")[0], 3, "the same account twice is no panel")
-        self.assertEqual(self.start("claude:work")[0], "started", "named, and not the held one")
+        self.assertEqual(self.start("claude:work")[0], 3, "named, and the budget is one: held too")
         self.assertEqual(self.start("codex:work", "claude:work")[0], "started", "a panel")
         self.assertEqual(self.start(diverse=3)[0], "started", "a panel that found one account")
         self.verdicts["claude:personal"] = ("hold", 0.85, "week")
@@ -2018,7 +2067,7 @@ class Used(NudgeFixture, unittest.TestCase):
         for asked, got in (("max", "medium"), ("xhigh", "medium"), ("high", "medium"), ("medium", "medium"),
                            ("low", "low"), (None, "medium")):
             self.assertEqual(cli.budget_effort("codex:work", asked, self.now), got, asked)
-        self.assertEqual(cli.budget_effort("claude:work", "high", self.now), "high", "not the held account")
+        self.assertEqual(cli.budget_effort("claude:work", "high", self.now), "medium", "one budget for both work accounts")
 
 
 class ReadOnlySearch(unittest.TestCase):

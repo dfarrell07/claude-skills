@@ -125,8 +125,9 @@ def group_tiers(content):
 
 
 def group_targets(content):
-    """The targets that may take the content."""
-    return [t for t in TARGETS if content_ok(t, content)]
+    """The targets a run of this content may be routed to: the data rule (content_ok), and for a work account the
+    running phase of the shared work budget (work_routable). A named target skips the phase rule, not the data rule."""
+    return [t for t in TARGETS if content_ok(t, content) and work_routable(t)]
 
 
 def available(target):
@@ -959,13 +960,119 @@ def save_used(target, entry):
     os.replace(tmp, path)
 
 
+WORK_POOL_FILE = ".config/delegate/work-pool.json"
+WORK_TARGETS = ("codex:work", "claude:work")  # one dollar budget between them
+WORK_DEFAULT = {
+    "budget_usd": 2000,  # the shared monthly budget; a dollar figure that names its own budget overrides it
+    "switch_at_pct": 100,  # phase 2 starts when this percent of the budget is spent
+    "phases": {  # accounts: what automatic routing may use; tiers: the model tiers allowed there (none listed: all)
+        "1": {"accounts": ["codex:work"], "tiers": {}},
+        "2": {"accounts": ["codex:work", "claude:work"], "tiers": {"codex:work": ["cheap"], "claude:work": ["cheap"]}},
+    },
+}
+TIER_NAMES = ("cheap", "balanced", "top")
+
+
+def work_config():
+    """The work-pool rule: WORK_DEFAULT with any valid keys of ~/.config/delegate/work-pool.json laid over it. A bad key
+    is ignored with one stderr line and the default stands."""
+    cfg = json.loads(json.dumps(WORK_DEFAULT))
+    try:
+        with open(os.path.join(HOME, WORK_POOL_FILE)) as f:
+            got = json.load(f)
+        assert isinstance(got, dict)
+    except FileNotFoundError:
+        return cfg
+    except (OSError, ValueError, AssertionError):
+        print(f"delegate: {WORK_POOL_FILE} is not a JSON object; using the defaults", file=sys.stderr)
+        return cfg
+
+    def bad(what):
+        print(f"delegate: {WORK_POOL_FILE}: {what} ignored", file=sys.stderr)
+
+    if "budget_usd" in got:
+        if isinstance(got["budget_usd"], (int, float)) and not isinstance(got["budget_usd"], bool) and got["budget_usd"] > 0:
+            cfg["budget_usd"] = got["budget_usd"]
+        else:
+            bad("budget_usd")
+    if "switch_at_pct" in got:
+        v = got["switch_at_pct"]
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and 1 <= v <= 100:
+            cfg["switch_at_pct"] = v
+        else:
+            bad("switch_at_pct")
+    for n, ph in (got.get("phases") or {}).items() if isinstance(got.get("phases"), dict) else []:
+        if n not in cfg["phases"] or not isinstance(ph, dict):
+            bad(f"phase {n!r}")
+            continue
+        accts = ph.get("accounts", cfg["phases"][n]["accounts"])
+        if isinstance(accts, list) and accts and all(a in WORK_TARGETS for a in accts):
+            cfg["phases"][n]["accounts"] = list(dict.fromkeys(accts))
+        else:
+            bad(f"phase {n} accounts")
+        tiers = ph.get("tiers", cfg["phases"][n]["tiers"])
+        if isinstance(tiers, dict) and all(a in WORK_TARGETS and isinstance(v, list) and v and all(x in TIER_NAMES for x in v)
+                                           for a, v in tiers.items()):
+            cfg["phases"][n]["tiers"] = {a: list(dict.fromkeys(v)) for a, v in tiers.items()}
+        else:
+            bad(f"phase {n} tiers")
+    return cfg
+
+
+def pool_entry(now=None):
+    """The shared work budget's figure ({used, at, reset, ...}): the "work" entry, else the newest per-account figure
+    recorded before the pool existed. None without one."""
+    data = load_used()
+    e = data.get("work")
+    if not isinstance(e, dict):
+        old = [x for t in WORK_TARGETS if isinstance(x := data.get(t), dict) and isinstance(x.get("at"), (int, float))]
+        e = max(old, key=lambda x: x["at"]) if old else None
+    return e
+
+
+def work_phase(now=None):
+    """1 until the shared work budget is spent (`switch_at_pct`), then 2. No figure, or one past its reset, is phase 1:
+    the budget is not known to be spent."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        e = pool_entry()
+        if not e or e.get("period") == "week" or now >= datetime.fromtimestamp(e["reset"], timezone.utc):
+            return 1
+        if isinstance(e.get("spent"), (int, float)) and isinstance(e.get("budget"), (int, float)) and e["budget"] > 0:
+            pct = 100.0 * e["spent"] / e["budget"]
+        else:
+            pct = float(e["used"])
+        return 2 if pct >= work_config()["switch_at_pct"] else 1
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return 1
+
+
+def work_routable(target, now=None):
+    """Whether automatic routing may use this account: any non-work account, a work account the running phase lists."""
+    return target not in WORK_TARGETS or target in work_config()["phases"][str(work_phase(now))]["accounts"]
+
+
+def work_tier_cap(target, now=None):
+    """The highest model tier a work account may run in the running phase, or None for no limit."""
+    if target not in WORK_TARGETS:
+        return None
+    allowed = work_config()["phases"][str(work_phase(now))]["tiers"].get(target)
+    return max(allowed, key=TIER_NAMES.index) if allowed else None
+
+
+def money(x):
+    return f"${x:,.0f}" if abs(x - round(x)) < 0.005 else f"${x:,.2f}"
+
+
 def recorded(target, now):
     """(verdict, R or None, reason) from the owner's figure, or None without one for the running month. Judged as of
     when it was taken: time passing must not clear an account other sessions may still be spending. A figure only
     holds an account back: on pace, it ranks like no figure at all, so an old one can't promote the account. A fresh
     weekly or monthly figure showing the period well under-used promotes it ("ok", RECORDED_FRESH_H)."""
     try:
-        e = load_used()[target]
+        e = pool_entry() if target in WORK_TARGETS else load_used()[target]
+        if e is None:
+            return None
         used = int(e["used"])
         at = datetime.fromtimestamp(e["at"], timezone.utc)
         reset = datetime.fromtimestamp(e["reset"], timezone.utc)
@@ -980,8 +1087,14 @@ def recorded(target, now):
     src = e.get("source") if isinstance(e.get("source"), str) else None  # a scheduled reader, not the owner's hand
     how = f"read by {src}" if src else "recorded figure"
     fix = "its last successful read was that long ago" if src else "refresh it with `delegate used`"
-    why = (f"{what} {used}% used as of {at.astimezone():%m-%d}, resets in {until(reset, now)} ({how}"
+    dollars = ""
+    if target in WORK_TARGETS and isinstance(e.get("spent"), (int, float)) and isinstance(e.get("budget"), (int, float)):
+        split = ", ".join(f"{k} {money(e[k])}" for k in ("claude", "codex") if isinstance(e.get(k), (int, float)))
+        dollars = f" ({money(e['spent'])} of {money(e['budget'])}{f'; {split}' if split else ''})"
+    why = (f"{what} {used}% used{dollars} as of {at.astimezone():%m-%d}, resets in {until(reset, now)} ({how}"
            f"{f', {age.days}d old: {fix}' if old else ''})")
+    if target in WORK_TARGETS and not week and work_phase(now) == 2:
+        return "metered", None, f"{why}: past the budget, lowest models only"  # both accounts run freely, lowest tier only
     if used >= 100:
         return "blocked", None, why
     if week:  # a weekly allowance follows the same even line as a read week
