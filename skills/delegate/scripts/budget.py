@@ -93,6 +93,17 @@ def personal2_expected(tool):
     return machine_profile() == "personal" and isinstance(accounts, list) and tool in accounts
 
 
+def work_expected(tool):
+    """Whether this machine is meant to have the tool's work account logged in. machine.json `work_accounts` (a list
+    of tools, written by laptop-setup) decides when present; without it only a work-profile machine expects them, so a
+    personal machine never lists a work login it was never meant to have as missing. A logged-in work account is
+    always shown."""
+    accounts = machine_facts().get("work_accounts")
+    if isinstance(accounts, list):
+        return tool in accounts
+    return machine_profile() == "work"
+
+
 def machine_profile():
     return "personal" if machine_facts().get("profile") == "personal" else "work"
 

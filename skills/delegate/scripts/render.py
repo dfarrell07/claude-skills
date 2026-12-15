@@ -95,12 +95,9 @@ def warnings(accounts, unauth, b, now):
         out.append((x["target"], f"needs login: {x['verdict']}"))
     for x in accounts:
         short, long = pick_pools(x["pools"], b)
-        low = [p for p in (short, long) if p is not None and p.left <= NEAR]
-        low += [p for p in x["pools"] if p.model and p.left <= NEAR]
-        if low:  # a share or floor rule alone shows in the STATE column; only a nearly spent window is a warning
-            out.append((x["target"], "near limit: " + ", ".join(
-                f"{window_tag(p, b)} {p.left:.0f}% left, resets {local_reset(p.reset, now)}" if p.reset
-                else f"{window_tag(p, b)} {p.left:.0f}% left" for p in low)))
+        # A window near its limit is the budget being used as designed: no action, so no warning. A failed read is one.
+        if x["verdict"].startswith("error"):
+            out.append((x["target"], f"reading failed: {x['verdict']}"))
     return out
 
 
