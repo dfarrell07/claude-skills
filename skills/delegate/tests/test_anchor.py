@@ -226,10 +226,45 @@ class Sim(unittest.TestCase):
         import io
         a = argparse.Namespace(kind="review", effort=None, group="open", content=None, target=[ANCHOR], diverse=None, write=False,
                                in_place=False, chain=False, prompt="x", prompt_file=None)
+        saved = cli.sweep
+        cli.sweep = lambda: self.fail("a named anchor below its floor must be refused before anything starts")
+        self.addCleanup(setattr, cli, "sweep", saved)
         with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()) as err:
             cli.cmd_run(a)
         self.assertEqual(e.exception.code, 3)
         self.assertIn("anchor reserve", err.getvalue())
+        w.left[ANCHOR] = 0.0  # empty: blocked, not reserved, and still not the caller's call
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()):
+            cli.cmd_run(a)
+        self.assertEqual(e.exception.code, 3)
+        w.down[ANCHOR] = "error: probe timed out"  # unreadable
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()):
+            cli.cmd_run(a)
+        self.assertEqual(e.exception.code, 3)
+
+    def test_a_chain_step_checks_the_floor_again_as_it_starts(self):
+        w = World(random.Random(13))
+        w.now = START + timedelta(days=2)
+        w.left[ANCHOR] = 25.0  # crossed the floor since the chain was planned
+        b.rows = w.rows
+        res = cli.run_one("/nonexistent-run", 2, ANCHOR, "/nonexistent-prompt", {"write": False, "workdir": "/x", "effort": None})
+        self.assertFalse(res["ok"])
+        self.assertIn("anchor reserve", res["line"])
+
+    def test_a_baseline_pick_from_the_anchors_own_session_still_honors_the_floor(self):
+        w = World(random.Random(15))
+        w.now = START + timedelta(days=2)
+        w.left[ANCHOR] = 20.0
+        b.rows = lambda ts, now, *a, **k: [{**w.row(t), "verdict": "ok", "why": ""} if t == ANCHOR else w.row(t) for t in ts]  # own: exempt
+        import contextlib
+        import io
+        import json
+        import unittest.mock
+        out = io.StringIO()
+        with unittest.mock.patch.object(b, "group_tiers", return_value=[[ANCHOR]]), unittest.mock.patch.object(b, "here", lambda ts: list(ts)), \
+                contextlib.redirect_stdout(out):
+            cli.cmd_pick(["--kind", "review", "--json", "--baseline"])
+        self.assertEqual(json.loads(out.getvalue())["action"], "skip")
 
     def test_pick_never_reads_the_anchor_unless_a_baseline_run_has_nothing_else(self):
         w = World(random.Random(11))
