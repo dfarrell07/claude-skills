@@ -47,8 +47,9 @@ delegate: hand a self-contained task to agents on other models and accounts.
       even line as a read week, and a fresh figure showing it under-used makes it ok to spend. No figure: show.
   delegate tokens [--json] [--fresh] [--verbose]
       Every account this machine should use, each window drawn as use against its even-spend target (a bar, used %,
-      target %, a status word, the local reset time). Success is tracking the target: ON TARGET is good, UNDER-USED
-      (quota that will lapse) and RUNS OUT are what the NEEDS ACTION block lists, with logins and failed readings.
+      target %, the distance from it in points, the local reset time). Success is a small distance: "on target" is
+      good, "+N ahead" is neutral (running an account down early is often the plan), "N behind" on a long window is
+      quota that will lapse and, with logins and failed readings, is what the NEEDS ACTION block lists.
       --verbose: the long listing. --json: unchanged (machine-readable).
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
   delegate pick --kind K [--content personal|internal|open] [--json]   the account for the next scheduled run, or skip and why
