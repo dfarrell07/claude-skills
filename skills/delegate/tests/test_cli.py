@@ -2838,6 +2838,9 @@ esac
             self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 2400 - grace)  # the kill grace too
             self.assertEqual(cli.reset_cut(why, 600, "claude:personal2", now), 600)
             self.assertEqual(cli.reset_cut(why.replace("a usage reset expires in", "resets in"), 3600, "x", now), 3600)
+        with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=now + timedelta(minutes=40)), \
+                unittest.mock.patch.dict(os.environ, {"DELEGATE_KILL_GRACE": "90"}):  # delegate.sh honors the override
+            self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 2400 - 90)
         with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=now + timedelta(seconds=10)):
             self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 0)
         with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=None):  # declaration removed after admission
