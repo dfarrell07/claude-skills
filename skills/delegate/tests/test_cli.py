@@ -249,6 +249,51 @@ class Tokens(unittest.TestCase):
                     unittest.mock.patch.object(b, "machine_profile", lambda facts=facts: facts.get("profile")):
                 self.assertEqual(b.work_expected(tool), want, (facts, tool))
 
+    def test_a_probe_that_timed_out_is_not_a_needs_action_row(self):
+        # A busy machine kills slow probes: the account is fine, the reading just did not arrive.
+        self.rs = [row("claude:personal"), row("agy:personal2", "error: agy did not answer in time"),
+                   row("codex:personal", "error: codex login status: TimeoutExpired"),
+                   row("agy:personal", "error: no usage figures (garbled)")]
+        out = self.compact()
+        action = out.split("NEEDS ACTION")[1].split("\n\n")[0]
+        self.assertNotIn("agy:personal2", action)
+        self.assertNotIn("codex:personal", action)
+        self.assertIn("agy:personal: the usage reading failed", action)  # a real failure still is one
+        self.assertIn("agy:personal2  not read this time", out)
+        self.assertIn("timed out (machine busy)", out)
+
+    def test_an_unstarted_window_has_no_target_of_zero(self):
+        now = datetime.now(timezone.utc)
+        fresh = b.Pool("Gemini week", 100, b.WEEK, now + b.WEEK)  # agy leaves the reset blank: the clock starts at first use
+        self.rs = [row("claude:personal"), dict(row("agy:personal2"), pools=[fresh])]
+        out = self.compact()
+        line = next(ln for ln in out.splitlines() if "not started" in ln)
+        self.assertNotIn("target", line)
+        self.assertIn("used 0%", line)
+
+    def test_ultra_plan_has_no_five_hour_line_that_pretends_one_is_missing(self):
+        now = datetime.now(timezone.utc)
+        week = b.Pool("week", 90, b.WEEK, now + timedelta(days=3))
+        accounts = [dict(row("claude:personal"), pools=[week]), dict(row("claude:personal2"), pools=[week])]
+        out = render.render(accounts, [], now, "test", "claude:personal", b, plans={"claude:personal": "max_20x", "claude:personal2": "pro"})
+        mine = out.split("claude:personal (this session)  usable")[1].split("\nclaude:personal2  usable")[0]
+        self.assertIn("none: the Max 20x plan has no 5-hour limit", mine)
+        self.assertNotIn("starts with the next use", mine)
+        self.assertIn("starts with the next use", out.split("\nclaude:personal2  usable")[1])  # a plan with 5h: window just not open
+        # the missing window does not enter pacing: the week alone is judged
+        self.assertEqual([j["name"] for j in render.judge_account(accounts[0], b, now)], ["week"])
+
+    def test_plan_tiers_are_read_once_and_cached(self):
+        path = os.path.join(tempfile.mkdtemp(), "plans.json")
+        asked = []
+        def status(t):
+            asked.append(t)
+            return "max_20x"
+        self.assertEqual(render.plan_tiers(["claude:personal"], path, status), {"claude:personal": "max_20x"})
+        self.assertEqual(render.plan_tiers(["claude:personal"], path, status), {"claude:personal": "max_20x"})
+        self.assertEqual(asked, ["claude:personal"])
+        self.assertEqual(render.plan_tiers(["claude:personal2"], path, lambda t: None), {})  # unreadable: left out
+
     def test_missing_work_login_on_a_personal_machine_is_not_listed(self):
         self.rs = [row("claude:personal"), row("codex:work", "logged out: run login"),
                    dict(row("claude:work", "ok"), pools=[])]

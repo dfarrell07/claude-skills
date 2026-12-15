@@ -673,7 +673,8 @@ def codex(account, now):
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                             start_new_session=True)
     reply = {}
-    watchdog = threading.Timer(30, kill_group, [proc])  # a wedged server must not stall every other target
+    expired = threading.Event()
+    watchdog = threading.Timer(PROBE_TIMEOUT, lambda: (expired.set(), kill_group(proc)))  # a wedged server must not stall every other target
     watchdog.start()
     try:
         hello = {"clientInfo": {"name": "delegate-budget", "version": "1"}}
@@ -690,6 +691,8 @@ def codex(account, now):
         watchdog.cancel()
         kill_group(proc)
         proc.wait()
+    if expired.is_set() and not reply:  # killed by the watchdog (a busy machine): not a reply without limits
+        raise subprocess.TimeoutExpired("codex app-server", PROBE_TIMEOUT)
     got = parse_codex(reply)
     return codex_login(home) if isinstance(got, str) and got.startswith(METERED) else got
 
@@ -699,7 +702,7 @@ def codex_login(home):
     the local login only (it sends no request), so a revoked key still reads as metered until a run fails."""
     try:
         p = subprocess.run(["codex", "login", "status"], env=child_env({"CODEX_HOME": f"{HOME}/{home}"}),
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=PROBE_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"error: codex login status: {type(e).__name__}"
     if p.returncode == 0 and "api key" in (p.stdout + p.stderr).lower():  # codex prints the status on stderr
@@ -742,7 +745,7 @@ def agy(account, now):
         return "not set up (no agy login for this account)"
     # A logged-out agy prints a login URL and waits 60 s for it, so stop reading there; a good reply takes ~2 s.
     out = run(["agy", "--prompt=/usage", f"--gemini_dir={HOME}/{AGY_DIRS[account]}", "--mode=plan"], agy_env(account),
-              timeout=20, stop="Authentication required")
+              timeout=PROBE_TIMEOUT, stop="Authentication required")
     return parse_agy(out, account, now)
 
 

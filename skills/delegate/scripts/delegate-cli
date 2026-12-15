@@ -1796,7 +1796,19 @@ def cmd_tokens(argv):
         es = resets.load()  # declared limit resets (banked), shown under their account
         banked = {x["target"]: [f"{e['kind']} x{e['count']}, expires {render.local_reset(e['expires'], now)}"
                                 for e in resets.active(es, x["target"], now)] for x in accounts}
-        print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked,
+        def plan_of(target):  # `claude auth status` is slow on a busy machine; plan_tiers asks once a week
+            acct = b.TARGETS[target].account
+            env = {"CLAUDE_CONFIG_DIR": f"{b.HOME}/.claude-per2" if acct == "personal2" else f"{b.HOME}/.claude"}
+            try:
+                out = b.run(["claude", "auth", "status"], env, timeout=45)
+                tier = json.loads(out).get("planTier")
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                return None
+            return tier if isinstance(tier, str) else None
+        plans = render.plan_tiers([x["target"] for x in accounts if b.TARGETS[x["target"]].tool == "claude"
+                                   and x["target"] != "claude:work"],
+                                  f"{b.HOME}/.cache/delegate/plans.json", plan_of)
+        print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, plans=plans,
                             color=render.want_color(sys.stdout), width=render.width_of(sys.stdout),
                             expected=len(targets)))
         return
