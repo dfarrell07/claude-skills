@@ -106,6 +106,28 @@ class Tokens(unittest.TestCase):
         self.assertRegex(out, r"\d+ behind")  # the distance, not a label
         self.assertIn("Bar:  = used so far", out)  # the legend is on the page
 
+    def test_accounts_are_grouped_by_harness_then_account_in_every_view(self):
+        now = datetime.now(timezone.utc)
+        ids = ["codex:work", "agy:personal2", "claude:work", "codex:personal", "agy-claude:personal", "claude:personal2",
+               "codex:personal2", "agy:personal", "claude:personal"]
+        left = {t: 10 + 8 * i for i, t in enumerate(ids)}  # each account its own figure: a plan must stay with its account
+        name = lambda t: "Claude/GPT week" if t == "agy-claude:personal" else "Gemini week" if t.startswith("agy") else "week"
+        self.rs = [dict(row(t), pools=[b.Pool(name(t), left[t], b.WEEK, now + timedelta(days=3))]) for t in ids]
+        want = ["claude:personal", "claude:personal2", "claude:work", "agy:personal", "agy-claude:personal", "agy:personal2",
+                "codex:personal", "codex:personal2", "codex:work"]
+        got = json.loads(self.output("--json"))["accounts"]
+        self.assertEqual([x["target"] for x in got], want)
+        self.assertEqual([round(x["pools"][0]["left"]) for x in got], [left[t] for t in want])
+        for out in (self.output(), self.compact()):
+            heads = [ln.split()[0] for ln in out.splitlines() if ln.split() and ln.split()[0] in want]
+            self.assertEqual([h for h in heads if h in want][:len(want)], want, out)
+        self.assertEqual(sorted(want, key=b.harness_key), want)
+
+    def test_logged_out_accounts_keep_the_same_grouping(self):
+        self.rs = [row(t, "logged out: run login") for t in ("codex:personal", "agy:personal", "claude:personal")]
+        self.assertEqual([x["target"] for x in json.loads(self.output("--json"))["unauthenticated"]],
+                         ["claude:personal", "agy:personal", "codex:personal"])
+
     def test_ahead_is_neutral_and_never_an_alarm(self):
         now = datetime.now(timezone.utc)
         fast = b.Pool("week", 30, b.WEEK, now + b.WEEK / 2)  # 70% used at the halfway point: empty at ~71% of the week
