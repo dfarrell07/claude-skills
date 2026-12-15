@@ -2832,13 +2832,36 @@ esac
 
     def test_a_run_admitted_on_a_reset_ends_before_the_reset_expires(self):
         now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+        grace = cli.limits.lookup(cli.limits.KNOBS["KILL_GRACE"])[0]
         why = "shared lapse: week 70% used, a usage reset expires in 2h: use each 5h window down to 5% left [5h left 90%]"
         with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=now + timedelta(minutes=40)):
-            self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 2400)
+            self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 2400 - grace)  # the kill grace too
             self.assertEqual(cli.reset_cut(why, 600, "claude:personal2", now), 600)
             self.assertEqual(cli.reset_cut(why.replace("a usage reset expires in", "resets in"), 3600, "x", now), 3600)
-        with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=None):
-            self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 3600)
+        with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=now + timedelta(seconds=10)):
+            self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 0)
+        with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=None):  # declaration removed after admission
+            self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 0)
+
+    def test_run_one_cuts_a_reset_admitted_run_and_refuses_when_the_reset_is_gone(self):
+        t = "claude:personal2"
+        why = "shared lapse: week 70% used, a usage reset expires in 2h: use each 5h window down to 5% left [5h left 100%]"
+        soon = datetime.now(timezone.utc) + timedelta(minutes=12)
+        for gone, ran, timeout in ((soon, True, None), (None, False, None)):
+            lock = open(f"{self.tmp}/slot", "w")
+            with unittest.mock.patch.object(b, "available", lambda t: True), \
+                    unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
+                    unittest.mock.patch.object(cli, "held_slots", lambda t: 1), \
+                    unittest.mock.patch.object(cli, "committed_burn", lambda t, own, now: 0.0), \
+                    unittest.mock.patch.object(cli.b, "reset_lapse", lambda t, now, gone=gone: gone), \
+                    unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, why)):
+                res = self.run_one("timeout_env", t)
+            self.assertEqual(res["ok"], ran, res["line"])
+            if ran:
+                secs = int(res["line"].rsplit("timeout=", 1)[1])
+                self.assertTrue(0 < secs < 12 * 60, res["line"])  # not the 20 min the window alone allows
+            else:
+                self.assertIn("declared usage reset it was admitted on", res["line"])
 
     def test_a_lapse_run_is_cut_before_the_window_reaches_the_owners_margin(self):
         t = "claude:personal2"

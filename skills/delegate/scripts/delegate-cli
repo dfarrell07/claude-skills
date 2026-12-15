@@ -221,11 +221,14 @@ def lapse_minutes(why, committed=0.0):
 
 
 def reset_cut(why, cut, target, now):
-    """-> `cut` seconds, or fewer when the run was admitted on a declared usage reset: it ends before that reset expires."""
+    """-> `cut` seconds, or fewer when the run was admitted on a declared usage reset: it, and the kill grace after it,
+    end before that reset expires. 0 when the reset is gone or too near for a run (the account is checked again)."""
     if "a usage reset expires in" not in why:
         return cut
     gone = b.reset_lapse(target, now)
-    return cut if gone is None else max(1, min(cut, int((gone - now).total_seconds())))
+    if gone is None:
+        return 0
+    return max(0, min(cut, int((gone - now).total_seconds()) - limits.lookup(limits.KNOBS["KILL_GRACE"])[0]))
 
 
 def committed_burn(target, own, now):
@@ -1514,6 +1517,11 @@ def run_one(rundir, i, target, prompt_file, plan):
                                         f"owner's margin (runs already going may still spend {committed:.0f}% of it), "
                                         f"a run needs {LAPSE_MIN_RUN}"}
                     cut = reset_cut(why, int(min(mins, LAPSE_RUN_MAX) * 60), target, datetime.now(timezone.utc))
+                    if cut < LAPSE_MIN_RUN * 60:
+                        lock.close()
+                        return {"target": target, "ok": False, "secs": 0,
+                                "line": f"FAIL {target}: not started: the declared usage reset it was admitted on expires "
+                                        f"too soon (or is gone) for a run of {LAPSE_MIN_RUN} min"}
                     if re.fullmatch(r"[1-9][0-9]*", env.get("DELEGATE_TIMEOUT") or ""):
                         cut = min(cut, int(env["DELEGATE_TIMEOUT"]))  # (delegate.sh rejects any other value itself)
                     env["DELEGATE_TIMEOUT"] = str(cut)

@@ -246,6 +246,17 @@ class Lapse(unittest.TestCase):
         self.assertEqual(r.expired_notes(T, NOW, [entry("full", 3, NOW + timedelta(hours=1))]), [])  # live: not expired
         self.assertEqual(r.expired_notes("claude:personal", NOW, gone), [])  # another account's
 
+    def test_an_entry_at_its_exact_expiry_is_expired_and_named_beside_a_live_one(self):
+        at = entry("full", 2, NOW)
+        live = entry("full", 3, NOW + timedelta(hours=6))
+        self.assertEqual(r.active([at, live], T, NOW), [live])
+        self.assertEqual(len(r.expired_notes(T, NOW, [at])), 1)
+        r.save([at, live])
+        ps = [b.Pool("session 5h", 100, b.H5, NOW + timedelta(hours=5)), b.Pool("week", 30, b.WEEK, NOW + timedelta(days=5))]
+        lines = b.reset_lines(T, {"pools": ps}, NOW)
+        self.assertTrue(any("expired" in x and "full x2" in x for x in lines), lines)
+        self.assertTrue(any("full x3" in x and "expires in" in x for x in lines), lines)
+
     def test_a_declared_reset_puts_the_account_in_lapse_mode_with_the_5h_margin(self):
         week = datetime(2026, 12, 19, tzinfo=timezone.utc)  # the week itself does not lapse for days
         ps = [b.Pool("session 5h", 60, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 70, b.WEEK, week)]
