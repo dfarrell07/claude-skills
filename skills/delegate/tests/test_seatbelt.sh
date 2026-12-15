@@ -29,6 +29,10 @@ expect "scratch writable" ok /usr/bin/touch "$scratch/new"
 expect "the rest of the home is read-only" no /usr/bin/touch "$fh/other/escape"
 expect "a new file in the home is refused" no /usr/bin/touch "$fh/escape"
 expect "the system is read-only" no /usr/bin/touch /usr/local/escape
+expect "launchctl (a way to start a job outside the box) does not run" no /bin/launchctl list
+expect "open (LaunchServices) does not run" no /usr/bin/open -a Finder
+expect "osascript (Apple Events) does not run" no /usr/bin/osascript -e 'return 1'
+expect "an https request works inside the box (TLS and DNS)" ok /usr/bin/curl -sS -m 20 -o /dev/null https://github.com
 expect "/dev/null still works" ok /bin/sh -c 'echo x >/dev/null'
 sock() {  # <dir>: connect to a unix socket listening there (the listener runs outside the box)
   python3 -I - "$1" <<'EOF' &

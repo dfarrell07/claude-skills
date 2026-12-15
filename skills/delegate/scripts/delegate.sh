@@ -246,6 +246,9 @@ $prompt"
         # macOS has no bubblewrap: a Seatbelt profile (seatbelt.py) does the same job with sandbox-exec.
         command -v sandbox-exec >/dev/null && sandbox-exec -p '(version 1)(allow default)' true 2>/dev/null ||
           unsupported "agy in a snapshot needs sandbox-exec (it has no sandbox of its own)"
+        # The box hides the Keychain, and only personal2's login is a file (AGY_CLI_FORCE_FILE_TOKEN_STORAGE above).
+        [[ $account == personal2 ]] ||
+          unsupported "agy:$account in a snapshot needs sandbox-exec and a file login (its login is in the Keychain)"
         box=(sandbox-exec -p "$(python3 -I "$here/seatbelt.py" "$snap" "$ctmp" "$dir" "$here" "${deny[@]}")")
       else
         command -v bwrap >/dev/null && bwrap --ro-bind / / --unshare-user true 2>/dev/null ||

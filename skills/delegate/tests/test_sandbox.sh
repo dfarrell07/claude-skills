@@ -127,12 +127,23 @@ run -- codex:work
 check "codex in place: read-only" "$STUB_LOG.codex" '^--sandbox=read-only$' 'writable_roots'
 # agy has no sandbox of its own: in a snapshot it runs inside bubblewrap, read-only but for the snapshot, scratch and its login
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"$STUB_LOG.bwrap"\nexit 0\n' >"$tmp/bin/bwrap"
+if [[ $(uname -s) == Darwin ]]; then  # sandbox-exec and a Seatbelt profile (test_seatbelt.sh runs that for real)
+  printf '#!/bin/sh\nwhile [ "$1" != -p ] && [ $# -gt 0 ]; do shift; done\nprintf "%%s\\n" "$2" >"$STUB_LOG.sbx"\nexit 0\n' >"$tmp/bin/sandbox-exec"
+  chmod +x "$tmp/bin/sandbox-exec"
+  run DELEGATE_SNAPSHOT="$repo" -- agy:personal2
+  check "agy snapshot (macOS): inside a Seatbelt profile, writes denied" "$STUB_LOG.sbx" '^\(deny file-write\*\)$'
+  check "agy snapshot (macOS): credential dir unreadable" "$STUB_LOG.sbx" "deny file-read\\* \\(subpath \"$tmp/home/.ssh\"\\)"
+  run DELEGATE_SNAPSHOT="$repo" -- agy:personal
+  if [[ -e $STUB_LOG.agy ]]; then echo "FAIL agy:personal (Keychain login) ran in the macOS box"; fail=1
+  else echo "ok   agy:personal (Keychain login) refused in the macOS box"; fi
+else
 run DELEGATE_SNAPSHOT="$repo" -- agy:personal
 log=$STUB_LOG.bwrap
 check "agy snapshot: inside bwrap, system read-only" "$log" '^--ro-bind$'
 check "agy snapshot: credential dir hidden" "$log" "^$tmp/home/.ssh$"
 check "agy snapshot: snapshot writable" "$log" "^$repo$"
 check "agy snapshot: own login dir bound back" "$log" "^$tmp/home/.gemini$"
+fi
 if [[ $(uname -s) != Darwin ]]; then  # without bwrap agy is refused, not run open
   printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/bwrap"
   run DELEGATE_SNAPSHOT="$repo" -- agy:personal
