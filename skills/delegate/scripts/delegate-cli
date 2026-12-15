@@ -1462,8 +1462,8 @@ def run_one(rundir, i, target, prompt_file, plan):
         return {"target": target, "ok": False, "line": f"FAIL {target}: not on a work machine", "secs": 0}
     if target == b.ANCHOR:  # the floor is checked again as the run starts: a chain step may start late
         for r in b.rows([target], datetime.now(timezone.utc)):
-            if r["verdict"] == "reserved":
-                return {"target": target, "ok": False, "line": f"FAIL {target}: {r['why']}", "secs": 0}
+            if r["verdict"] not in ("ok", "spare", "surge", "hold"):  # reserved, empty or unreadable: fail closed
+                return {"target": target, "ok": False, "line": f"FAIL {target}: {r['why'] or r['verdict']}", "secs": 0}
     if b.TARGETS[target].other:  # another person's account: one run at a time, re-read just before it starts
         # The lock fd is passed down, so it stays held while the child runs even if this process dies.
         shared = b.TARGETS[target].shared
