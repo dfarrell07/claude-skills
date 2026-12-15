@@ -194,6 +194,71 @@ class Sim(unittest.TestCase):
         early = [b.Pool("session 5h", 100, b.H5, now + timedelta(hours=5)), b.Pool("week", 100, b.WEEK, now + timedelta(days=1))]
         self.assertNotEqual(b.judge(ANCHOR, early, now, learned={"on": True})[0], "surge")
 
+    def test_the_providers_exact_seventy_percent_used_is_at_the_floor(self):
+        now = START + timedelta(days=2)
+        week = [b.Pool("week", 30.000000000000004, b.WEEK, now + timedelta(days=5))]  # utilization 0.7 as a float
+        self.assertIn("floor", b.reserved(ANCHOR, week, now))
+
+    def test_a_panel_takes_the_anchor_once_and_only_for_a_family_nobody_else_has(self):
+        w = World(random.Random(7), accounts=(ANCHOR, "codex:personal", "agy-claude:personal"))  # agy-claude is the claude family
+        w.now = START + timedelta(days=1)
+        b.rows = w.rows
+        got, _ = cli.pick("open", 3, w.now)
+        self.assertNotIn(ANCHOR, got, f"the claude family is already there: {got}")
+        w = World(random.Random(7), accounts=(ANCHOR, "codex:personal"))
+        w.now = START + timedelta(days=1)
+        b.rows = w.rows
+        got, _ = cli.pick("open", 3, w.now)
+        self.assertEqual(got.count(ANCHOR), 1, f"one anchor reviewer at most: {got}")
+        w = World(random.Random(7), accounts=(ANCHOR,))
+        w.now = START + timedelta(days=1)
+        b.rows = w.rows
+        got, _ = cli.pick("open", 3, w.now)
+        self.assertEqual(got, [ANCHOR], "alone, once, not three times")
+
+    def test_a_named_anchor_below_its_floor_is_refused_with_exit_3(self):
+        w = World(random.Random(9))
+        w.now = START + timedelta(days=2)
+        w.left[ANCHOR] = 20.0
+        b.rows = w.rows
+        import argparse
+        import contextlib
+        import io
+        a = argparse.Namespace(kind="review", effort=None, group="open", content=None, target=[ANCHOR], diverse=None, write=False,
+                               in_place=False, chain=False, prompt="x", prompt_file=None)
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()) as err:
+            cli.cmd_run(a)
+        self.assertEqual(e.exception.code, 3)
+        self.assertIn("anchor reserve", err.getvalue())
+
+    def test_pick_never_reads_the_anchor_unless_a_baseline_run_has_nothing_else(self):
+        w = World(random.Random(11))
+        w.now = START + timedelta(days=1)
+        asked = []
+
+        def rows(ts, now, *a, **k):
+            asked.extend(ts)
+            return w.rows(ts, now)
+        b.rows = rows
+        import contextlib
+        import io
+        import unittest.mock
+        tiers = [[ANCHOR, "codex:personal"]]
+        with unittest.mock.patch.object(b, "group_tiers", return_value=tiers), unittest.mock.patch.object(b, "here", lambda ts: list(ts)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.cmd_pick(["--kind", "review", "--json"])
+            self.assertNotIn(ANCHOR, asked, "a slow anchor cannot delay a scheduled pick")
+            cli.cmd_pick(["--kind", "review", "--json", "--baseline"])
+            self.assertNotIn(ANCHOR, asked, "another account can serve the baseline, so the anchor is still not read")
+
+    def test_an_anchor_on_a_shared_account_is_reserved_before_its_lapse_rule(self):
+        saved = b.ANCHOR
+        self.addCleanup(setattr, b, "ANCHOR", saved)
+        b.ANCHOR = "claude:personal2"
+        now = START + timedelta(days=6, hours=12)
+        pools = [b.Pool("session 5h", 95, b.H5, now + timedelta(hours=4)), b.Pool("week", 20, b.WEEK, now + timedelta(hours=12))]
+        self.assertEqual(b.judge("claude:personal2", pools, now)[0], "reserved")
+
 
 if __name__ == "__main__":
     unittest.main()

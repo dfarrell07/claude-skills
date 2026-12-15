@@ -421,7 +421,7 @@ def reserved(target, pools, now):
     w = anchor_week(pools, now)
     if w is None:
         return "anchor reserve: no week reading, so no run may take it"
-    if w.left <= ANCHOR_FLOOR:
+    if w.left <= ANCHOR_FLOOR + 1e-6:  # 70% used reads as 30.000000000000004 left
         return (f"anchor reserve: week {w.left:.0f}% left <= the {ANCHOR_FLOOR}% floor kept for sessions and the scheduler, "
                 f"resets in {until(w.reset, now)}")
     return None
@@ -1005,6 +1005,8 @@ def judge(target, pools, now, own=None, learned=None):
         if verdict != "blocked" and target == own:  # the caller runs on the shared account: stricter rule wins
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why
+        if verdict != "blocked" and target != own and (why2 := reserved(target, pools if t.tool == "claude" else mine, now)):
+            return "reserved", r, why2  # an anchor on a shared account: the reserve comes before its lapse rule
         return ("ok" if verdict == "spare" and not t.shared else verdict), r, why
     anchor = target == ANCHOR
     hot = None if target == own or anchor else surge(mine, now, ratio_of(learned, mine),
