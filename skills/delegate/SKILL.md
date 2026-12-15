@@ -76,7 +76,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   whose account hits its limit voids that reading, and a lone picked read-only run that hit its limit, found
   the shared account busy, could not sign in, or found its CLI not installed then moves once to the next candidate
   (`delegate wait` shows `(after <target> quota)`, `busy`, `logged out` or `not installed`; with no other candidate
-  it ends `(no other usable target: use your built-in subagents ...)`); `--target`, `--write`, `--chain` and
+  for open content it ends `(no other usable target: use your built-in subagents ...)`); `--target`, `--write`, `--chain` and
   panels never move. A CLI that is not on PATH reads as `not set up` (with the CLI named), and a probe that says
   nothing for 45 seconds reads as `error: <cli> did not answer in time`, read again by the next run. A Claude
   Code session's own personal account (`~/.claude`, `~/.claude-per2`) is never picked: use the Agent tool for that. A
@@ -104,9 +104,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   until the 1st of next month and the run falls back to Haiku. In that state it takes lookups first, reviews last, and
   no audit.
 - **A work account behind pace** runs at medium effort at most, whatever the kind says (`low` stays). A run on it
-  alone (named, or a picked org-billed account) exits 3 while your own Claude pool is not behind pace: for open
-  content, spawn a built-in subagent (opus for review, sonnet for implementation) instead; personal and internal content
-  is never steered to your own account. A `--diverse` panel still includes it.
+  alone (named, or a picked org-billed account) exits 3 while your own Claude pool is not behind pace, for open
+  content only: spawn a built-in subagent (opus for review, sonnet for implementation) instead. Personal and internal
+  content has no such exit and is never steered to your own account. A `--diverse` panel still includes it.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): for open content use your built-in
   subagents (the Agent tool), which run on your own account and may handle the same data (for personal or internal content
   the message says to handle it only if your own account may hold it, else stop and tell the user); but when your own week is nearly spent (OWN_SCARCE_LEFT)
@@ -115,7 +115,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review panel
   before merging, for second opinions, and for audits. When a panel has to repeat a family (or an account), the repeat
   runs the same kind's model again. When your own Claude pool is well ahead of pace, a `--diverse` panel (not
-  `--write` or `--chain`) says so in its notes: add one built-in subagent reviewer on the other Claude model, from a
+  `--write` or `--chain`; open content only) says so in its notes: add one built-in subagent reviewer on the other Claude model, from a
   pool that would otherwise lapse.
 - **Even drain**: every run, and every panel slot, goes to the usable account with the most spare for the time left
   (best pace first), so accounts drain evenly without naming targets. All limits today are account-wide; if an account
@@ -176,7 +176,7 @@ child (measured 2026-12-02; agy not yet measured), uncached, before it reads any
 total tokens. What it saves is your own context and pool: every token you read stays in your context and is re-read
 (cached, but still counted) on every later turn. Built-in
 subagents (the Agent tool) share your pool and model family but need no handoff: use them for small tasks, for work
-that needs your context, and when `delegate` has no usable target. Use `delegate` for other families (panels) or to
+that needs your context, and (for open content) when `delegate` has no usable target. Use `delegate` for other families (panels) or to
 spare your pool. Pick a subagent's model by the work: haiku for search and lookups, sonnet for routine review, tests
 and implementation chunks (the default the hook picks when none is named), opus only where judgment is the work;
 a fork keeps your model and your whole context, so fork only from a small context.

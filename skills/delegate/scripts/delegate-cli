@@ -96,9 +96,9 @@ Exit 4 from run: a named --target breaks the --content rule: nothing runs and no
   lookup  find or summarize: where X is, what a file does (cheapest model, low effort)
   review  a second opinion or a diff review, the usual case (balanced model, medium effort)
   audit   a security review, hard debugging, release gating (best model, high effort)
-  An org-billed account behind pace on its budget runs at medium effort at most, and a run on it alone exits 3 while the
-  calling Claude session's own pool is not behind pace: for open content, use a built-in subagent (personal or internal
-  content is never steered to your own account). claude:personal2 and codex:personal
+  An org-billed account behind pace on its budget runs at medium effort at most, and for open content a run on it alone exits
+  3 while the calling Claude session's own pool is not behind pace: use a built-in subagent (personal or internal
+  content has no such exit and is never steered to your own account). claude:personal2 and codex:personal
   never take the best tier. claude:work's monthly quota: once Sonnet and Opus are refused it runs Haiku until the
   month resets, so it takes lookups first and no audits. Accounts are picked best pace first, so they drain evenly.
 Targets: agy:personal agy:personal2 agy-claude:personal codex:personal codex:personal2 claude:personal claude:personal2 codex:work
@@ -1542,8 +1542,8 @@ def run_retrying(rundir, i, target, plan):
 def cmd_supervise(rundir):
     with open(f"{rundir}/plan.json") as f:
         plan = json.load(f)
-    tl = plan.get("targets")
-    if (plan.get("group") not in b.CONTENTS or not isinstance(tl, list)
+    tl = plan.get("targets") if isinstance(plan, dict) else None
+    if (not isinstance(plan, dict) or plan.get("group") not in b.CONTENTS or not isinstance(tl, list)
             or any(not isinstance(t, str) or t not in b.TARGETS for t in tl)):
         die("plan.json has a missing or unknown content class or target: nothing started", 4)
     refuse_content(tl, plan["group"])  # a plan that breaks the class starts nothing
