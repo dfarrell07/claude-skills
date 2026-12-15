@@ -2830,6 +2830,16 @@ esac
         self.assertTrue(lock.closed)
         self.assertEqual(reads, [t])
 
+    def test_a_run_admitted_on_a_reset_ends_before_the_reset_expires(self):
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+        why = "shared lapse: week 70% used, a usage reset expires in 2h: use each 5h window down to 5% left [5h left 90%]"
+        with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=now + timedelta(minutes=40)):
+            self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 2400)
+            self.assertEqual(cli.reset_cut(why, 600, "claude:personal2", now), 600)
+            self.assertEqual(cli.reset_cut(why.replace("a usage reset expires in", "resets in"), 3600, "x", now), 3600)
+        with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=None):
+            self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 3600)
+
     def test_a_lapse_run_is_cut_before_the_window_reaches_the_owners_margin(self):
         t = "claude:personal2"
         self.assertEqual(cli.lapse_minutes("shared lapse: x [5h left 13%]"), 5.0)  # (13 - 5) / 1.6
