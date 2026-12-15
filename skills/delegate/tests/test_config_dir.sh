@@ -83,6 +83,25 @@ done
 rc=0; err=$(PATH=$tmp/sys timeout 30 "$tmp/sys/bash" "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-nobin" 2>&1) || rc=$?
 if [[ $rc == 127 && $err == "FAIL codex:work: codex is not installed (not on PATH)" && ! -e $tmp/out-nobin ]]; then
   echo "ok   a missing CLI is named, not a failed run"; else echo "FAIL missing CLI: rc=$rc $err"; fail=1; fi
+# Stock macOS has no `timeout`: Homebrew's `gtimeout` serves, and with neither the run is a local install fault (no
+# other account would fare better), not a failed run of the CLI.
+printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho call >>"$STUB_LOG.codex"; exit 1\n' >"$tmp/sys/codex"
+chmod +x "$tmp/sys/codex"
+# A wrapper, not a symlink: Rust coreutils (uutils) rejects being invoked through argv[0]=gtimeout.
+rm "$tmp/sys/timeout"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v timeout)" >"$tmp/sys/gtimeout"
+chmod +x "$tmp/sys/gtimeout"
+: >"$STUB_LOG.codex"
+rc=0; err=$(timeout 30 env PATH="$tmp/sys" "$tmp/sys/bash" "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-gto" 2>&1) || rc=$?
+if [[ $rc == 1 && $(grep -c call "$STUB_LOG.codex") -ge 1 && $err != *"command not found"* ]]; then
+  echo "ok   gtimeout stands in for a missing timeout"; else echo "FAIL gtimeout: rc=$rc $err"; fail=1; fi
+rm "$tmp/sys/gtimeout"
+: >"$STUB_LOG.codex"
+rc=0; err=$(timeout 30 env PATH="$tmp/sys" "$tmp/sys/bash" "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-noto" 2>&1) || rc=$?
+if [[ $rc == 2 && $err == "FAIL codex:work: local install fault: GNU timeout is not on PATH"* && ! -s $STUB_LOG.codex &&
+      ! -e $tmp/out-noto ]]; then
+  echo "ok   no timeout at all is an install fault"; else echo "FAIL no timeout: rc=$rc $err"; fail=1; fi
+rm "$tmp/sys/codex"
 # Nothing of the caller's session reaches a child (messaging token, session ids, account, backend, markers), the
 # child cannot delegate again, and a shared account is never started outside `delegate run`.
 cat >"$tmp/bin/codex" <<'STUB'

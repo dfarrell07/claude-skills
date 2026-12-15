@@ -126,6 +126,10 @@ export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
 export GIT_CONFIG_PARAMETERS="'commit.gpgsign=false' 'tag.gpgsign=false'"
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || install_fault "$here/nodelegate/delegate missing or not executable"
+# GNU timeout bounds every run. Stock macOS has none, and Homebrew's coreutils names it gtimeout unless its gnubin is on
+# PATH (a scheduled job's PATH often lacks it). Without either no target can run here.
+timeout_bin=$(command -v timeout || command -v gtimeout) ||
+  install_fault "GNU timeout is not on PATH (on macOS: brew install coreutils, which provides gtimeout)"
 export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
 [[ -z $ghsock ]] || export DELEGATE_GH_SPOOL=$ghsock PATH=$here/ghshim:$PATH
 unset DELEGATE_SHARED_OK DELEGATE_TIER
@@ -172,7 +176,7 @@ tpid=''
 trap '{ [[ -z $tpid ]] || { kill -TERM "$tpid" 2>/dev/null; wait "$tpid"; }; } || true; exit 143' TERM HUP
 run() {
   local t0=$SECONDS rc=0
-  timeout -k "$kill_grace" "$timeout_s" "$@" & tpid=$!
+  "$timeout_bin" -k "$kill_grace" "$timeout_s" "$@" & tpid=$!
   wait "$tpid" || rc=$?; tpid=''
   # `timeout` exits 124, or 137 when it had to KILL a tool that ignored its TERM: both are a timeout.
   ((rc != 137 || SECONDS - t0 < timeout_s)) || rc=124
