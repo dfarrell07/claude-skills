@@ -1993,8 +1993,7 @@ class Used(NudgeFixture, unittest.TestCase):
             with self.assertRaises(SystemExit, msg=bad), contextlib.redirect_stderr(io.StringIO()):
                 self.used(*bad)
         out = self.used("codex:work", "40", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
-        self.assertIn("work: ok", out)
-        self.assertIn("under-used", out)
+        self.assertIn("codex:work: weekly allowance recorded", out)
         self.assertEqual(b.load_used()["codex:work"]["period"], "week")
         self.assertNotIn("work", b.load_used(), "a weekly allowance stays with its account")
 

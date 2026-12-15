@@ -158,7 +158,7 @@ fi
 # An audit on claude:work (monthly quota) never falls to Haiku, spent or not: a cheap model is no audit. Without a
 # better model left, the run fails and says why, and `delegate run` keeps the account out of audits (models.py). The
 # budget's lowest-tier phase overrides that: both work accounts then run Haiku only, whatever the kind.
-if [[ $target == claude:work && $tier == top && -z $model && -z $workcap ]]; then
+if [[ $target == claude:work && $tier == top && -z $model && $workcap != cheap ]]; then
   better=(); for m in "${models[@]}"; do [[ $m == haiku ]] || better+=("$m"); done
   [[ ${#better[@]} -gt 0 ]] || { echo "FAIL $target: its monthly quota is spent: no model fit for an audit is left" >&2; exit 1; }
   models=("${better[@]}")
