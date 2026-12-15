@@ -1862,6 +1862,14 @@ class Advice(unittest.TestCase):
         self.assertGreater(a["urgency"], 0.6)
         self.assertEqual((a["prefer_kind"], a["long_prompts"]), ("audit", True))
 
+    def test_another_persons_agy_week_nobody_has_started_gets_a_run_but_not_a_started_or_own_one(self):
+        a = cli.account_advice(self.week_row("agy:personal2", "ok", 0, 7), NOW)
+        self.assertEqual(a["runs_now"], 1)
+        self.assertGreater(a["urgency"], 0)
+        self.assertEqual(cli.account_advice(self.week_row("agy:personal2", "ok", 5, 6.9), NOW)["runs_now"], 0)  # started, on plan
+        self.assertEqual(cli.account_advice(self.week_row("agy:personal", "ok", 0, 7), NOW)["runs_now"], 0)  # its own
+        self.assertEqual(cli.account_advice(self.week_row("agy:personal2", "blocked", 0, 7), NOW)["runs_now"], 0)
+
     def test_an_account_on_plan_or_held_gets_no_runs_and_no_urgency(self):
         line = b.total_line(5 / 7)
         a = cli.account_advice(self.week_row("codex:personal", "ok", line, 2), NOW)

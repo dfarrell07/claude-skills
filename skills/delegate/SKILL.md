@@ -162,7 +162,11 @@ checkouts) except credential directories (Claude, shell and Read tool: `~/.ssh`,
 Gemini config dirs and the like; Codex's own sandbox cannot hide them). agy has no sandbox of its own, so in a snapshot it runs
 inside bubblewrap (read-only system, writes only the snapshot, scratch and its own login dir; credential dirs, `/tmp` and the
 runtime dir with its D-Bus, agent, tmux and container sockets are hidden; the network and X11 stay) and is not picked where there
-is none, as on macOS (and an explicit `--target agy:...` is refused, without marking the account unusable). So git (log,
+is none (an explicit `--target agy:...` is refused, without marking the account unusable). On macOS the same box is a Seatbelt
+profile under `sandbox-exec` (`scripts/seatbelt.py`: writes only the snapshot, scratch, its login dir and system temp; credential
+dirs and the Keychain unreadable; unix sockets under the home and temp dirs refused). Probe agy:personal2 by hand only through
+delegate (`delegate tokens`): on a Mac a bare `agy` call reads the shared Keychain login, i.e. personal's numbers, whatever
+`--gemini_dir` says; delegate sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` for it. So git (log,
 diff, show, blame, fetch, branch, commit with `-s`), builds and tests all run.
 `git worktree add` is refused inside Claude's sandbox: a second checkout is `git clone -q . $TMPDIR/co` (shared objects). `gh`
 reads (`pr view/diff/list/checks`, `issue view/list`,

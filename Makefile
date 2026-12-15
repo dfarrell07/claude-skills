@@ -81,8 +81,10 @@ delegate-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_limits.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_resets.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_report.py
+	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_seatbelt.py
 	@bash skills/delegate/tests/test_config_dir.sh
 	@bash skills/delegate/tests/test_sandbox.sh
+	@bash skills/delegate/tests/test_seatbelt.sh
 
 private-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I private/test_private.py

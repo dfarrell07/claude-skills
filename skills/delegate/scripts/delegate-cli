@@ -872,7 +872,7 @@ def cmd_run(a):
     if not prompt.strip():
         die("empty prompt")
     now = datetime.now(timezone.utc)
-    # agy has no read-only mode, and in a snapshot it runs only inside bubblewrap (delegate.sh): neither leaves it unusable.
+    # agy has no read-only mode, and in a snapshot it runs only inside bubblewrap or sandbox-exec (delegate.sh): neither leaves it unusable.
     no_box = not a.in_place and not box_usable()
     exclude_agy = (a.in_place and not a.write) or no_box
     notes = []
@@ -882,7 +882,7 @@ def cmd_run(a):
             if t not in b.TARGETS:
                 die(f"unknown target {t}; use one of {', '.join(b.TARGETS)}")
             if exclude_agy and b.TARGETS[t].tool == "agy":
-                die("agy needs bubblewrap in a snapshot, and it is not usable here; name another target" if no_box
+                die("agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here; name another target" if no_box
                     else "agy cannot run read-only; drop --in-place, or add --write")
             if t == b.caller()[1]:
                 die(f"{t} is this session's own account: {builtin_fallback()}")
@@ -1033,7 +1033,7 @@ def why_none(group, now, exclude_agy, exclude_shared, no_box=False):
         if t == own:
             left[t] = "this session's own account"
         elif exclude_agy and b.TARGETS[t].tool == "agy":
-            left[t] = "agy needs bubblewrap in a snapshot, and it is not usable here" if no_box else "agy has no read-only mode"
+            left[t] = "agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here" if no_box else "agy has no read-only mode"
         elif exclude_shared and b.TARGETS[t].other:
             left[t] = "another person's account: not for --write or content not confirmed yours"
         elif b.unmade(t):
@@ -1299,7 +1299,7 @@ def where_lines(now):
                 extra.append(t + " (this session's own account)")
                 continue
             if b.TARGETS[t].tool == "agy" and not box_usable():  # a snapshot run needs it, and a read-only run has no other way
-                extra.append(t + " (agy needs bubblewrap, not usable here: only --in-place --write)")
+                extra.append(t + " (agy needs bubblewrap (sandbox-exec on macOS), not usable here: only --in-place --write)")
                 continue
             held = cache.get(t, {}).get("hold_until", 0) > stamp
             if t in b.LOCAL and not held:  # this session's own settings decide it: checked now, locally (no request)
@@ -1342,12 +1342,15 @@ LOGIN_TEXT = re.compile(r"login prompt|not logged in|authentication required|rea
 
 
 def box_usable():
-    """Whether agy can be confined in a snapshot run: bubblewrap works here (as delegate.sh checks)."""
-    if not shutil.which("bwrap"):
+    """Whether agy can be confined in a snapshot run: bubblewrap (Linux) or sandbox-exec (macOS) works here, as delegate.sh checks."""
+    mac = sys.platform == "darwin"  # no bubblewrap there: sandbox-exec (a Seatbelt profile, seatbelt.py) is the box
+    tool = "sandbox-exec" if mac else "bwrap"
+    if not shutil.which(tool):
         return False
     try:
-        return subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-user", "true"], capture_output=True,
-                              timeout=10).returncode == 0
+        probe = ["sandbox-exec", "-p", "(version 1)(allow default)", "true"] if mac else \
+            ["bwrap", "--ro-bind", "/", "/", "--unshare-user", "true"]
+        return subprocess.run(probe, capture_output=True, timeout=10).returncode == 0
     except subprocess.TimeoutExpired:
         return False
 
@@ -1360,7 +1363,7 @@ def record_unusable(results, now):
     for r in results:
         if r["ok"] or r["target"] not in b.TARGETS:
             continue
-        if r["line"].startswith("unsupported: ") and "needs bubblewrap" in r["line"]:  # a refusal of this run's mode, not a sign the account cannot be used
+        if r["line"].startswith("unsupported: ") and re.search(r"needs (bubblewrap|sandbox-exec)", r["line"]):  # a refusal of this run's mode, not a sign the account cannot be used
             continue
         if r["line"].startswith(("signin failed: ", "unsupported: ")):
             t = b.TARGETS[r["target"]]
@@ -1885,6 +1888,7 @@ def cmd_models(argv):
             print(f"First run: {t} {md} {datetime.fromtimestamp(f['at']):%Y-%m-%d} {f['outcome']}")
 
 
+UNSTARTED_OTHER_BEHIND = 10  # percent of a week an owner's never-started agy account counts as behind: one run at a time
 ADVICE_SURGE_RUNS = knob("ADVICE_SURGE_RUNS", 3, 1, 8,
     "runs at once `delegate advice` suggests on one of your own accounts that is surging")
 
@@ -2067,6 +2071,9 @@ def account_advice(row, now):
     nexts = [p.reset for p in ([] if isinstance(pools, str) else pools) if p.reset and p.reset > now] + ([rec] if rec and rec > now else [])
     if not plans and v == "ok" and r and r > 1.1:  # a recorded weekly figure (no pools): the pace says how far behind
         behind = min(30.0, (r - 1) * 30)
+    if not behind and v in ("ok", "spare") and b.TARGETS[t].other and not b.TARGETS[t].shared and any(
+            b.unstarted(p, now) for p in weeks):  # another person's agy week that has never been used: nothing was ever sent
+        behind = UNSTARTED_OTHER_BEHIND  # its clock runs from the first run, so each idle day is quota never used
     urgency = round(min(1.0, behind / 30) * (1 + (1 - min(days, 7) / 7)) / 2, 2) if behind else 0.0
     lapse = row["why"].startswith("shared lapse")
     if b.TARGETS[t].shared:
