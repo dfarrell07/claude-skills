@@ -37,7 +37,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       billed per token, work accounts 2 runs at most), account, pace (1.00 spends what is left exactly by
       the reset; above 1, spare that lapses; below 1, would run out early) and the pool that decides;
       indented lines give each pool's percent left and its reset. The output opens with a full legend.
-  delegate used [TARGET PERCENT [--week] [--resets YYYY-MM-DD] | TARGET --clear]
+  delegate used [TARGET PERCENT [--week] [--resets YYYY-MM-DD] [--source NAME] | TARGET --clear | [TARGET] --json]
       Org-billed accounts report no usage: record the percent of this month's budget used (default reset: the 1st
       of next month). Used faster than the month passes, the account is on hold and personal accounts go first.
       A weekly allowance (ChatGPT work Codex): add --week and --resets (its reset day); it is paced on the same
@@ -2134,13 +2134,30 @@ def cmd_used(argv):
     p.add_argument("--resets")
     p.add_argument("--week", action="store_true")
     p.add_argument("--clear", action="store_true")
+    p.add_argument("--json", action="store_true", help="with no percent: list the figures as JSON")
+    p.add_argument("--source", help="name of the scheduled reader that took this figure (shown instead of 'recorded figure')")
     a = p.parse_args(argv)
     now = datetime.now(timezone.utc)
     if a.resets and a.percent is None:
         die("--resets goes with a percent")
+    if a.source and (a.percent is None or not re.fullmatch(r"[\w.:-]{1,40}", a.source)):
+        die("--source goes with a percent and is a short name (letters, digits, . : _ -)")
     if a.clear and (not a.target or a.percent is not None):
         die("--clear takes a target and no percent")
+    if a.json and (a.percent is not None or a.clear):
+        die("--json lists figures: give no percent and no --clear")
     if not a.target or (a.percent is None and not a.clear):
+        if a.json:
+            rows = []
+            for t in [a.target] if a.target else sorted(METERED_TARGETS):
+                got, e = b.recorded(t, now), b.load_used().get(t) or {}
+                rows.append({"target": t, "percent": e.get("used") if got else None,
+                             "at": datetime.fromtimestamp(e["at"], timezone.utc).isoformat() if got else None,
+                             "reset": datetime.fromtimestamp(e["reset"], timezone.utc).isoformat() if got else None,
+                             "period": (e.get("period") or "month") if got else None,
+                             "source": e.get("source") if got else None, "verdict": got[0] if got else None})
+            print(json.dumps(rows, indent=2))
+            return
         for t in [a.target] if a.target else sorted(METERED_TARGETS):
             got = b.recorded(t, now)
             print(f"{t}: {f'{got[0]}, {got[2]}' if got else 'no figure for this month'}")
@@ -2165,6 +2182,8 @@ def cmd_used(argv):
         if not a.week and (reset <= now or b.month_before(reset.astimezone()) > now):  # the month that ends then must be running
             die("--resets must be a date within the next month")
     entry = {"used": int(a.percent.rstrip("%")), "at": now.timestamp(), "reset": reset.timestamp()}
+    if a.source:
+        entry["source"] = a.source
     b.save_used(a.target, {**entry, "period": "week"} if a.week else entry)
     verdict, r, why = b.recorded(a.target, now)
     print(f"{a.target}: {verdict}{f', pace {r:.2f}' if r is not None else ''}, {why}; resets {reset:%Y-%m-%d}")
