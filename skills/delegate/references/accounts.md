@@ -66,13 +66,16 @@ protection of other people's accounts and of the caller's own scarce week, below
 ## The anchor reserve (claude:personal)
 
 `claude:personal` is the account the sessions and the scheduler run on, so it must be the last account to run out. Delegate
-never spends its week below `ANCHOR_FLOOR` (30%, a knob; `DELEGATE_ANCHOR` names another account): at or below it, or
-with no readable week, its verdict is `reserved` and no run takes it. Above the floor it is the last tier: every other
-allowed account with room, held ones included, goes first; it never surges, never takes a first-tier slot, and is not read
-at all while another account can serve. A panel uses it only for a model family nobody else has. Its 5h windows keep the
-stricter floors of a session's own account. An exhausted or unreadable anchor changes nothing about what the other
-accounts can do: `run` and `pick` never wait on it. A named `--target claude:personal` still goes through (the caller's
-call). `budget` and `advice --json` show the floor and the room above it.
+never starts a run on it with its week at or below `ANCHOR_FLOOR` (30%, a knob; `DELEGATE_ANCHOR` names another account),
+or with no readable week: its verdict is `reserved`, and a named `--target claude:personal` is refused too (exit 3). A run
+that is already going is not cut off, and the floor is checked when a run or a chain's step starts, so the margin covers
+what a session spends meanwhile. Above the floor it is the last tier: every other allowed account with room goes first; it
+never surges, never takes a first-tier slot, and `pick` (the scheduler's) does not read it at all unless `--baseline` has no
+other account. A panel takes it once at most, and only for a model family nobody else has. `advice` never asks for work on
+it. An exhausted or unreadable anchor changes nothing about what the other accounts can do. `budget` and `advice --json`
+show the floor and the room above it. An automatic `run` that finds no other account may read the anchor with one tiny
+request; that read is how it learns whether the anchor is reserved. The session's own nudge about its own pool near
+its reset is about its own work and is not governed by the floor.
 
 ## Surge (use it or lose it)
 

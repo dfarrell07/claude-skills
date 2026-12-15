@@ -458,6 +458,8 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
         if not tier:
             continue
         n = diverse and want - len(picked)
+        if n and tier == [b.ANCHOR]:  # the anchor is one reviewer at most, and only for a family nobody else has
+            n = 1
         if n and held and i < len(tiers) - 1:  # one moved down: no repeats while a later tier may add an account
             n = min(n, len(tier))
         got, more = pick_tier(tier, n, now, exclude_agy, exclude_shared,
@@ -471,6 +473,8 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
                 (repeats if b.TARGETS[t].family in fams else kept).append(t)
                 fams.add(b.TARGETS[t].family)
             got = kept
+        if diverse and tier == [b.ANCHOR]:
+            got = [t for t in got if b.TARGETS[t].family not in {b.TARGETS[x].family for x in picked}]
         picked += got
         notes += [n for n in more if n not in notes and not n.startswith("fewer model families")]
         if len(picked) >= want:
@@ -898,6 +902,8 @@ def cmd_run(a):
             if r["verdict"].startswith(("logged out", "not set up")):  # quota-blocked is the caller's call; this isn't
                 die(f"{r['target']} can't run here: {r['verdict']}. "
                     + no_target_advice(a.group), 3)
+            if r["verdict"] == "reserved":  # the anchor's floor is not the caller's call: sessions and the scheduler live on it
+                die(f"{r['target']} not started: {r['why']}. " + no_target_advice(a.group), 3)
         targets = [t for t in a.target if t not in spilled]
         if not targets:  # every named account is refused: another person's account with room serves instead
             first = next(iter(spilled))
@@ -1936,6 +1942,8 @@ def cmd_pick(argv):
     skip_other = a.own_only
     tiers = [[x for x in b.here(t) if x and not left_out(x, None, False, skip_other, ())
               and (not a.family or a.family in (b.TARGETS[x].tool, pair_of(x)))] for t in b.group_tiers(group)]
+    anchor_here = any(b.ANCHOR in t for t in tiers)  # never asked for filler, and not even read unless a baseline needs it
+    tiers = [[x for x in t if x != b.ANCHOR] for t in tiers]
     names = ["accounts"]
 
     def advised(i, t):
@@ -1957,8 +1965,10 @@ def cmd_pick(argv):
         cands = [x for x in flat if x["verdict"] in ("ok", "spare", "surge", "metered", "hold")
                  and (not b.TARGETS[x["target"]].other or x["verdict"] in ("ok", "spare", "surge"))  # never past a shared hold
                  and not (b.TARGETS[x["target"]].other and not x["runs_now"])]  # held, or all its runs already going
+        if not cands and anchor_here:  # last resort: the anchor, read only now, and never below its floor
+            cands = [x for t in [advised(0, [b.ANCHOR])] for x in t if x["verdict"] in ("ok", "spare")]
         if cands:
-            baseline = min(cands, key=lambda x: (x["target"] == b.ANCHOR, b.RANK[x["verdict"]], -x["urgency"]))  # the anchor last
+            baseline = min(cands, key=lambda x: (b.RANK[x["verdict"]], -x["urgency"]))
             got = {**baseline, "runs_now": 1}
     clicks = [{"target": x["target"], "pair": x["pair"], **c} for x in flat for c in x["clicks"]]
     if got:
