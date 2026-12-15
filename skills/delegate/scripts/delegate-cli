@@ -2092,7 +2092,7 @@ def account_advice(row, now):
     if not plans and v == "ok" and r and r > 1.1:  # a recorded weekly figure (no pools): the pace says how far behind
         behind = min(30.0, (r - 1) * 30)
     if not behind and v in ("ok", "spare") and b.TARGETS[t].tool == "agy" and b.TARGETS[t].other and not b.TARGETS[t].shared and any(
-            b.unstarted(p, now) for p in weeks):  # another person's agy week that has never been used: nothing was ever sent
+            b.unstarted(p, now) for p in weeks if b.routed("agy", p, b.TARGETS[t].family)):  # another person's agy week that has never been used: nothing was ever sent
         behind = UNSTARTED_OTHER_BEHIND  # its clock runs from the first run, so each idle day is quota never used
     urgency = round(min(1.0, behind / 30) * (1 + (1 - min(days, 7) / 7)) / 2, 2) if behind else 0.0
     lapse = row["why"].startswith("shared lapse")
