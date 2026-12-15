@@ -79,7 +79,8 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate group [--dir D] [--strict]         (a stub for old launchers: prints personal, exits 0; --group no longer routes)
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 0 all ok, 1 some failed, 124 still running)
   delegate status <dir>                      (never blocks; same exit codes)
-Exit 3 from run: no usable target: use your built-in subagents (unless it says your own week is nearly used up).
+Exit 3 from run: no usable target: for open content use your built-in subagents (unless it says your own week is nearly
+  used up); for personal or internal content the message says what to do. Exit 1: a named account refused and no spill took it.
 Exit 4 from run: a named --target breaks the --content rule: nothing runs and nothing falls back.
 
 --content personal|internal|open (run, pick; default open, or $DELEGATE_CONTENT): the one data rule. personal (personal or
@@ -368,7 +369,7 @@ def spill_pick(group, now, exclude_agy, guessed, effort, kind, refused):
 def resolve_content(asked):
     """-> the content class of a run: --content, else $DELEGATE_CONTENT, else open. It is the one routing rule left:
     personal content never runs on a work account, internal content only on one (b.content_ok)."""
-    got = asked or os.environ.get("DELEGATE_CONTENT") or "open"
+    got = asked if asked is not None else (os.environ.get("DELEGATE_CONTENT") or "open")  # an explicit empty value is unknown
     if got not in b.CONTENTS:
         die(f"--content is one of {', '.join(b.CONTENTS)} (got {got!r})")
     return got
@@ -459,7 +460,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
         got, more = pick_tier(tier, n, now, exclude_agy, exclude_shared,
                               avoid={b.TARGETS[t].family for t in picked}, skip=skip,
                               allow_hold=not any(n.endswith(": one run only") for n in notes),  # one hold per call
-                              first=hot)
+                              first=hot, group=group)
         picked += got
         notes += [n for n in more if n not in notes and not n.startswith("fewer model families")]
         if len(picked) >= want:
@@ -470,7 +471,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
 
 
 def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, avoid=(), allow_hold=True, first=(),
-              skip=()):
+              skip=(), group="open"):
     """-> ([targets], [notes]) from one tier. Best first; a shared account only after a fresh read says its owner has
     room, and at most once; a `hold` target at most once and only when nothing better fills the slot. `avoid`: model
     families an earlier tier already has, tried last. `first`: first_tier's targets, ahead of the rest. `skip`: not these."""
@@ -491,7 +492,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
 
     cands = [r for r in b.rows([t for t in b.here(targets) if not left_out(t, own, exclude_agy, exclude_shared, skip)],
                                now) if candidate(r)]
-    if own:
+    if own and b.content_ok(own, group):  # a class that excludes the own account must not point the caller at it
         notes.append(f"skipped {own}: this session's own account (use the Agent tool for that)")
     checked = {}
 
@@ -1013,8 +1014,9 @@ def no_target_advice(group, now=None):
     other = ""
     now = now or datetime.now(timezone.utc)
     if group != "open":
-        return (f"This is {group} content: delegate runs it on no other account. Do it in this session, or use a built-in "
-                f"subagent only if your own account may hold {group} content.")
+        return (f"This is {group} content: delegate runs it on no other account. Handle it in this session (a built-in "
+                f"subagent runs on the same account) only if that account may hold {group} content; otherwise stop and "
+                f"tell the user.")
     if own_scarce(now):
         text = builtin_fallback(now)
         return f"{text[:1].upper()}{text[1:]}.{other}"
@@ -1539,8 +1541,9 @@ def run_retrying(rundir, i, target, plan):
 def cmd_supervise(rundir):
     with open(f"{rundir}/plan.json") as f:
         plan = json.load(f)
-    refuse_content([t for t in plan.get("targets", ()) if t in b.TARGETS], plan.get("group") if plan.get("group") in b.CONTENTS
-                   else "unknown")  # a plan with a missing or unknown class starts nothing
+    if plan.get("group") not in b.CONTENTS or any(t not in b.TARGETS for t in plan.get("targets", ())):
+        die("plan.json has a missing or unknown content class or target: nothing started", 4)
+    refuse_content(plan.get("targets", ()), plan["group"])  # a plan that breaks the class starts nothing
     targets = plan["targets"]
     results = {}
 
@@ -2033,6 +2036,8 @@ def cmd_advice(argv):
     content = None
     if len(rest) == 2 and rest[0] == "--content":
         content, rest = rest[1], []
+    elif len(rest) == 1 and rest[0].startswith("--content="):
+        content, rest = rest[0].partition("=")[2], []
     if rest:
         die("usage: delegate advice [--content personal|internal|open] [--json]")
     now = datetime.now(timezone.utc)

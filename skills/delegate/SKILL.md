@@ -106,8 +106,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
 - **A work account behind pace** runs at medium effort at most, whatever the kind says (`low` stays). A run on it
   alone (named, or a picked org-billed account) exits 3 while your own Claude pool is not behind pace: spawn a
   built-in subagent (opus for review, sonnet for implementation) instead. A `--diverse` panel still includes it.
-- **Nothing usable** (exit 3; `delegate where` shows it beforehand): use your built-in subagents (the Agent tool),
-  which run on your own account and may handle the same data; but when your own week is nearly spent (OWN_SCARCE_LEFT)
+- **Nothing usable** (exit 3; `delegate where` shows it beforehand): for open content use your built-in
+  subagents (the Agent tool), which run on your own account and may handle the same data (for personal or internal content
+  the message says to handle it only if your own account may hold it, else stop and tell the user); but when your own week is nearly spent (OWN_SCARCE_LEFT)
   do the smallest part yourself or defer the rest. Don't retry.
 - **`--diverse N`** takes N targets from different model families (gemini, gpt, claude), filling families other than
   the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review panel

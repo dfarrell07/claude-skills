@@ -292,11 +292,21 @@ class Pick(unittest.TestCase):
         self.assertIsNone(cli.own_instead("claude:work", False, NOW, "personal"))
         self.assertIsNone(cli.own_spare(NOW, "internal"))
 
+    def test_a_class_that_excludes_the_own_account_does_not_point_the_caller_at_it(self):
+        b.caller = lambda: ("claude", "claude:personal")
+        self.readings([row("codex:work", "metered", None), row("claude:work", "metered", None), row("claude:personal")])
+        notes = cli.pick("internal", 0, NOW)[1]
+        self.assertFalse(any("this session's own account" in n for n in notes), notes)
+        notes = cli.pick("open", 0, NOW)[1]
+        self.assertTrue(any("this session's own account" in n for n in notes), notes)
+        self.assertIn("stop and tell the user", cli.no_target_advice("internal", NOW))
+
     def test_the_supervisor_refuses_a_plan_that_breaks_the_class(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         for plan in ({"targets": ["codex:work"], "group": "personal"}, {"targets": ["agy:personal"], "group": "internal"},
-                     {"targets": ["codex:work"]}, {"targets": ["codex:work"], "group": "persnal"}):
+                     {"targets": ["codex:work"]}, {"targets": ["codex:work"], "group": "persnal"},
+                     {"targets": ["bogus:acct"], "group": "open"}, {"targets": [], "group": "persnal"}, {"targets": []}):
             with open(f"{d}/plan.json", "w") as f:
                 json.dump(plan, f)
             with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()):
@@ -1913,6 +1923,13 @@ class Refusals(unittest.TestCase):
         self.assertEqual(p.returncode, 2, "an unknown class is refused, not read as open")
         p = self.run_cli("run", "--content", "persnal", "--kind", "review", "--prompt", "x", env=env)
         self.assertEqual(p.returncode, 2)
+
+    def test_an_explicit_empty_class_is_unknown_not_open(self):
+        env = self.content_env()
+        for args in (("advice", "--content", ""), ("pick", "--content", ""), ("run", "--content", "", "--prompt", "x")):
+            self.assertEqual(self.run_cli(*args, env=env).returncode, 2, args)
+        p = self.run_cli("advice", "--content=internal", env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_the_classes_split_the_targets_by_their_account(self):
         for t in b.group_targets("personal"):
