@@ -143,9 +143,22 @@ if [[ -z $model && ( -z $shared || ( $tool == claude && -n $tier ) ) && ( $tool 
 fi
 unset DELEGATE_SHARED_LAPSE  # (taken into $lapse above; the model CLI is not told)
 if [[ -n $model ]]; then models=("$model"); else read -ra models <<<"$dmodels"; effort=${effort:-${deffort:-}}; fi
+# The shared work budget's phase may limit a work account's model tier (budget.work_tier_cap). Whatever chose the models
+# (the tier chain, the static list, DELEGATE_MODEL), any above the limit are dropped: nothing left fails the run, and a
+# dearer model is never tried. When the phase cannot be read the run fails too.
+workcap=''
+if [[ $target == *:work ]]; then
+  workcap=$(python3 -I "$here/models.py" --work-cap "$target" 2>/dev/null) || { echo "FAIL $target: cannot read the work budget phase" >&2; exit 1; }
+  if [[ -n $workcap ]]; then
+    allowed=$(python3 -I "$here/models.py" --work-allow "$target" "${models[@]}" 2>/dev/null) || allowed=''
+    read -ra models <<<"$allowed"
+    [[ ${#models[@]} -gt 0 ]] || { echo "FAIL $target: no model within the work budget's $workcap tier limit" >&2; exit 1; }
+  fi
+fi
 # An audit on claude:work (monthly quota) never falls to Haiku, spent or not: a cheap model is no audit. Without a
-# better model left, the run fails and says why, and `delegate run` keeps the account out of audits (models.py).
-if [[ $target == claude:work && $tier == top && -z $model ]]; then
+# better model left, the run fails and says why, and `delegate run` keeps the account out of audits (models.py). The
+# budget's lowest-tier phase overrides that: both work accounts then run Haiku only, whatever the kind.
+if [[ $target == claude:work && $tier == top && -z $model && -z $workcap ]]; then
   better=(); for m in "${models[@]}"; do [[ $m == haiku ]] || better+=("$m"); done
   [[ ${#better[@]} -gt 0 ]] || { echo "FAIL $target: its monthly quota is spent: no model fit for an audit is left" >&2; exit 1; }
   models=("${better[@]}")

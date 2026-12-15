@@ -331,6 +331,23 @@ def tier_chain(target, tier, fallbacks=(), now=None):
     return live or chain[-1:]  # never nothing to try: the lowest tier is tried even when refused
 
 
+def model_tier(target, model):
+    """The tier a model belongs to on a work account: Claude by alias or id, Codex by its name (luna, sol, else the
+    flagship). Anything unrecognised counts as top, so a limit never lets an unknown model through."""
+    if target.startswith("claude:"):
+        low = model.lower()
+        return next((t for t, alias in CLAUDE_TIER.items() if alias in low), "top")
+    found = CODEX_TIER.match(model)
+    named = {v: k for k, v in CODEX_NAME.items()}
+    return named.get(found.group(2), "top") if found else "top"
+
+
+def work_allow(target, models):
+    """The models that fit the work budget's tier limit on this account (all of them without one)."""
+    cap = budget.work_tier_cap(target)
+    return list(models) if not cap else [x for x in models if TIERS.index(model_tier(target, x)) <= TIERS.index(cap)]
+
+
 def quota_spent(target, now=None, tier="balanced"):
     """True for a monthly-quota account (claude:work) whose `tier` model is refused until the month ends, so only
     its cheapest still answers: it must not take work that needs more. Reviews ask for the balanced model, audits
@@ -413,6 +430,10 @@ def main(argv):
             print(" ".join(tier_chain(argv[2], argv[1], argv[3:])))
         except (OSError, ValueError):
             print(" ".join(argv[3:]))
+    elif argv[:1] == ["--work-cap"] and len(argv) == 2:
+        print(budget.work_tier_cap(argv[1]) or "")
+    elif argv[:1] == ["--work-allow"] and len(argv) >= 2:
+        print(" ".join(work_allow(argv[1], argv[2:])))
     elif argv == ["--new"]:
         for target, ms in fresh_news().items():
             print(f"{target}: {' '.join(ms)}")

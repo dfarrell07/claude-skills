@@ -1236,6 +1236,24 @@ class WorkPool(unittest.TestCase):
         self.assertEqual(b.work_phase(self.now), 2)
         self.assertEqual(b.work_phase(self.reset + timedelta(seconds=1)), 1, "a new month, a new budget")
 
+    def test_a_read_quota_does_not_lift_the_pools_hold(self):
+        self.spend(1900)  # 95% spent early in the month: behind pace
+        held = b.recorded("claude:work", self.now)
+        self.assertEqual(held[0], "hold")
+        pools = [b.Pool("week", 90, b.WEEK, self.now + timedelta(days=5))]
+        self.assertEqual(b.judge("codex:work", pools, self.now)[0], "hold")
+        self.assertNotEqual(b.judge("codex:personal", pools, self.now)[0], "hold")
+
+    def test_a_config_with_an_infinite_budget_or_a_non_object_phase_map_warns_and_keeps_the_defaults(self):
+        for text in ('{"budget_usd": 1e999}', '{"phases": []}', '{"budget_usd": 1e9}'):
+            b.WORK_POOL_FILE = os.path.join(self.d, "w.json")
+            with open(b.WORK_POOL_FILE, "w") as f:
+                f.write(text)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(b.work_config(), b.WORK_DEFAULT, text)
+            self.assertIn("ignored", err.getvalue(), text)
+
     def test_one_pool_is_paced_once_and_holds_both_accounts_together(self):
         self.spend(1200)  # 60% used early in the month
         self.assertEqual(b.recorded("codex:work", self.now)[0], b.recorded("claude:work", self.now)[0])

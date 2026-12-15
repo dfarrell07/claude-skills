@@ -1948,6 +1948,35 @@ class Used(NudgeFixture, unittest.TestCase):
         self.used("claude:work", "--clear")
         self.assertEqual(b.load_used(), {})
 
+    def test_a_weekly_figure_never_replaces_or_masks_the_monthly_budget(self):
+        self.used("work", "--spent", "2000", "--budget", "2000", "--claude", "300", "--codex", "1700")
+        self.used("codex:work", "5", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
+        row = json.loads(self.used("--json"))[0]
+        self.assertEqual((row["phase"], row["spent_usd"], row["claude_usd"], row["period"]), (2, 2000.0, 300.0, "month"))
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.used("work", "5", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
+        past = self.now - timedelta(days=1)  # an expired legacy weekly figure does not hide an older live monthly one
+        b.save_used("claude:work", {"used": 5, "at": self.now.timestamp() + 99, "reset": past.timestamp(), "period": "week"})
+        self.assertEqual(b.work_phase(self.now), 2)
+
+    def test_exact_spend_reaches_phase_2_and_malformed_dollars_write_nothing(self):
+        self.assertIn("phase 2", self.used("work", "--spent", "0.17", "--budget", "0.17"))
+        before = b.load_used()
+        for bad in (["work", "--spent", "1,,0"], ["work", "--spent", "10", "--budget", ""], ["work", "--spent", "10", "--claude", ""],
+                    ["work", "--spent", "10", "--source", ""], ["work", "--spent", "1,00"], ["work", "--spent", "12345678901"]):
+            with self.assertRaises(SystemExit, msg=bad), contextlib.redirect_stderr(io.StringIO()):
+                self.used(*bad)
+        self.assertEqual(b.load_used(), before)
+        self.assertIn("phase 1", self.used("work", "--spent", "1,234.50", "--budget", "5,000"))
+
+    def test_a_failed_write_leaves_the_old_figure_whole(self):
+        b.save_used("codex:work", {"used": 100, "at": self.now.timestamp(), "reset": (self.now + timedelta(days=9)).timestamp()})
+        before = b.load_used()
+        with unittest.mock.patch.object(b.os, "replace", side_effect=OSError("disk")), self.assertRaises(OSError):
+            self.used("work", "--spent", "5", "--budget", "2000")
+        self.assertEqual(b.load_used(), before)
+        self.assertEqual(b.work_phase(self.now), 2, "readers still see the one figure that was there")
+
     def test_a_failed_read_leaves_the_figure_and_a_bad_dollar_call_writes_nothing(self):
         self.used("work", "--spent", "100", "--budget", "2000", "--source", "slack-bot")
         before = b.load_used()
@@ -1966,7 +1995,8 @@ class Used(NudgeFixture, unittest.TestCase):
         out = self.used("codex:work", "40", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
         self.assertIn("work: ok", out)
         self.assertIn("under-used", out)
-        self.assertEqual(b.load_used()["work"]["period"], "week")
+        self.assertEqual(b.load_used()["codex:work"]["period"], "week")
+        self.assertNotIn("work", b.load_used(), "a weekly allowance stays with its account")
 
     def test_a_mistyped_figure_or_a_far_reset_is_refused(self):
         for bad in (["codex:work", "7.5"], ["codex:work", "101"], ["codex:work", "-1"], ["codex:personal", "5"],
@@ -2609,6 +2639,16 @@ esac
             self.assertIn("tier=top effort=high", self.run_one("kind")["line"])
             del self.plan["tier"]
             self.assertIn("tier=unset", self.run_one("kind")["line"])
+
+    def test_an_automatic_run_on_a_work_account_the_phase_does_not_route_to_fails_but_a_named_one_runs(self):
+        with unittest.mock.patch.object(b, "WORK_POOL_FILE", f"{self.tmp}/none.json"):  # the shipped rule: phase 1, codex:work only
+            res = self.run_one("ok", "claude:work")
+            self.assertFalse(res["ok"])
+            self.assertIn("not routed to in this phase", res["line"])
+            self.plan["named"] = True
+            self.assertTrue(self.run_one("ok", "claude:work")["ok"], "a script that names it still runs")
+            del self.plan["named"]
+            self.assertTrue(self.run_one("ok", "codex:work")["ok"])
 
     def test_a_codex_write_runs_scratch_is_removed(self):
         self.assertTrue(self.run_one("scratch")["ok"])
