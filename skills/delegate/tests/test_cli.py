@@ -120,6 +120,61 @@ class Tokens(unittest.TestCase):
         self.assertEqual(under["state"], "under")
         self.assertEqual(render.judge(b.Pool("week", 0, b.WEEK, now + b.WEEK / 2), now, b, False)["state"], "empty")
 
+    def test_week_left_behind_a_spent_day_window_is_not_a_lapse_to_act_on(self):
+        # codex:personal, 12-15: week 42% left, resets in 1h21m, but its 1d window is spent until 19h from now, so
+        # nothing can be run before the reset. The 42% is capacity the plan cannot spend, not a routing miss.
+        now = datetime.now(timezone.utc)
+        week = b.Pool("7d", 42, b.WEEK, now + timedelta(hours=1, minutes=21))
+        day = b.Pool("1d", 0, b.DAY, now + timedelta(hours=19))
+        self.rs = [dict(row("codex:personal", "blocked"), pools=[day, week], why="1d 0% <= 10% floor")]
+        out = self.compact()
+        self.assertNotIn("will lapse", out)
+        self.assertNotIn("NEEDS ACTION", out)
+        j = {j["pool"].name: j for j in render.judge_account(self.rs[0], b, now)}
+        self.assertEqual(j["7d"]["state"], "capped")
+        # the day window refills before the week resets: the spare can still be used, so it is still flagged
+        day.reset = now + timedelta(minutes=30)
+        self.assertEqual({j["pool"].name: j for j in render.judge_account(self.rs[0], b, now)}["7d"]["state"], "under")
+        # room in the day window now: also still flagged
+        day.reset, day.left = now + timedelta(hours=19), 60
+        self.assertEqual({j["pool"].name: j for j in render.judge_account(self.rs[0], b, now)}["7d"]["state"], "under")
+
+    def test_capped_week_edge_cases_and_the_verbose_summary_agree(self):
+        now = datetime.now(timezone.utc)
+        day = b.Pool("1d", 0, b.DAY, now + timedelta(hours=19))
+        # a week with no reset time beside a spent day window: "unknown", never a crash
+        noreset = b.Pool("7d", 42, b.WEEK, None)
+        self.assertEqual({j["pool"].name: j for j in render.judge_account(dict(row("codex:personal"), pools=[day, noreset]), b, now)}["7d"]["state"], "unknown")
+        # an account-wide short window at its floor also caps a model-only week; a different model's does not
+        week = b.Pool("opus 7d", 42, b.WEEK, now + timedelta(hours=1), "opus")
+        general = b.Pool("7d", 90, b.WEEK, now + timedelta(hours=1))
+        self.assertTrue(render.spend_blocked(week, [day, general, week], now, b))
+        other = b.Pool("sonnet 1d", 0, b.DAY, now + timedelta(hours=19), "sonnet")
+        self.assertFalse(render.spend_blocked(week, [other, general, week], now, b))
+        # agy: another family's spent 5h window does not cap the Gemini week
+        gw, cg = b.Pool("Gemini week", 2, b.WEEK, now + timedelta(hours=1)), b.Pool("Claude/GPT 5h", 0, b.H5, now + timedelta(hours=4))
+        gem5 = b.Pool("Gemini 5h", 0, b.H5, now + timedelta(hours=4))
+        self.assertFalse(render.spend_blocked(gw, [cg, gw], now, b))
+        self.assertTrue(render.spend_blocked(gw, [gem5, gw], now, b))
+        # Claude's own names differ ("session 5h", "week"): the 5h at its floor still caps the week
+        cw, c5 = b.Pool("week", 42, b.WEEK, now + timedelta(hours=1)), b.Pool("session 5h", 0, b.H5, now + timedelta(hours=4))
+        self.assertTrue(render.spend_blocked(cw, [c5, cw], now, b))
+        # a surge lowers the 5h floor: a window above that is still spendable, so the week is not capped
+        c5.left = b.SURGE_KEEP_5H + 1  # below the 10% floor but above what a surge keeps back
+        self.assertFalse(render.spend_blocked(cw, [c5, cw], now, b))
+        # an on-plan week keeps its place in the --verbose summary even when a short window is spent
+        onplan = b.Pool("7d", 1, b.WEEK, now + timedelta(hours=1))
+        self.assertIn("1 on plan", cli.plan_summary([dict(row("codex:personal"), pools=[day, onplan])], now))
+        # advice: a week that is only capped is not "behind"
+        adv = cli.account_advice(dict(row("codex:personal"), pools=[day, b.Pool("7d", 42, b.WEEK, now + timedelta(hours=1))]), now)
+        self.assertEqual(adv.get("urgency", 0), 0)
+        # --verbose says the same as the default view: capped, not "lapses unless used"
+        wk = b.Pool("7d", 42, b.WEEK, now + timedelta(hours=1))
+        self.assertIn("capped", cli.plan_note(b.plan(wk, now), True))
+        self.assertIn("lapses unless used", cli.plan_note(b.plan(wk, now), False))
+        self.assertEqual(cli.plan_summary([dict(row("codex:personal"), pools=[day, wk])], now).count("lapsing unless used"), 0)
+        self.assertEqual(cli.plan_summary([dict(row("codex:personal"), pools=[wk])], now).count("lapsing unless used"), 1)
+
     def test_login_and_failed_reading_are_actions(self):
         now = datetime.now(timezone.utc)
         out = render.render([dict(row("claude:personal", "error: no usage figures"), pools=[])],
