@@ -64,6 +64,13 @@ def lapsing(target):
     return target in ("claude:personal2", "codex:personal2") and os.environ.get("DELEGATE_SHARED_LAPSE") == "1"
 
 
+def cap_of(target):
+    """The highest tier a target's runs may take: a free or shared account's cap, a work account's limit while the shared
+    work budget's phase sets one (budget.work_tier_cap), whichever is lower."""
+    caps = [c for c in (None if lapsing(target) else CAP.get(target), budget.work_tier_cap(target)) if c]
+    return min(caps, key=TIERS.index) if caps else None
+
+
 CAP = {"codex:personal": "balanced", "claude:personal2": "balanced",
        "codex:personal2": "balanced"}  # a free or shared account never takes top
 MONTHLY = ("claude:work",)  # a refused model stays refused until the 1st of next month (its quota is monthly)
@@ -279,9 +286,10 @@ def tier_models(target, now=None):
             found = {t: next((m for m in got if (AGY_CLAUDE.match(m) or [0, 0, ""])[2] == n), None)
                      for t, n in AGY_CLAUDE_TIER.items()}
     out = fill(found)
-    cap = None if lapsing(target) else CAP.get(target)
+    cap = cap_of(target)
     if cap and out.get(cap):
-        out["top"] = out[cap]
+        for t in TIERS[TIERS.index(cap) + 1:]:
+            out[t] = out[cap]
     return out
 
 
@@ -312,7 +320,7 @@ def tier_chain(target, tier, fallbacks=(), now=None):
     if not by:
         return candidates(target, fallbacks, now)
     top = TIERS.index(tier)
-    cap = None if lapsing(target) else CAP.get(target)
+    cap = cap_of(target)
     if cap:
         top = min(top, TIERS.index(cap))
     chain = []

@@ -82,15 +82,19 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   Code session's own personal account (`~/.claude`, `~/.claude-per2`) is never picked: use the Agent tool for that. A
   work (Vertex) Claude session, or a Codex or agy caller, can't tell its own account and may get it; Codex and agy
   callers get another family first. `budget` rows name the model each would run.
-- **Org-billed accounts** report no usage. Record the month's figure the owner gives: `delegate used codex:work 60` (percent
-  used; `--resets` if the month does not end on the 1st; a weekly allowance: `--week --resets DAY`, paced on the even week
-  line, and under-used on a figure under 36 h old it is spent). A scheduled reader adds `--source NAME` (shown as "read by
-  NAME") and calls it only after a successful read: a failed read leaves the old figure and its true age. `delegate used
-  --json` lists the figures. Used faster than the month passes, the account is on `hold`, and other accounts take the run (a
-  `--write` or high-effort run still tries org-billed accounts first). While a Claude session's own pool has the most
-  headroom (pace 0.8 or better), `nudge` and the panel note tell it to use built-in Opus subagents (beside a spare, surge or
-  lapse line, only to leave the account out), and it does not count as tight. A figure is judged as of when it was taken and
-  nothing refreshes it: record a newer one to release the account.
+- **Org-billed accounts** report no usage, and `claude:work` and `codex:work` draw on ONE monthly dollar budget
+  (`references/accounts.md`, "The shared work budget"). Record the figure the owner gives: `delegate used work --spent USD
+  [--budget USD] [--claude USD] [--codex USD]`, or the older `delegate used codex:work 60` (percent of the budget; `--resets`
+  if the month does not end on the 1st; a weekly allowance: `--week --resets DAY`, paced on the even week line, and
+  under-used on a figure under 36 h old it is spent). A scheduled reader adds `--source NAME` (shown as "read by NAME") and
+  calls it only after a successful read: a failed read leaves the old figure and its true age. `delegate used --json` lists
+  the pool, its split, phase and source. Phase 1 (budget not spent): automatic routing uses `codex:work` only; a named
+  `--target claude:work` still runs. Phase 2 (spent): both accounts run freely, on their lowest model tiers only. Used faster
+  than the month passes, the pool is on `hold` and other accounts take the run (a `--write` or high-effort run still tries
+  org-billed accounts first). While a Claude session's own pool has the most headroom (pace 0.8 or better), `nudge` and the
+  panel note tell it to use built-in Opus subagents (beside a spare, surge or lapse line, only to leave the account out), and
+  it does not count as tight. A figure is judged as of when it was taken and nothing refreshes it: record a newer one to
+  release the pool.
 - **Machine token report**: `delegate tokens` draws every window of every account expected here as use against its
   even-spend target (bar, used %, target %, status, local reset). The goal is to use the quota: ON TARGET is good;
   UNDER-USED (quota that will lapse) and RUNS OUT (empty before the reset) are listed under NEEDS ACTION with missing

@@ -37,9 +37,12 @@ delegate: hand a self-contained task to agents on other models and accounts.
       billed per token, work accounts 2 runs at most), account, pace (1.00 spends what is left exactly by
       the reset; above 1, spare that lapses; below 1, would run out early) and the pool that decides;
       indented lines give each pool's percent left and its reset. The output opens with a full legend.
-  delegate used [TARGET PERCENT [--week] [--resets YYYY-MM-DD] [--source NAME] | TARGET --clear | [TARGET] --json]
-      Org-billed accounts report no usage: record the percent of this month's budget used (default reset: the 1st
-      of next month). Used faster than the month passes, the account is on hold and personal accounts go first.
+  delegate used [work --spent USD [--budget USD] [--claude USD] [--codex USD] | TARGET PERCENT [--week]] [--resets YYYY-MM-DD]
+                [--source NAME] | TARGET --clear | --json]
+      The two work accounts share one monthly dollar budget (work-pool.json, default $2,000). Record the dollars spent
+      (with the claude/codex split) or the percent used (default reset: the 1st of next month). Used faster than the month
+      passes, the pool is on hold and personal accounts go first. Until the budget is spent only codex:work is routed to;
+      after it both work accounts run, on their lowest model tiers. --json lists the pool; --source NAME marks a reader.
       A weekly allowance (ChatGPT work Codex): add --week and --resets (its reset day); it is paced on the same
       even line as a read week, and a fresh figure showing it under-used makes it ok to spend. No figure: show.
   delegate tokens [--json] [--fresh] [--verbose]
@@ -792,8 +795,8 @@ def behind_note(now, group=None, floor=None, alone=True):
     cli_name, own = b.caller()
     if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other or own_scarce(now):
         return None
-    held = [(t, got) for t in sorted(METERED_TARGETS)
-            if (not group or t in b.group_targets(group)) and (got := b.recorded(t, now)) and got[0] in ("hold", "blocked")]
+    held = [(t, got) for t in sorted(METERED_TARGETS)  # the budget is shared: name an account the phase routes to
+            if b.work_routable(t, now) and (not group or t in b.group_targets(group)) and (got := b.recorded(t, now)) and got[0] in ("hold", "blocked")]
     c = b.load_cache().get(own)
     if not held or not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
         return None
@@ -2126,50 +2129,91 @@ def cmd_advice(argv):
         print(anchor)
 
 
+def usd(text, what):
+    """Dollars from "1234", "1234.56" or "$1,234.56"; dies on anything else."""
+    t = text.replace(",", "").lstrip("$")
+    if not re.fullmatch(r"\d{1,9}(\.\d{1,2})?", t):
+        die(f"{what}: give dollars as a plain number such as 1234.56")
+    return float(t)
+
+
+def pool_json(target, now):
+    """One row for the shared work budget: its figure, the per-tool split, the phase and who read it."""
+    e = b.pool_entry() or {}
+    got = b.recorded(target, now)
+    ts = lambda k: datetime.fromtimestamp(e[k], timezone.utc).isoformat() if got and isinstance(e.get(k), (int, float)) else None  # noqa: E731
+    return {"pool": "work", "accounts": list(b.WORK_TARGETS), "percent": e.get("used") if got else None,
+            "spent_usd": e.get("spent") if got else None, "budget_usd": e.get("budget") if got else None,
+            "claude_usd": e.get("claude") if got else None, "codex_usd": e.get("codex") if got else None,
+            "at": ts("at"), "reset": ts("reset"), "period": (e.get("period") or "month") if got else None,
+            "source": e.get("source") if got else None, "verdict": got[0] if got else None,
+            "phase": b.work_phase(now),
+            "routable": [t for t in b.WORK_TARGETS if b.work_routable(t, now)],
+            "tier_cap": {t: b.work_tier_cap(t, now) for t in b.WORK_TARGETS}}
+
+
 def cmd_used(argv):
-    """Record, clear or show how much of an org-billed account's monthly budget is used."""
+    """Record, clear or show the shared work budget (claude:work and codex:work draw on one dollar budget)."""
     p = argparse.ArgumentParser(prog="delegate used", add_help=False)
-    p.add_argument("target", nargs="?", choices=sorted(METERED_TARGETS))
+    p.add_argument("target", nargs="?", choices=sorted(METERED_TARGETS | {"work"}))
     p.add_argument("percent", nargs="?")
     p.add_argument("--resets")
     p.add_argument("--week", action="store_true")
     p.add_argument("--clear", action="store_true")
+    p.add_argument("--spent", help="dollars spent so far this month, by both work accounts together")
+    p.add_argument("--budget", help="the month's dollar budget (default: the work-pool file's budget_usd)")
+    p.add_argument("--claude", help="of --spent, the dollars spent on claude:work")
+    p.add_argument("--codex", help="of --spent, the dollars spent on codex:work")
     p.add_argument("--json", action="store_true", help="with no percent: list the figures as JSON")
     p.add_argument("--source", help="name of the scheduled reader that took this figure (shown instead of 'recorded figure')")
     a = p.parse_args(argv)
     now = datetime.now(timezone.utc)
-    if a.resets and a.percent is None:
-        die("--resets goes with a percent")
-    if a.source and (a.percent is None or not re.fullmatch(r"[\w.:-]{1,40}", a.source)):
-        die("--source goes with a percent and is a short name (letters, digits, . : _ -)")
+    if a.resets and a.percent is None and a.spent is None:
+        die("--resets goes with a percent or --spent")
+    if a.source and (a.percent is None and a.spent is None or not re.fullmatch(r"[\w.:-]{1,40}", a.source)):
+        die("--source goes with a figure and is a short name (letters, digits, . : _ -)")
+    if (a.budget or a.claude or a.codex) and a.spent is None:
+        die("--budget, --claude and --codex go with --spent")
+    if a.spent is not None and (a.percent is not None or a.week or a.clear or not a.target):
+        die("--spent takes a work account (or `work`) and no percent, --week or --clear")
+    if a.json and (a.percent is not None or a.spent is not None or a.clear):
+        die("--json lists figures: give no percent, --spent or --clear")
     if a.clear and (not a.target or a.percent is not None):
         die("--clear takes a target and no percent")
-    if a.json and (a.percent is not None or a.clear):
-        die("--json lists figures: give no percent and no --clear")
-    if not a.target or (a.percent is None and not a.clear):
+    if not a.target or (a.percent is None and a.spent is None and not a.clear):
         if a.json:
-            rows = []
-            for t in [a.target] if a.target else sorted(METERED_TARGETS):
-                got, e = b.recorded(t, now), b.load_used().get(t) or {}
-                rows.append({"target": t, "percent": e.get("used") if got else None,
-                             "at": datetime.fromtimestamp(e["at"], timezone.utc).isoformat() if got else None,
-                             "reset": datetime.fromtimestamp(e["reset"], timezone.utc).isoformat() if got else None,
-                             "period": (e.get("period") or "month") if got else None,
-                             "source": e.get("source") if got else None, "verdict": got[0] if got else None})
-            print(json.dumps(rows, indent=2))
+            print(json.dumps([pool_json("codex:work", now)], indent=2))
             return
-        for t in [a.target] if a.target else sorted(METERED_TARGETS):
-            got = b.recorded(t, now)
-            print(f"{t}: {f'{got[0]}, {got[2]}' if got else 'no figure for this month'}")
+        got = b.recorded("codex:work", now)
+        print(f"work ({' + '.join(b.WORK_TARGETS)}, one budget): {f'{got[0]}, {got[2]}' if got else 'no figure for this month'}"
+              f"; phase {b.work_phase(now)}: routes to {', '.join(t for t in b.WORK_TARGETS if b.work_routable(t, now))}")
         return
     if a.clear:
-        b.save_used(a.target, None)
-        print(f"{a.target}: figure removed")
+        for k in ("work", *b.WORK_TARGETS):
+            b.save_used(k, None)
+        print("work: figure removed")
         return
-    if not re.fullmatch(r"\d{1,3}%?", a.percent) or int(a.percent.rstrip("%")) > 100:
-        die("give the percent used as a whole number from 0 to 100")
+    cfg = b.work_config()
+    extra = {}
+    if a.spent is not None:
+        spent = usd(a.spent, "--spent")
+        budget = usd(a.budget, "--budget") if a.budget else float(cfg["budget_usd"])
+        if budget <= 0:
+            die("--budget must be more than 0")
+        split = {k: usd(v, f"--{k}") for k, v in (("claude", a.claude), ("codex", a.codex)) if v}
+        if any(v > spent + 0.005 for v in split.values()) or sum(split.values()) > spent + 0.01:
+            die("--claude and --codex cannot add up to more than --spent")
+        pct = int(100 * spent / budget)  # floor: 100 means the budget is spent
+        extra = {"spent": spent, "budget": budget, **split}
+    else:
+        if not re.fullmatch(r"\d{1,3}%?", a.percent) or int(a.percent.rstrip("%")) > 100:
+            die("give the percent used as a whole number from 0 to 100")
+        pct = int(a.percent.rstrip("%"))
+        if not a.week:  # a month's percent of the shared budget, in dollars
+            extra = {"spent": cfg["budget_usd"] * pct / 100, "budget": float(cfg["budget_usd"])}
     if a.week and not a.resets:
         die("--week needs --resets (YYYY-MM-DD, or an ISO time with its zone): the week's reset day")
+    pct = min(pct, 100)
     reset = b.next_month(now)
     if a.resets:
         try:
@@ -2181,12 +2225,14 @@ def cmd_used(argv):
             die("--resets must be within the next 7 days for --week")
         if not a.week and (reset <= now or b.month_before(reset.astimezone()) > now):  # the month that ends then must be running
             die("--resets must be a date within the next month")
-    entry = {"used": int(a.percent.rstrip("%")), "at": now.timestamp(), "reset": reset.timestamp()}
+    entry = {"used": pct, "at": now.timestamp(), "reset": reset.timestamp(), **extra}
     if a.source:
         entry["source"] = a.source
-    b.save_used(a.target, {**entry, "period": "week"} if a.week else entry)
-    verdict, r, why = b.recorded(a.target, now)
-    print(f"{a.target}: {verdict}{f', pace {r:.2f}' if r is not None else ''}, {why}; resets {reset:%Y-%m-%d}")
+    for t in b.WORK_TARGETS:  # one shared figure: an older per-account one must not outlive it
+        b.save_used(t, None)
+    b.save_used("work", {**entry, "period": "week"} if a.week else entry)
+    verdict, r, why = b.recorded("codex:work", now)
+    print(f"work: {verdict}{f', pace {r:.2f}' if r is not None else ''}, {why}; resets {reset:%Y-%m-%d}; phase {b.work_phase(now)}")
 
 
 def main():

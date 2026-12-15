@@ -1,9 +1,12 @@
 """Timing rules and parsers in budget.py, on real CLI output captured 2026-11-24 and a fixed clock."""
 import json
+import contextlib
+import io
 import os
 import subprocess
 import shutil
 import sys
+import atexit
 import tempfile
 import time
 import unittest
@@ -16,6 +19,19 @@ for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:  # the test
     del os.environ[_k]
 os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
 import budget as b  # noqa: E402
+
+
+def _open_work_pool():
+    """The production default sends phase 1 to codex:work only; these tests exercise routing among both work accounts."""
+    d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, True)
+    path = os.path.join(d, "work-pool.json")
+    with open(path, "w") as f:
+        json.dump({"phases": {"1": {"accounts": ["codex:work", "claude:work"]}}}, f)
+    b.WORK_POOL_FILE = path
+
+
+_open_work_pool()
 
 os.environ["TZ"] = "UTC"  # a shared account's work line counts local weekdays
 time.tzset()
@@ -1105,8 +1121,10 @@ class Recorded(unittest.TestCase):
     def test_on_pace_ranks_as_no_figure_does_and_used_up_blocks(self):
         self.record(20)
         self.assertEqual(self.judged(self.at)[:2], ("metered", None))
-        self.record(100)
-        self.assertEqual(self.judged(self.at)[0], "blocked")
+        self.record(100)  # the shared budget is spent: phase 2, both work accounts run freely on their lowest models
+        verdict, r, why = self.judged(self.at)
+        self.assertEqual((verdict, r), ("metered", None))
+        self.assertIn("lowest models only", why)
         b.save_used("codex:work", None)
         self.assertEqual(self.judged(self.at), ("metered", None, "no usage source: API-key auth"))
 
@@ -1142,7 +1160,8 @@ class Recorded(unittest.TestCase):
     def test_a_figure_leaves_a_login_problem_and_other_accounts_alone(self):
         self.record(60)
         self.assertEqual(b.judge("codex:work", "logged out", self.at)[0], "logged out")
-        self.assertEqual(b.judge("claude:work", "no quota: Vertex", self.at)[0], "metered")
+        self.assertEqual(b.judge("claude:work", "no quota: Vertex", self.at)[0], "hold", "one budget for both work accounts")
+        self.assertEqual(b.judge("codex:personal", "no usage source", self.at)[0], "metered", "not a work account")
 
     def test_a_short_month_is_paced_the_same_east_of_utc(self):
         self.addCleanup(time.tzset)
@@ -1159,6 +1178,99 @@ class Recorded(unittest.TestCase):
         self.assertEqual(b.month_before(datetime(2027, 3, 31)), datetime(2027, 2, 28))
         self.assertEqual(b.month_before(datetime(2027, 1, 1)), datetime(2026, 12, 1))
         self.assertEqual(b.next_month(datetime(2026, 12, 10, 12, tzinfo=timezone.utc)).date().isoformat(), "2027-01-01")
+
+
+class WorkPool(unittest.TestCase):
+    """claude:work and codex:work draw on one dollar budget: phase 1 routes to codex:work only, phase 2 (budget spent) to both,
+    on their lowest model tiers."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        for name in ("USED_FILE", "WORK_POOL_FILE"):
+            self.addCleanup(setattr, b, name, getattr(b, name))
+        b.USED_FILE = os.path.join(self.d, "state", "used.json")
+        b.WORK_POOL_FILE = os.path.join(self.d, "no-such-file.json")  # the shipped rule
+        self.now = datetime.now(timezone.utc)
+        self.reset = b.next_month(self.now)
+
+    def spend(self, spent, budget=2000, **split):
+        b.save_used("work", {"used": min(100, int(100 * spent / budget)), "at": self.now.timestamp(),
+                             "reset": self.reset.timestamp(), "spent": spent, "budget": budget, **split})
+
+    def config(self, obj):
+        b.WORK_POOL_FILE = os.path.join(self.d, "work-pool.json")
+        with open(b.WORK_POOL_FILE, "w") as f:
+            json.dump(obj, f)
+
+    def test_phase_1_routes_to_codex_work_only_and_a_name_still_works(self):
+        self.assertEqual(b.work_phase(self.now), 1, "no figure: the budget is not known to be spent")
+        self.assertEqual(b.group_targets("internal"), ["codex:work"])
+        self.assertIn("codex:work", b.group_targets("open"))
+        self.assertNotIn("claude:work", b.group_targets("open"))
+        self.assertTrue(b.content_ok("claude:work", "internal"), "the data rule is unchanged, so a script naming it still runs")
+        self.spend(1999.99)
+        self.assertEqual(b.work_phase(self.now), 1)
+
+    def test_phase_2_uses_both_accounts_on_their_lowest_tier(self):
+        self.spend(2000, claude=400, codex=1600)
+        self.assertEqual(b.work_phase(self.now), 2)
+        self.assertEqual(sorted(t for t in b.group_targets("internal")), ["claude:work", "codex:work"])
+        self.assertEqual((b.work_tier_cap("claude:work"), b.work_tier_cap("codex:work"), b.work_tier_cap("claude:personal")),
+                         ("cheap", "cheap", None))
+        import models
+        self.assertEqual(models.tier_chain("claude:work", "top", (), self.now.timestamp()), ["haiku"], "Haiku only on work Claude")
+        self.assertEqual(models.cap_of("claude:work"), "cheap")
+        self.assertEqual(models.cap_of("codex:personal"), "balanced", "a free account keeps its own cap")
+        for target in ("claude:work", "codex:work"):  # both on hold or blocked together would be wrong: it is unlimited now
+            verdict, r, why = b.recorded(target, self.now)
+            self.assertEqual((verdict, r), ("metered", None))
+            self.assertIn("lowest models only", why)
+        self.assertIn("$2,000 of $2,000; claude $400, codex $1,600", why)
+
+    def test_no_cap_in_phase_1_and_the_phase_ends_at_the_month_reset(self):
+        import models
+        self.assertIsNone(b.work_tier_cap("codex:work"))
+        self.assertEqual(models.tier_chain("claude:work", "top", (), self.now.timestamp())[0], "opus")
+        self.spend(2500)
+        self.assertEqual(b.work_phase(self.now), 2)
+        self.assertEqual(b.work_phase(self.reset + timedelta(seconds=1)), 1, "a new month, a new budget")
+
+    def test_one_pool_is_paced_once_and_holds_both_accounts_together(self):
+        self.spend(1200)  # 60% used early in the month
+        self.assertEqual(b.recorded("codex:work", self.now)[0], b.recorded("claude:work", self.now)[0])
+
+    def test_the_older_per_account_figure_is_the_pool(self):
+        b.save_used("codex:work", {"used": 100, "at": self.now.timestamp(), "reset": self.reset.timestamp()})
+        self.assertEqual(b.work_phase(self.now), 2)
+        self.assertEqual(b.recorded("claude:work", self.now)[0], "metered")
+        b.save_used("claude:work", {"used": 10, "at": self.now.timestamp() + 60, "reset": self.reset.timestamp()})
+        self.assertEqual(b.work_phase(self.now), 1, "the newest one stands")
+
+    def test_the_rule_is_config_not_code(self):
+        self.config({"budget_usd": 500, "switch_at_pct": 80,
+                     "phases": {"1": {"accounts": ["claude:work"]}, "2": {"accounts": ["codex:work"], "tiers": {"codex:work": ["balanced"]}}}})
+        self.assertEqual(b.work_config()["budget_usd"], 500)
+        self.assertEqual(b.group_targets("internal"), ["claude:work"])
+        self.spend(400, budget=500)  # 80%
+        self.assertEqual(b.work_phase(self.now), 2)
+        self.assertEqual(b.group_targets("internal"), ["codex:work"])
+        self.assertEqual((b.work_tier_cap("codex:work"), b.work_tier_cap("claude:work")), ("balanced", None))
+        self.spend(399, budget=500)
+        self.assertEqual(b.work_phase(self.now), 1)
+
+    def test_a_bad_config_key_is_ignored_with_a_line_and_the_default_stands(self):
+        self.config({"budget_usd": -5, "switch_at_pct": 500, "phases": {"1": {"accounts": ["agy:personal"]}, "3": {}, "2": {"tiers": {"claude:work": ["huge"]}}}})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            cfg = b.work_config()
+        self.assertEqual(cfg, b.WORK_DEFAULT)
+        for key in ("budget_usd", "switch_at_pct", "phase 1 accounts", "phase '3'", "phase 2 tiers"):
+            self.assertIn(key, err.getvalue())
+        with open(b.WORK_POOL_FILE, "w") as f:
+            f.write("not json")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(b.work_config(), b.WORK_DEFAULT)
 
 
 class Plan(unittest.TestCase):

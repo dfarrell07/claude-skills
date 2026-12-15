@@ -79,6 +79,36 @@ show the floor and the room above it. An automatic `run` that finds no other acc
 request; that read is how it learns whether the anchor is reserved. The session's own nudge about its own pool near
 its reset is about its own work and is not governed by the floor.
 
+## The shared work budget (claude:work and codex:work)
+
+Both work accounts bill one monthly dollar budget (default $2,000), so they are judged as one pool, not two. The figure
+comes from the owner or a scheduled reader (`delegate used work --spent USD --budget USD [--claude USD] [--codex USD]
+[--resets DATE] [--source NAME]`; `delegate used codex:work 75` still works and means 75% of the budget). A pool behind
+pace holds both accounts together. The dollar split by tool is shown, not capped: it gives neither account its own budget.
+
+| Phase | When | Automatic routing | Model tiers |
+| --- | --- | --- | --- |
+| 1 | the budget is not spent (no figure counts as not spent) | `codex:work` only | all |
+| 2 | spent reaches `switch_at_pct` of the budget | `claude:work` and `codex:work`, freely | lowest only (Haiku, the newest `luna`) |
+
+Phase 1 leaves `claude:work` out of every pick and panel; `--target claude:work` and the data rule (internal content runs
+only on a work account) are unchanged, so a script that names it still runs. Phase 2 ends at the month's reset. A run's
+model comes from the tier the kind asks for, cut down to the phase's highest allowed tier; `DELEGATE_MODEL` bypasses that.
+When the codex model list is unknown the static fallbacks run and the tier limit cannot apply.
+
+The rule is config, `~/.config/delegate/work-pool.json` (`$HOME` relative; each key optional, a bad key is ignored with a
+stderr line and the default stands):
+
+```json
+{"budget_usd": 2000, "switch_at_pct": 100,
+ "phases": {"1": {"accounts": ["codex:work"], "tiers": {}},
+            "2": {"accounts": ["codex:work", "claude:work"],
+                  "tiers": {"codex:work": ["cheap"], "claude:work": ["cheap"]}}}}
+```
+
+`tiers` lists the model tiers (`cheap`, `balanced`, `top`) an account may use in that phase: the highest one listed is the
+ceiling, and none listed means no limit. `budget_usd` converts a percent into dollars; a dollar figure carries its own budget.
+
 ## Surge (use it or lose it)
 
 One of the user's own accounts whose week can't be spent before its reset at normal pace surges: its week left is more
