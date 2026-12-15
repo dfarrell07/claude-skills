@@ -79,7 +79,7 @@ def banked_line(e, now):
     if e["expires"] > now:
         return f"{what}: expire{'' if n != 1 else 's'} {local_reset(e['expires'], now)} (in {span(e['expires'] - now)})"
     return (f"{what} ran out {local_reset(e['expires'], now)}, {span(now - e['expires'])} ago; if they were not clicked "
-            "they were lost (fix the list with `delegate resets`)")
+            f"they were lost; if still live: delegate resets set {e['target']} {e['kind']} {n} EXPIRES")
 
 
 def plain_window(name):
