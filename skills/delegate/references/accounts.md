@@ -2,11 +2,23 @@
 
 The rules delegate enforces in code; [SKILL.md](../SKILL.md) keeps the summary.
 
-**There is no work/personal routing.** Any account whose home exists on this machine may serve any work, and every
-token pool is treated the same: spent evenly down against its own reset (the line is `x` of the quota used by fraction
-`x` of the window, whatever the window), so all of them burn down together. `--group` is accepted and ignored,
-`delegate group` prints `personal`, and the machine profile no longer gates accounts. What stays is the protection of
-other people's accounts and of the caller's own scarce week, below.
+**One data rule, no other routing.** Any account whose home exists on this machine may serve a run, and every token
+pool is treated the same: spent evenly down against its own reset (the line is `x` of the quota used by fraction `x` of
+the window, whatever the window), so all of them burn down together. The rule is the run's content class, `--content`
+(or `DELEGATE_CONTENT`; `b.content_ok` in budget.py):
+
+| content | meaning | runs on |
+| --- | --- | --- |
+| `open` (default) | nearly all work: open source and public | any account here |
+| `personal` | personal or health data | never a work account (`claude:work`, `codex:work`) |
+| `internal` | non-public work data (Red Hat or customer) | only a work account |
+
+It is enforced before anything else, with no fallback. A named `--target` that breaks it exits 4 and nothing starts; a
+run that names none and finds no allowed account with room exits 3 (`delegate pick --content` answers `skip`). `--spill`
+and the baseline pick draw from the same allowed set. An unknown class exits 2, so a typo never reads as `open`.
+Delegate cannot see what a prompt holds: marking the run is the only guard. `--group` is accepted and ignored,
+`delegate group` prints `personal`, and the machine profile no longer gates accounts. What stays besides is the
+protection of other people's accounts and of the caller's own scarce week, below.
 
 ## Another person's accounts
 
@@ -23,8 +35,8 @@ other people's accounts and of the caller's own scarce week, below.
   `--write`), one run at a time, re-read just before it starts (a reading a run took under 30 seconds earlier is
   used again, so a pick and its run make one request, not two). Any failed read blocks it.
 - **A week that lapses**: from 36 hours before the shared account's week resets, what is left is lost whoever it belongs
-  to, so the caps below stop. Any run may use each 5h window down to 5% left (the owner's own use counts too), the
-  owner-active test no longer applies, the account is picked first (`spare`, reason `shared lapse`),
+  to, so the caps below stop. Any run of an eligible class (open or personal) may use each 5h window down to 5% left
+  (the owner's own use counts too), the owner-active test no longer applies, the account is picked first (`spare`, reason `shared lapse`),
   and a run may use the best model for its kind (Opus for reviews and audits), high effort, up to 20 minutes
   (`LAPSE_RUN_MAX`) and $5. A reading within 15 minutes of the reset still takes no run. Still read-only, but up to 3
   runs (`LAPSE_SLOTS`, see [limits.md](limits.md)) may hold the account at once while its

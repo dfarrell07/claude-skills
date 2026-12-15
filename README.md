@@ -66,16 +66,17 @@ Hand a self-contained task to agents on other models and accounts (agy/Gemini,
 codex/GPT, other Claude accounts), picked from live quota, from any agent:
 the `delegate` command works in Claude, Codex and agy sessions. Runs start in
 the background in a snapshot of the repository (no git-ignored files, no edits
-to your tree) and print a run directory; results stay in files. `--group` keeps
-work and personal content apart, `--diverse N` asks N model families at once,
-and a shared account is used only while its owner has room (for work, only
-quota that would otherwise lapse).
+to your tree) and print a run directory; results stay in files. `--content
+personal|internal|open` is the one data rule (personal data never runs on a
+work account, internal work data only on one; default open), `--diverse N`
+asks N model families at once, and a shared account is used only while its
+owner has room.
 
 ```text
 delegate budget                       # who has room now and when each pool resets
-delegate run --group personal --kind review --diverse 3 --prompt "Review plans/x.md ..."
+delegate run --content open --kind review --diverse 3 --prompt "Review plans/x.md ..."
 delegate wait <run dir>
-/delegate [--kind lookup|review|audit] [--diverse N | --target T ...] [--chain] <task>    # in Claude Code
+/delegate [--kind lookup|review|audit] [--content personal|internal|open] [--diverse N | --target T ...] [--chain] <task>    # in Claude Code
 ```
 
 ## /peers

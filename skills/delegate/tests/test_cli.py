@@ -215,14 +215,14 @@ class Pick(unittest.TestCase):
 
     def test_best_single_target_never_the_callers_own_account(self):
         self.readings([row("claude:personal", r=9), row("agy:personal", r=1.2), row("codex:personal", r=1.1)])
-        got, notes = cli.pick("personal", 0, NOW)
+        got, notes = cli.pick("open", 0, NOW)
         self.assertEqual(got, ["agy:personal"])
         self.assertIn("this session's own account", notes[0])
 
     def test_skipped_targets_are_never_picked(self):
         self.readings([row("claude:personal", r=9), row("agy:personal", r=1.2), row("codex:personal", r=1.1)])
-        self.assertEqual(cli.pick("personal", 0, NOW, skip={"agy:personal"})[0], ["codex:personal"])
-        self.assertEqual(cli.pick("personal", 0, NOW, skip={"agy:personal", "codex:personal"})[0], [])
+        self.assertEqual(cli.pick("open", 0, NOW, skip={"agy:personal"})[0], ["codex:personal"])
+        self.assertEqual(cli.pick("open", 0, NOW, skip={"agy:personal", "codex:personal"})[0], [])
 
     def test_targets_that_cannot_be_picked_are_never_read(self):
         # a read is a probe on the account (a request, a wait): not for a target skipped, excluded, or the caller's own
@@ -230,77 +230,108 @@ class Pick(unittest.TestCase):
         rows = [row("claude:personal", r=9), row("agy:personal", r=1.2), row("codex:personal", r=1.1),
                 row("claude:personal2", "unread: x"), row("agy:personal2", "unread: x")]
         b.rows = lambda targets, now, *a, **k: asked.extend(targets) or [r for r in rows if r["target"] in targets]
-        self.assertEqual(cli.pick("personal", 0, NOW, skip={"codex:personal"})[0], ["agy:personal"])
+        self.assertEqual(cli.pick("open", 0, NOW, skip={"codex:personal"})[0], ["agy:personal"])
         self.assertEqual(sorted(set(asked)), ["agy-claude:personal", "agy:personal", "agy:personal2", "claude:personal2",
                                               "claude:work", "codex:work"])
         del asked[:]
-        self.assertEqual(cli.pick("personal", 0, NOW, exclude_agy=True, exclude_shared=True)[0], ["codex:personal"])
+        self.assertEqual(cli.pick("open", 0, NOW, exclude_agy=True, exclude_shared=True)[0], ["codex:personal"])
         self.assertEqual(sorted(set(asked)), ["claude:work", "codex:personal", "codex:work"])  # never agy or a shared one
 
     def test_diverse_fills_other_families_first(self):
         rows = [row("agy:personal"), row("codex:personal"), row("claude:personal"),
                 row("claude:personal2", "unread: x")]
         self.readings(rows)
-        self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal", "codex:personal", "claude:personal2"])
+        self.assertEqual(cli.pick("open", 3, NOW)[0], ["agy:personal", "codex:personal", "claude:personal2"])
         self.as_caller("codex")
-        self.assertEqual(cli.pick("personal", 3, NOW)[0], ["claude:personal", "agy:personal", "codex:personal"])
+        self.assertEqual(cli.pick("open", 3, NOW)[0], ["claude:personal", "agy:personal", "codex:personal"])
 
     def test_a_panel_takes_a_held_missing_family_before_repeating(self):
         self.readings([row("agy-claude:personal", r=1.0), row("codex:personal", "hold", r=0.4),
                        row("agy:personal", "blocked")])
-        got, notes = cli.pick("personal", 3, NOW)
+        got, notes = cli.pick("open", 3, NOW)
         self.assertEqual(got, ["agy-claude:personal", "codex:personal", "agy-claude:personal"])
         self.assertEqual(sum(n.endswith("one run only") for n in notes), 1)
 
     def test_shared_account_only_after_a_fresh_check(self):
         self.readings([row("agy:personal"), row("claude:personal2", "unread: x")])
         self.shared = (False, "shared: owner active")
-        got, notes = cli.pick("personal", 2, NOW)
+        got, notes = cli.pick("open", 2, NOW)
         self.assertEqual(got, ["agy:personal", "agy:personal"])  # repeat an own account, never the shared one
         self.assertTrue(any("owner active" in n for n in notes))
 
     def test_codex_or_agy_caller_gets_another_family_first(self):
         self.readings([row("codex:personal", r=2), row("agy:personal", r=1.5), row("claude:personal", r=1)])
         self.as_caller("codex")
-        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal"])
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["agy:personal"])
         self.as_caller("agy")
-        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["codex:personal"])
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["codex:personal"])
 
     def test_at_most_two_org_billed_runs(self):
         self.readings([row("codex:work", "metered", None), row("claude:work", "metered", None)])
-        got, notes = cli.pick("work", 5, NOW)
+        got, notes = cli.pick("open", 5, NOW)
         self.assertEqual(len(got), 2)
         self.assertTrue(any("org-billed" in n for n in notes))
+
+    def test_the_content_class_filters_the_real_selection_even_when_a_forbidden_account_ranks_first(self):
+        self.readings([row("codex:work", "metered", None), row("claude:work", "metered", None),
+                       row("agy:personal", r=0.9), row("codex:personal", r=0.9)])
+        for n in (0, 1, 3, 5):
+            for careful in (False, True):
+                got = cli.pick("personal", n, NOW, careful=careful)[0]
+                self.assertTrue(got and all(b.TARGETS[t].group == "personal" for t in got), (n, careful, got))
+                got = cli.pick("internal", n, NOW, careful=careful)[0]
+                self.assertTrue(got and all(b.TARGETS[t].group == "work" for t in got), (n, careful, got))
+        self.assertEqual(cli.pick("personal", 0, NOW, skip={"agy:personal", "codex:personal"})[0], [],
+                         "nothing allowed left: nothing, never a work account")
+        self.assertEqual(cli.pick("internal", 0, NOW, skip={"codex:work", "claude:work"})[0], [])
+        self.assertEqual(cli.pick("persnal", 3, NOW)[0], [], "an unknown class has no account")
+
+    def test_no_restricted_run_is_steered_onto_the_callers_own_account(self):
+        self.assertIn("personal content", cli.no_target_advice("personal", NOW))
+        self.assertNotIn("built-in subagents (the Agent tool) instead", cli.no_target_advice("internal", NOW))
+        self.assertIsNone(cli.own_instead("claude:work", False, NOW, "personal"))
+        self.assertIsNone(cli.own_spare(NOW, "internal"))
+
+    def test_the_supervisor_refuses_a_plan_that_breaks_the_class(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for plan in ({"targets": ["codex:work"], "group": "personal"}, {"targets": ["agy:personal"], "group": "internal"},
+                     {"targets": ["codex:work"]}, {"targets": ["codex:work"], "group": "persnal"}):
+            with open(f"{d}/plan.json", "w") as f:
+                json.dump(plan, f)
+            with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()):
+                cli.cmd_supervise(d)
+            self.assertEqual(e.exception.code, 4, plan)
 
     def test_shared_account_read_as_unavailable_is_not_reread_at_once(self):
         calls = []
         cli.shared_ok = lambda t, now, *a, **k: calls.append(t) or (True, "")
         self.readings([row("agy:personal"), row("claude:personal2", "logged out: x", age=60)])
-        self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "agy:personal"])
+        self.assertEqual(cli.pick("open", 2, NOW)[0], ["agy:personal", "agy:personal"])
         self.assertEqual(calls, [])
         self.readings([row("agy:personal"), row("claude:personal2", "logged out: x", age=900)])
-        self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "claude:personal2"])
+        self.assertEqual(cli.pick("open", 2, NOW)[0], ["agy:personal", "claude:personal2"])
         self.assertEqual(calls, ["claude:personal2"])
 
     def test_a_shared_account_early_in_its_week_takes_any_content_first(self):
         self.early = True
         self.readings([row("codex:work", "metered", None), row("claude:personal2", "unread: x")])
-        for group in ("work", "personal"):  # the group no longer routes
+        for group in ("open",):
             self.assertEqual(cli.pick(group, 0, NOW)[0], ["claude:personal2"], group)
-        self.assertEqual(cli.pick("work", 0, NOW, careful=True)[0], ["codex:work"], "high effort: not preferred")
+        self.assertEqual(cli.pick("open", 0, NOW, careful=True)[0], ["codex:work"], "high effort: not preferred")
         self.shared = (False, "shared: owner active")
-        got, notes = cli.pick("work", 0, NOW)
+        got, notes = cli.pick("open", 0, NOW)
         self.assertEqual(got, ["codex:work"])
         self.assertTrue(any("owner active" in n for n in notes))
         self.shared = (True, "")
         b.machine_profile = lambda: "work"
-        self.assertEqual(cli.pick("work", 0, NOW)[0], ["claude:personal2"], "any account that exists here may serve")
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["claude:personal2"], "any account that exists here may serve")
 
     def test_a_shared_account_without_spare_quota_is_read_like_any_other_when_picked(self):
         read = []
         cli.shared_ok = lambda t, now, *a, **k: read.append(t) or (True, "shared: fine")
         self.readings([row("claude:personal2")])
-        for group in ("work", "personal"):
+        for group in ("open", "personal"):
             del read[:]
             self.assertEqual(cli.pick(group, 0, NOW)[0], ["claude:personal2"], group)
             self.assertEqual(read, ["claude:personal2"], "its owner-first rule decides, not the content's group")
@@ -308,21 +339,21 @@ class Pick(unittest.TestCase):
     def test_a_spare_account_goes_first_but_a_panel_keeps_its_families(self):
         self.early = True
         self.readings([row("agy:personal", r=2), row("codex:personal", r=2), row("claude:personal2")])
-        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["claude:personal2"])
-        self.assertEqual(cli.pick("personal", 2, NOW)[0], ["agy:personal", "codex:personal"])
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["claude:personal2"])
+        self.assertEqual(cli.pick("open", 2, NOW)[0], ["agy:personal", "codex:personal"])
         self.readings([row("agy:personal"), row("codex:personal"), row("agy-claude:personal"),
                        row("claude:personal2")])
-        self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal", "codex:personal", "claude:personal2"],
+        self.assertEqual(cli.pick("open", 3, NOW)[0], ["agy:personal", "codex:personal", "claude:personal2"],
                          "it takes its family's slot over agy-claude")
 
     def test_your_own_surging_account_goes_before_a_spare_one(self):
         self.early = True
         self.readings([row("claude:personal2"), row("codex:personal", "surge")])
-        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["codex:personal"])
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["codex:personal"])
 
     def test_a_panel_with_a_surging_account_still_spans_families(self):
         self.readings([row("agy:personal", "surge"), row("codex:personal"), row("agy-claude:personal")])
-        got = cli.pick("work", 3, NOW)[0]
+        got = cli.pick("open", 3, NOW)[0]
         self.assertEqual(len(set(got)), 3, got)
 
     def test_another_persons_account_runs_one_at_a_time(self):
@@ -369,15 +400,15 @@ class Pick(unittest.TestCase):
             cli.shared_ok = lambda t, now, *a, **k: self.cache.update({t: {"at": now.timestamp(), "pools": []}}) or (True, "")
             b.spare_possible = lambda t, c, now, *a: bool(c) and early and b.TARGETS[t].shared
             self.readings([row("agy:personal", r=2), row("claude:personal2")])
-            self.assertEqual(cli.pick("personal", 0, NOW)[0], [first], f"early={early}")
+            self.assertEqual(cli.pick("open", 0, NOW)[0], [first], f"early={early}")
 
     def test_no_read_for_priority_on_a_careful_or_private_run(self):
         self.cache.clear()
         asked = []
         cli.shared_ok = lambda t, now, *a, **k: asked.append(t) or (True, "")
         self.readings([row("agy:personal", r=2), row("claude:personal2")])
-        cli.pick("personal", 0, NOW, careful=True)
-        cli.pick("personal", 0, NOW, exclude_shared=True)
+        cli.pick("open", 0, NOW, careful=True)
+        cli.pick("open", 0, NOW, exclude_shared=True)
         self.assertEqual(asked, [])
 
     def test_a_busy_shared_account_is_skipped_unread(self):
@@ -386,10 +417,10 @@ class Pick(unittest.TestCase):
         self.early = True
         self.readings([row("agy:personal", r=2), row("claude:personal2")])
         cli.slot_held = lambda t, k=0: True  # every slot held: skipped without reading the owner's account
-        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal"])
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["agy:personal"])
         self.assertEqual(asked, [])
         cli.slot_held = lambda t, k=0: k == 0  # one run: read once, to see whether a lapse allows a second
-        self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal"])
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["agy:personal"])
         self.assertEqual(asked, ["claude:personal2"])
 
     def test_a_run_counts_what_the_runs_already_going_may_still_spend(self):
@@ -441,16 +472,16 @@ class Pick(unittest.TestCase):
         calls = []
         cli.shared_ok = lambda t, now, *a, **k: calls.append(t) or (True, "")
         self.readings([row("agy:personal"), row("agy:personal2", r=0.1), row("claude:personal2", "unread: x")])
-        self.assertEqual(sorted(cli.pick("personal", 3, NOW)[0]), ["agy:personal", "agy:personal2", "claude:personal2"],
+        self.assertEqual(sorted(cli.pick("open", 3, NOW)[0]), ["agy:personal", "agy:personal2", "claude:personal2"],
                          "a work machine uses another person's accounts too when their homes exist")
 
     def test_agy_personal2_is_a_personal_target_when_it_has_room_and_no_run_holds_it(self):
         b.machine_profile = lambda: "personal"
         self.readings([row("agy:personal", "blocked"), row("agy:personal2", r=0.1)])
         with unittest.mock.patch.object(cli, "held_slots", lambda t: 0):
-            self.assertEqual(cli.pick("personal", 0, NOW)[0], ["agy:personal2"])
+            self.assertEqual(cli.pick("open", 0, NOW)[0], ["agy:personal2"])
         with unittest.mock.patch.object(cli, "held_slots", lambda t: 1):  # a run holds its one slot: skipped now, not failed after
-            got, notes = cli.pick("personal", 0, NOW)
+            got, notes = cli.pick("open", 0, NOW)
         self.assertEqual(got, [])
         self.assertTrue(any("agy:personal2: busy" in n for n in notes), notes)
 
@@ -458,35 +489,35 @@ class Pick(unittest.TestCase):
         b.machine_profile = lambda: "personal"
         self.readings([row("agy:personal2", r=0.1)])
         with unittest.mock.patch.object(cli, "held_slots", lambda t: 0):
-            self.assertEqual(cli.pick("personal", 3, NOW)[0], ["agy:personal2"])  # one run, not three on one slot
+            self.assertEqual(cli.pick("open", 3, NOW)[0], ["agy:personal2"])  # one run, not three on one slot
         self.readings([row("agy:personal2", "hold", 0.5, "behind")])
         with unittest.mock.patch.object(cli, "held_slots", lambda t: 1):
-            self.assertEqual(cli.pick("personal", 0, NOW)[0], [])
+            self.assertEqual(cli.pick("open", 0, NOW)[0], [])
 
     def test_agy_personal2_is_a_target_for_any_content(self):
-        self.assertIn("agy:personal2", b.group_targets("work"))  # any content: its own caps decide
+        self.assertIn("agy:personal2", b.group_targets("open"))  # any content: its own caps decide
         self.assertIn("agy:personal2", b.group_targets("personal"))
 
     def test_hold_only_when_nothing_else_and_once(self):
         self.readings([row("agy:personal", "blocked"), row("codex:personal", "hold", 0.5, "behind")])
-        got, notes = cli.pick("personal", 2, NOW)
+        got, notes = cli.pick("open", 2, NOW)
         self.assertEqual(got, ["codex:personal"])
         self.assertTrue(any("on hold" in n for n in notes))
 
     def test_a_held_target_never_adds_a_third_org_billed_run(self):
         self.as_caller("other")
         self.readings([row("claude:work", "metered", None), row("codex:work", "hold", 0.5, "behind")])
-        got, _ = cli.pick("work", 3, NOW)
+        got, _ = cli.pick("open", 3, NOW)
         self.assertLessEqual(sum(1 for t in got if t in cli.METERED_TARGETS), cli.METERED_MAX, got)
 
     def test_work_group_routes_to_metered_targets(self):
         self.as_caller("other")
         self.readings([row("codex:work", "metered", None), row("claude:work", "metered", None)])
-        self.assertEqual(cli.pick("work", 0, NOW)[0], ["codex:work"])  # caller "other": gemini, gpt, claude order
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["codex:work"])  # caller "other": gemini, gpt, claude order
 
     def test_in_place_read_only_excludes_agy(self):
         self.readings([row("agy:personal", r=5), row("codex:personal")])
-        self.assertEqual(cli.pick("personal", 0, NOW, exclude_agy=True)[0], ["codex:personal"])
+        self.assertEqual(cli.pick("open", 0, NOW, exclude_agy=True)[0], ["codex:personal"])
 
 
 class Snapshot(unittest.TestCase):
@@ -584,7 +615,7 @@ class Snapshot(unittest.TestCase):
 
 class NoTarget(unittest.TestCase):
     def test_with_nothing_usable_it_says_built_in_subagents_and_never_names_a_group(self):
-        msg = cli.no_target("work", "codex:work: logged out")
+        msg = cli.no_target("open", "codex:work: logged out")
         self.assertIn("built-in subagents", msg)
         self.assertNotIn("--group personal", msg)
 
@@ -781,7 +812,7 @@ class Retry(unittest.TestCase):
         cli.pick_for_run = lambda *a, **k: self.picks.append((a, k)) or (self.next, [])
         b.invalidate = self.voided.append
         self.next = ["agy:personal"]
-        self.plan = {"group": "personal", "effort": None, "keep_model": True,
+        self.plan = {"group": "open", "effort": None, "keep_model": True,
                      "repick": {"exclude_agy": False, "guessed": True}}
 
     def test_quota_moves_to_the_next_candidate_once(self):
@@ -954,7 +985,7 @@ class Nudge(NudgeFixture, unittest.TestCase):
         self.assertIn("codex:work", line)
         self.assertIn("agy:personal", line)
         self.assertNotIn("claude:personal ", line.split("Room:")[1])  # never offers the caller's own account
-        self.assertIn("delegate run --group auto", line)
+        self.assertIn("delegate run", line)
 
     def test_a_blocked_pool_gives_judges_reason_not_another_pool(self):
         self.verdicts["claude:personal"] = ("blocked", None, "5h window at 5%, under the 25% floor")
@@ -989,13 +1020,13 @@ class OwnScarce(NudgeFixture, unittest.TestCase):
         self.saved_env = {v: os.environ.pop(v, None) for v in ("DELEGATE_ALLOW_SUBAGENTS", "CLAUDE_CODE_USE_VERTEX",
                                                                "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY",
                                                                "CLAUDE_CODE_SUBAGENT_MODEL")}
-        self.saved_resolve = cli.resolve_group
-        cli.resolve_group = lambda asked, cwd: ("personal", None)
+        self.saved_resolve = cli.resolve_content
+        cli.resolve_content = lambda asked: "open"
         self.spend(6.0)
 
     def tearDown(self):
         super().tearDown()
-        cli.resolve_group = self.saved_resolve
+        cli.resolve_content = self.saved_resolve
         for v, value in self.saved_env.items():
             os.environ.pop(v, None)
             if value is not None:
@@ -1028,7 +1059,7 @@ class OwnScarce(NudgeFixture, unittest.TestCase):
         self.assertIsNone(cli.own_scarce(NOW), "not the owner's own account")
         b.caller = lambda: ("claude", "claude:personal")
         self.assertIsNone(cli.own_spare(NOW), "no built-in reviewer is suggested")
-        for group in ("personal", "work"):
+        for group in ("open",):
             tail = cli.no_target_advice(group, NOW)
             self.assertTrue(tail.endswith(".") or "Never" in tail, tail)
             self.assertIn("built-in subagents are off", tail)
@@ -1041,14 +1072,14 @@ class OwnScarce(NudgeFixture, unittest.TestCase):
         self.assertIn("NO built-in subagent", line)
         self.assertIn("94% used", line)
         self.assertIn("agy:personal", line.split("Room:")[1])
-        self.assertIn("delegate run --group auto", line)
+        self.assertIn("delegate run", line)
 
     def test_built_in_subagents_are_refused_except_haiku_while_delegate_has_room(self):
         for kw in ({}, {"model": "opus"}, {"subagent_type": "fork"}, {"subagent_type": "fork", "model": "haiku"}):
             got = cli.subagent_steer({**self.HOOK, "tool_input": {**self.HOOK["tool_input"], **kw}}, NOW)
             self.assertEqual(got[0], "deny", kw)
             self.assertIn("nearly spent", got[2])
-            self.assertIn("delegate run --group auto --kind review --prompt-file F", got[2])
+            self.assertIn("delegate run --kind review --prompt-file F", got[2])
         got = cli.subagent_steer({**self.HOOK, "tool_input": {**self.HOOK["tool_input"], "model": "haiku"}}, NOW)
         self.assertNotEqual(got and got[0], "deny", "a haiku lookup is still allowed")
         os.environ["DELEGATE_ALLOW_SUBAGENTS"] = "1"
@@ -1060,11 +1091,11 @@ class OwnScarce(NudgeFixture, unittest.TestCase):
         self.assertNotEqual(cli.subagent_steer(self.HOOK, NOW)[0], "deny")
 
     def test_no_message_sends_the_caller_to_its_own_nearly_spent_account(self):
-        self.assertIn("94% used", cli.no_target("personal", "x", NOW))
-        self.assertNotIn("Use your built-in subagents", cli.no_target("personal", "x", NOW))
+        self.assertIn("94% used", cli.no_target("open", "x", NOW))
+        self.assertNotIn("Use your built-in subagents", cli.no_target("open", "x", NOW))
         self.assertIn("defer the rest", cli.builtin_fallback(NOW))
         self.spend(40.0)
-        self.assertIn("Use your built-in subagents", cli.no_target("personal", "x", NOW))
+        self.assertIn("Use your built-in subagents", cli.no_target("open", "x", NOW))
         self.assertEqual(cli.builtin_fallback(NOW), "use your built-in subagents (the Agent tool)")
 
 
@@ -1076,12 +1107,12 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
         self.saved_env = {v: os.environ.pop(v, None) for v in ("DELEGATE_ALLOW_SUBAGENTS", "CLAUDE_CODE_USE_VERTEX",
                                                                "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY",
                                                                "CLAUDE_CODE_SUBAGENT_MODEL")}
-        self.saved_resolve, self.group = cli.resolve_group, "work"
-        cli.resolve_group = lambda asked, cwd: (self.group, None)
+        self.saved_resolve, self.group = cli.resolve_content, "open"
+        cli.resolve_content = lambda asked: self.group
 
     def tearDown(self):
         super().tearDown()
-        cli.resolve_group = self.saved_resolve
+        cli.resolve_content = self.saved_resolve
         for v, value in self.saved_env.items():
             os.environ.pop(v, None)
             if value is not None:
@@ -1113,7 +1144,7 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
             got = self.steer(model=model)
             self.assertEqual(got[0], "note", model)
             self.assertIsNone(got[1], "the input is not rewritten")
-            self.assertIn("delegate run --group auto --kind review --prompt-file F", got[2])
+            self.assertIn("delegate run --kind review --prompt-file F", got[2])
         self.on_pace()
         self.assertIsNone(self.steer(model="opus"), "on pace: nothing to add")
 
@@ -1152,7 +1183,7 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
         self.verdicts["claude:personal"] = ("blocked", None, "week at 2%, under the 5% floor")
         decision, new, why = self.steer(model="opus")
         self.assertEqual((decision, new), ("deny", None))
-        self.assertIn("delegate run --group auto --kind review --prompt-file F", why)
+        self.assertIn("delegate run --kind review --prompt-file F", why)
         self.assertIn("DELEGATE_ALLOW_SUBAGENTS=1", why)
         self.assertEqual(cli.subagent_gate(self.HOOK, NOW), why)
         self.assertIsNone(self.steer(model="haiku"), "a haiku subagent is never refused")
@@ -1226,7 +1257,7 @@ class KindPick(unittest.TestCase):
                        row("codex:personal", r=1.0)])
 
     def pick(self, kind):
-        return cli.pick_for_run("work", 0, NOW, False, False, False, kind=kind)
+        return cli.pick_for_run("open", 0, NOW, False, False, False, kind=kind)
 
     def test_before_the_quota_is_spent_the_kind_changes_nothing(self):
         for kind in ("lookup", "review", "audit"):
@@ -1268,7 +1299,7 @@ class KindPick(unittest.TestCase):
         cli.b.available = lambda t: True
         self.addCleanup(setattr, cli.b, "available", saved)
         with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()) as err:
-            cli.cmd_run(argparse.Namespace(kind="audit", effort=None, group="work", target=["claude:work"], diverse=None,
+            cli.cmd_run(argparse.Namespace(kind="audit", effort=None, group="open", content=None, target=["claude:work"], diverse=None,
                                            write=False, in_place=False, chain=False, prompt="x", prompt_file=None))
         self.assertEqual(e.exception.code, 3)
         self.assertIn("an audit needs a better one", err.getvalue())
@@ -1296,7 +1327,7 @@ class Spill(unittest.TestCase):
         cli.run_one = lambda rundir, i, t, pf, plan: self.ran.append((t, plan["lapse_only"])) or dict(self.results[t])
         cli.pick_for_run = lambda *a, **k: self.picks.append((a, k)) or (self.next, [])
         self.next = ["codex:personal2"]
-        self.plan = {"group": "work", "effort": None, "keep_model": True, "lapse_only": True,
+        self.plan = {"group": "open", "effort": None, "keep_model": True, "lapse_only": True,
                      "spill": {"exclude_agy": False, "guessed": False}}
 
     def test_a_margin_refusal_moves_to_another_persons_account_without_the_lapse_rule(self):
@@ -1321,10 +1352,10 @@ class Spill(unittest.TestCase):
 
     def test_spill_pick_names_the_first_account_with_room_and_none_otherwise(self):
         now = datetime.now(timezone.utc)
-        self.assertEqual(cli.spill_pick("work", now, False, False, None, "audit", {"claude:personal2": "x"}), "codex:personal2")
+        self.assertEqual(cli.spill_pick("personal", now, False, False, None, "audit", {"claude:personal2": "x"}), "codex:personal2")
         self.assertIn("claude:personal2", self.picks[0][1]["skip"])
         self.next = []
-        self.assertIsNone(cli.spill_pick("work", now, False, False, None, "audit", {}))
+        self.assertIsNone(cli.spill_pick("open", now, False, False, None, "audit", {}))
 
     def test_spill_needs_named_other_person_accounts_and_no_write(self):
         run = lambda *x: subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "run", "--group", "work",
@@ -1398,7 +1429,7 @@ class ModelMix(Pick):
         for _ in range(30):
             rs = [row(t, r=left[t] / share[t]) for t in left]
             self.readings(sorted(rs, key=lambda x: -x["r"]))  # b.rows returns best first (budget.order)
-            (got,), _ = cli.pick("personal", 0, NOW)
+            (got,), _ = cli.pick("open", 0, NOW)
             picks.append(got)
             left[got] -= 2
         self.assertEqual(picks[:5], ["agy:personal"] * 5, "the account with more spare goes first")
@@ -1541,19 +1572,28 @@ class Advice(unittest.TestCase):
         self.assertEqual(a["runs_now"], 1)
         self.assertGreater(a["urgency"], 0)
 
-    def pick_json(self, rows, tiers, *args, group="personal", asked=None):
+    def pick_json(self, rows, tiers, *args, group="open", asked=None):
         out = io.StringIO()
 
         def read(ts, now, **k):
             if asked is not None:
                 asked.append(k.get("probe_shared"))
             return [r for r in rows if r["target"] in ts]
-        with unittest.mock.patch.object(cli, "resolve_group", return_value=(group, None)), \
+        with unittest.mock.patch.object(cli, "resolve_content", return_value=group), \
                 unittest.mock.patch.object(b, "here", side_effect=lambda ts: list(ts)), \
                 unittest.mock.patch.object(b, "group_tiers", return_value=tiers), \
                 unittest.mock.patch.object(b, "rows", side_effect=read), contextlib.redirect_stdout(out):
-            cli.cmd_pick(["--group", group, "--kind", "review", "--json", *args])
+            cli.cmd_pick(["--content", group, "--kind", "review", "--json", *args])
         return json.loads(out.getvalue())
+
+    def test_pick_with_content_never_names_an_account_the_class_forbids(self):
+        rows = [self.week_row("codex:personal", "surge", 20, 2), self.week_row("codex:work", "surge", 20, 2)]
+        got = self.pick_json(rows, [b.group_targets("personal")], group="personal")
+        self.assertEqual((got["target"], got["content"]), ("codex:personal", "personal"))
+        self.assertEqual(self.pick_json(rows[1:], [b.group_targets("personal")], group="personal")["action"], "skip",
+                         "only a work account has room: personal content waits")
+        self.assertEqual(self.pick_json(rows, [b.group_targets("internal")], group="internal")["target"], "codex:work")
+        self.assertEqual(self.pick_json(rows[:1], [b.group_targets("internal")], group="internal")["action"], "skip")
 
     def test_pick_baseline_takes_the_least_bad_account_and_skips_only_when_all_are_blocked(self):
         rows = [self.week_row("codex:personal", "hold", 80, 5), {**row("claude:work", "metered"), "pools": "no usage source"}]
@@ -1715,7 +1755,7 @@ class Used(NudgeFixture, unittest.TestCase):
         self.idle_others()
         note = cli.behind_note(self.now)
         self.assertIn("model opus instead of codex:work", note)
-        self.assertEqual(cli.own_spare(self.now, "work"), note)
+        self.assertEqual(cli.own_spare(self.now, "open"), note)
         self.assertEqual(cli.nudge_line(self.now), f"delegate: {note}.")
         self.verdicts["claude:personal"] = ("blocked", None, "5h")
         self.assertIsNone(cli.behind_note(self.now))
@@ -1737,7 +1777,7 @@ class Used(NudgeFixture, unittest.TestCase):
 
     def start(self, *targets, diverse=None, write=False):
         """-> (exit code, stderr) of a `run` that is refused before it starts; "started" when it would start one."""
-        a = argparse.Namespace(group="work", target=list(targets) or None, diverse=diverse, chain=False, write=write,
+        a = argparse.Namespace(group="open", content=None, target=list(targets) or None, diverse=diverse, chain=False, write=write,
                                in_place=write, prompt="x", prompt_file=None, effort=None, kind="review")
         saved = b.rows, cli.sweep, cli.pick_for_run
         self.addCleanup(lambda: (setattr(b, "rows", saved[0]), setattr(cli, "sweep", saved[1]),
@@ -1829,6 +1869,58 @@ class Refusals(unittest.TestCase):
             self.assertNotIn("only on personal machines", p.stderr)
         p = self.run_cli("group", env=env)
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "personal"), "the stub")
+
+    def content_env(self):
+        home, empty = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(shutil.rmtree, empty)
+        return {"HOME": home, "PATH": empty, "ANTHROPIC_VERTEX_PROJECT_ID": "", "DELEGATE_CONTENT": ""}
+
+    def test_personal_content_is_never_run_on_a_work_account_and_never_falls_back(self):
+        env = self.content_env()
+        for t in ("claude:work", "codex:work"):
+            p = self.run_cli("run", "--content", "personal", "--target", t, "--kind", "review", "--prompt", "x", env=env)
+            self.assertEqual(p.returncode, 4, (t, p.stderr))
+            self.assertIn("never runs on a work account", p.stderr)
+        p = self.run_cli("run", "--content", "personal", "--target", "agy:personal", "--target", "claude:work",
+                         "--kind", "review", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 4, "one work account in the list refuses the whole run")
+        p = self.run_cli("run", "--content", "personal", "--target", "codex:work", "--spill", "--lapse-only",
+                         "--kind", "review", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 4, "the class is checked before --spill and --lapse-only")
+        p = self.run_cli("run", "--content", "personal", "--kind", "review", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 3, p.stderr)  # nothing set up here: no target, and no work account tried
+
+    def test_internal_content_runs_only_on_a_work_account(self):
+        env = self.content_env()
+        for t in ("agy:personal", "codex:personal", "claude:personal2", "agy:personal2", "codex:personal2"):
+            p = self.run_cli("run", "--content", "internal", "--target", t, "--kind", "review", "--prompt", "x", env=env)
+            self.assertEqual(p.returncode, 4, (t, p.stderr))
+            self.assertIn("runs only on a work account", p.stderr)
+        p = self.run_cli("run", "--content", "internal", "--target", "codex:work", "--kind", "review", "--prompt", "x", env=env)
+        self.assertNotEqual(p.returncode, 4, "a work account takes internal content")
+
+    def test_open_is_the_default_and_the_environment_sets_it_and_a_typo_fails_closed(self):
+        env = self.content_env()
+        p = self.run_cli("run", "--target", "codex:work", "--kind", "review", "--prompt", "x", env=env)
+        self.assertNotEqual(p.returncode, 4, "open content: any account")
+        p = self.run_cli("run", "--target", "codex:work", "--kind", "review", "--prompt", "x", env={**env, "DELEGATE_CONTENT": "personal"})
+        self.assertEqual(p.returncode, 4, "the environment sets the class when no flag does")
+        p = self.run_cli("run", "--content", "open", "--target", "codex:work", "--kind", "review", "--prompt", "x",
+                         env={**env, "DELEGATE_CONTENT": "personal"})
+        self.assertNotEqual(p.returncode, 4, "the flag wins")
+        p = self.run_cli("run", "--target", "codex:work", "--kind", "review", "--prompt", "x", env={**env, "DELEGATE_CONTENT": "persnal"})
+        self.assertEqual(p.returncode, 2, "an unknown class is refused, not read as open")
+        p = self.run_cli("run", "--content", "persnal", "--kind", "review", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 2)
+
+    def test_the_classes_split_the_targets_by_their_account(self):
+        for t in b.group_targets("personal"):
+            self.assertNotEqual(b.TARGETS[t].group, "work")
+        for t in b.group_targets("internal"):
+            self.assertEqual(b.TARGETS[t].group, "work")
+        self.assertEqual(sorted(b.group_targets("open")), sorted(b.TARGETS))
+        self.assertEqual(b.group_targets("persnal"), [], "an unknown class has no account")
 
     def test_a_named_target_that_cannot_sign_in_is_refused(self):
         home = tempfile.mkdtemp()
@@ -1930,7 +2022,7 @@ class Refusals(unittest.TestCase):
         b.rows = lambda targets, now, *a, **k: asked.extend(targets) or [
             row(t, "unread: a shared account is read only when a run is about to use it"
                 if t == "claude:personal2" else "blocked: out") for t in targets]
-        why = cli.why_none("personal", NOW, True, True)
+        why = cli.why_none("open", NOW, True, True)
         self.assertIn("claude:personal2: left out", why)
         self.assertIn("another person's account", why)
         self.assertNotIn("unread", why)
@@ -2103,29 +2195,29 @@ class SharedReads(unittest.TestCase):
         week = b.Pool("week", 90.0, b.WEEK, NOW + timedelta(days=1))  # 10% used with a day to go: on the even line
         cli.shared_ok = lambda t, now, *a, **k: self.reads.append(t) or self.cache.update(
             {t: {"at": NOW.timestamp(), "pools": b.to_json([week]), "by_run": True}}) or (True, "spare")
-        self.assertEqual(self.first("work"), [t])
+        self.assertEqual(self.first("open"), [t])
         self.assertEqual(self.reads, [t], "read once to learn its week")
 
     def test_the_shared_account_is_read_for_its_rank_in_a_personal_group_and_never_for_a_careful_run(self):
-        self.first("personal")
+        self.first("open")
         self.assertEqual(self.reads, ["claude:personal2"])
         self.reads.clear()
-        self.first("personal", careful=True)
-        self.first("work", careful=True)
+        self.first("open", careful=True)
+        self.first("open", careful=True)
         self.assertEqual(self.reads, [])
 
     def test_a_login_problem_is_not_read_again_but_a_failed_read_is(self):
         self.verdicts = {t: "-" for t in ("claude:work", "codex:work")}
         t = "claude:personal2"
         self.cache[t] = {"at": 0, "pools": "logged out: start a session in that profile and run /login"}
-        self.first("work")
+        self.first("open")
         self.assertEqual(self.reads, [])
         self.cache[t] = {"at": 0, "pools": "error: TimeoutError"}
-        self.first("work")
+        self.first("open")
         self.assertEqual(self.reads, [t])
         self.reads.clear()
         self.cache[t] = {"at": NOW.timestamp() - 60, "pools": "error: TimeoutError"}  # read a minute ago: not again yet
-        self.first("work")
+        self.first("open")
         self.assertEqual(self.reads, [])
 
 
@@ -2222,7 +2314,7 @@ esac
         self.rundir = f"{self.tmp}/run"
         os.makedirs(self.rundir)
         self.plan = {"chain": False, "targets": ["claude:personal"], "write": False, "workdir": self.tmp,
-                     "keep_model": True, "group": "personal"}
+                     "keep_model": True, "group": "open"}
         self.slot = None
 
     def run_one(self, mode, target="claude:personal"):
