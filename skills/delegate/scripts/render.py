@@ -115,7 +115,7 @@ def summary(x, now, pools=None):
     if m:
         n, left, keep, t = m.groups()
         return (f"On hold: its {win(n)} is down to {left}%, close to the last {keep}% delegate keeps unspent, so it "
-                f"gets only light work until that window refills {_when(n, pools, now, t)}.")
+                f"is used only when no other account has room, until that window refills {_when(n, pools, now, t)}.")
     m = re.match(r"^(.+?) empty, resets in (.+)$", why)
     if m:
         n, t = m.groups()
@@ -124,8 +124,8 @@ def summary(x, now, pools=None):
                  r"use each down to (\d+)%$", why)
     if m:
         n, left, t, short, can, keep = m.groups()
-        return (f"Use it hard: its {win(n)} has {left}% left and resets in {t}, more than normal use can spend (about "
-                f"{can}% by then), so delegate runs each {plain_window(short)} down to {keep}% left.")
+        return (f"Use it hard: its {win(n)} has {left}% left and resets in {t}, and its {plain_window(short)}s can spend "
+                f"only about {can}% of the week by then even run down to {keep}% left, so delegate uses each that far.")
     if why == "shared: no complete weekly reading":
         return ("Not used: it is another person's account and its weekly usage could not be read in full, so delegate "
                 "stays off it until a reading succeeds.")
@@ -135,7 +135,7 @@ def summary(x, now, pools=None):
     m = re.match(r"^shared lapse: (.+?) (\d+)% used, keeping (\d+)% left$", why)
     if m:
         n, used, keep = m.groups()
-        return (f"Paused: another person's account whose week is about to lapse, but its {win(n)} is {used}% used and "
+        return (f"Paused: another person's account with quota about to lapse, but its {win(n)} is {used}% used and "
                 f"delegate keeps {keep}% for the owner; work resumes when that window has room.")
     m = re.match(r"^shared lapse: (.+?) does not lapse and is (\d+)% used$", why)
     if m:
@@ -145,7 +145,6 @@ def summary(x, now, pools=None):
     m = re.match(r"^shared lapse: (.+?) (\d+)% used, (.+?): use each 5h window down to (\d+)% left", why)
     if m:
         n, used, what, keep = m.groups()
-        what = re.sub(r"^resets in", "resets in", what)
         return (f"Use it: another person's account whose {win(n)} is {used}% used and {what}, so delegate runs each "
                 f"5-hour window down to {keep}% left before it lapses.")
     m = re.match(r"^shared: owner active \((.+?) (\d+)% used\)(?:, rolls over in (.+))?$", why)
@@ -347,12 +346,13 @@ def unused(x, judged, b):
 
 def loud_idle(x, j, judged, live):
     """A short window with nothing used on an account delegate should be spending (usable, or holding banked resets),
-    unless its week is ahead of target so there is nothing left to catch up on."""
+    unless a longer window is not behind its target (nothing to catch up on)."""
     if j["state"] != "idle" or j["used"] > 1:
         return False
     if x["verdict"] not in GOOD and not live:
         return False
-    return not any(w["state"] == "ahead" for w in judged[x["target"]] if w["pool"].window > j["pool"].window)
+    longer = [w for w in judged[x["target"]] if w["pool"].window > j["pool"].window]
+    return bool(longer) and any(w["state"] == "under" for w in longer)
 
 
 def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None):
@@ -365,7 +365,7 @@ def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None):
             out.append((x["target"], "nothing used at all: its quota is not being spent, so all of it will lapse "
                         "unless work is sent to it  << FAR BEHIND"))
         live = [e for e in (banked or {}).get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
-        if live and x["verdict"] not in GOOD:  # a reset that expires is a reason to spend: say it when nothing is
+        if live and x["verdict"] in ("blocked", "reserved"):  # a reset that expires is a reason to spend: say it when nothing is
             n, soonest = sum(e["count"] for e in live), live[0]["expires"]
             out.append((x["target"], f"{n} banked reset{'s' if n != 1 else ''} expire{'' if n != 1 else 's'} "
                         f"{local_reset(soonest, now)} (in {span(soonest - now)}) but delegate is not sending it work "
@@ -457,7 +457,7 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         for e in banked.get(x["target"], []):
             text = e if isinstance(e, str) else banked_line(e, now)
             code = DIM if not isinstance(e, str) and e["expires"] <= now else CYAN
-            lines += [paint(("    " if i == 0 else "      ") + ln, code) for i, ln in enumerate(textwrap.wrap(text, width - 4))]
+            lines += [paint(("    " if i == 0 else "      ") + ln, code) for i, ln in enumerate(textwrap.wrap(text, width - 6))]
     lines += [""] + [paint(ln, BOLD) for ln in textwrap.wrap(f"Usable now: {usable} of {total} accounts on this machine.", width)]
     key = {"on": "on target = within a few points of the target: good",
            "under": f"N behind = N points under the target; the quota left will lapse unless used (red: {FAR_BEHIND}+ behind)",
