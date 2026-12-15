@@ -30,7 +30,7 @@ cli = importlib.util.module_from_spec(_spec)
 _loader.exec_module(cli)
 b = cli.b
 render = cli.render
-real_plan_tiers = render.plan_tiers
+real_plan_facts = render.plan_facts
 
 
 def _open_work_pool():
@@ -73,7 +73,7 @@ class Tokens(unittest.TestCase):
             return [x for x in self.rs if x["target"] in targets]
         b.rows = rows
         b.with_models = lambda rs: [dict(x, model="test-model") for x in rs]
-        self.plans = unittest.mock.patch.object(render, "plan_tiers", lambda *a, **k: {})  # never the real CLI or cache
+        self.plans = unittest.mock.patch.object(render, "plan_facts", lambda *a, **k: {})  # never the real CLI or cache
         self.plans.start()
         self.addCleanup(self.plans.stop)
 
@@ -562,40 +562,70 @@ class Tokens(unittest.TestCase):
         self.assertNotIn("target", line)
         self.assertIn("used 0%", line)
 
-    def test_ultra_plan_has_no_five_hour_line_that_pretends_one_is_missing(self):
+    def test_an_agy_window_shows_real_use_once_it_has_started(self):
+        now = datetime.now(timezone.utc)
+        # as parse_agy reads a window agy has started: a real reset time and less than 100% left
+        pools = b.parse_agy("Gemini Models\tWeekly Limit Remaining\t80%\t" + (now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                            + "\nGemini Models\tFive Hour Limit Remaining\t90%\t" + (now + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                            + "\n", "personal2", now)
+        out = render.render([row("claude:personal"), dict(row("agy:personal2"), pools=pools)], [], now, "t", "", b, width=100)
+        week = next(ln for ln in out.splitlines() if ln.strip().startswith("week") and "used 20%" in ln)
+        self.assertRegex(week, r"target \d+%")
+        self.assertNotIn("not started", week)
+        self.assertIn("used 10%", out)
+
+    def test_a_plan_without_a_five_hour_window_is_learned_from_readings_not_named(self):
         now = datetime.now(timezone.utc)
         week = b.Pool("week", 90, b.WEEK, now + timedelta(days=3))
-        accounts = [dict(row("claude:personal"), pools=[week]), dict(row("claude:personal2"), pools=[week])]
-        out = render.render(accounts, [], now, "test", "claude:personal", b, plans={"claude:personal": "max_20x", "claude:personal2": "pro"})
+        h5 = b.Pool("session 5h", 90, b.H5, now + timedelta(hours=2))
+        accounts = [dict(row("claude:personal"), pools=[week]), dict(row("claude:personal2"), pools=[h5, week])]
+        t0 = now.timestamp()
+        facts = {"claude:personal": {"tier": "plan-x", "first": t0 - 5 * 86400, "last_5h": None},
+                 "claude:personal2": {"tier": "plan-y", "first": t0 - 5 * 86400, "last_5h": t0}}
+        out = render.render(accounts, [], now, "test", "claude:personal", b, facts=facts)
         mine = out.split("claude:personal (this session)  Available")[1].split("\nclaude:personal2  Available")[0]
-        self.assertIn("none: the Max 20x plan has no 5-hour limit", mine)
+        self.assertIn("none seen in 5 days of readings: only a weekly limit (account plan: plan-x)", mine)
         self.assertNotIn("starts with the next use", mine)
-        self.assertIn("starts with the next use", out.split("\nclaude:personal2  Available")[1])  # a plan with 5h: window just not open
-        # the missing window does not enter pacing: the week alone is judged
-        self.assertEqual([j["name"] for j in render.judge_account(accounts[0], b, now)], ["week"])
+        self.assertNotIn("5-hour  none", out.split("\nclaude:personal2  Available")[1])  # it reports a 5-hour window
+        for name in ("Ultra", "Max 20x", "Pro"):  # no table of plan names to go stale
+            self.assertNotIn(name, out)
+        young = dict(facts["claude:personal"], first=t0 - 3600)
+        self.assertIn("watching", render.five_hour_note(young, now))  # too soon to say there is none
+        seen = dict(facts["claude:personal"], last_5h=t0 - 86400)
+        self.assertIn("not open now (last seen", render.five_hour_note(seen, now))
+        self.assertIn("not reported now", render.five_hour_note(None, now))
+        self.assertEqual([j["name"] for j in render.judge_account(accounts[0], b, now)], ["week"])  # pacing sees only the week
 
-    def test_plan_tiers_are_read_once_and_cached(self):
-        path = os.path.join(tempfile.mkdtemp(), "plans.json")
+    def test_plan_facts_learn_once_cache_and_survive_junk(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        path, log = os.path.join(d, "plans.json"), os.path.join(d, "budget.log")
+        with open(log, "w") as f:
+            f.write("2026-12-10T11:30:49Z claude:personal=ok,p1.03,72% claude:personal2=stale\n")
+        now = datetime.now(timezone.utc)
+        week = b.Pool("week", 90, b.WEEK, now + timedelta(days=3))
+        h5 = b.Pool("session 5h", 90, b.H5, now + timedelta(hours=2))
+        accs = [dict(row("claude:personal"), pools=[week]), dict(row("claude:personal2"), pools=[h5, week])]
         asked = []
         def status(t):
             asked.append(t)
-            return "max_20x"
-        self.assertEqual(real_plan_tiers(["claude:personal"], path, status), {"claude:personal": "max_20x"})
-        self.assertEqual(real_plan_tiers(["claude:personal"], path, status), {"claude:personal": "max_20x"})
-        self.assertEqual(asked, ["claude:personal"])
-        self.assertEqual(real_plan_tiers(["claude:personal2"], path, lambda t: None), {})  # unreadable: left out
-        tried = []
-        real_plan_tiers(["claude:personal2"], path, lambda t: tried.append(t))  # a failure is not retried at once
-        self.assertEqual(tried, [])
-        real_plan_tiers(["claude:personal"], path, status, now=time.time() + 8 * 86400)  # a week-old entry is read again
-        self.assertEqual(asked, ["claude:personal"] * 2)
-
-    def test_a_corrupt_plan_cache_is_ignored(self):
-        for text in ("[]", '{"claude:personal": {"tier": "pro", "at": "x"}}', "not json"):
-            path = os.path.join(tempfile.mkdtemp(), "plans.json")
+            return "id-" + t[-1]
+        t0 = now.timestamp()
+        got = real_plan_facts(accs, path, status, t0, log_path=log, b=b)
+        self.assertEqual(got["claude:personal"]["tier"], "id-l")
+        self.assertEqual(got["claude:personal"]["first"], 1796902249)  # when the budget log first saw it
+        self.assertIsNone(got["claude:personal"]["last_5h"])
+        self.assertEqual(got["claude:personal2"]["last_5h"], t0)
+        real_plan_facts(accs, path, status, t0 + 60, log_path=log, b=b)
+        self.assertEqual(len(asked), 2)  # a weekly read, not one per run
+        real_plan_facts(accs, path, status, t0 + 8 * 86400, log_path=log, b=b)
+        self.assertEqual(len(asked), 4)  # a week-old read is taken again
+        keep = real_plan_facts(accs, path, lambda t: None, t0 + 16 * 86400, log_path=log, b=b)  # a failed read keeps the id
+        self.assertEqual(keep["claude:personal"]["tier"], "id-l")
+        for text in ("[]", "not json", '{"claude:personal": {"first": "x", "at": "y", "last_5h": []}}'):
             with open(path, "w") as f:
                 f.write(text)
-            self.assertEqual(real_plan_tiers(["claude:personal"], path, lambda t: "max_20x"), {"claude:personal": "max_20x"})
+            self.assertIn("claude:personal", real_plan_facts(accs, path, status, t0, log_path=log, b=b))
 
     def test_missing_work_login_on_a_personal_machine_is_not_listed(self):
         self.rs = [row("claude:personal"), row("codex:work", "logged out: run login"),
