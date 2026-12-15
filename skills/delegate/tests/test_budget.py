@@ -1150,6 +1150,25 @@ class Recorded(unittest.TestCase):
         self.assertGreater(r, 1.3)
         self.assertEqual(self.judged(self.at + timedelta(hours=b.RECORDED_FRESH_H + 1))[:2], ("metered", None))
 
+    def test_figures_recorded_at_once_keep_each_other(self):
+        # Two sessions record different accounts together: each reads the file before the other writes it.
+        import threading
+        load = b.load_used
+
+        def slow_load():
+            data = load()
+            time.sleep(0.3)
+            return data
+
+        self.addCleanup(setattr, b, "load_used", load)
+        b.load_used = slow_load
+        threads = [threading.Thread(target=self.record, args=(10, t)) for t in ("codex:work", "claude:work")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(load()), ["claude:work", "codex:work"])
+
     def record_week(self, used, reset=None):
         reset = reset or self.at + timedelta(days=2)
         b.save_used("codex:work", {"used": used, "at": self.at.timestamp(), "reset": reset.timestamp(), "period": "week"})

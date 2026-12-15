@@ -869,12 +869,17 @@ def save_cache(cache):
 
 
 @contextmanager
-def cache_locked():
-    """Hold the cache's lock around a read-modify-write: parallel runs marking accounts never overwrite each other."""
-    os.makedirs(os.path.dirname(cache_path()), mode=0o700, exist_ok=True)
-    with open(f"{cache_path()}.lock", "w") as lock:
+def file_locked(path):
+    """Hold `path`'s lock around a read-modify-write of it: parallel writers never overwrite each other."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(f"{path}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def cache_locked():
+    """Hold the cache's lock: parallel runs marking accounts never overwrite each other."""
+    return file_locked(cache_path())
 
 
 UNUSABLE_HOLD = knob("UNUSABLE_HOLD", 6 * 3600, 60, 172800,
@@ -955,18 +960,19 @@ def save_used(target, entry):
 
 
 def save_used_many(changes):
-    """Apply {key: entry or None} in one file replacement: a reader never sees a half-made change."""
-    data = load_used()
-    for key, entry in changes.items():
-        data.pop(key, None)
-        if entry:
-            data[key] = entry
+    """Apply {key: entry or None} in one file replacement: a reader never sees a half-made change. Under the file's lock, so
+    sessions recording different accounts at once keep each other's figures."""
     path = os.path.join(HOME, USED_FILE)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}"
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    os.replace(tmp, path)
+    with file_locked(path):
+        data = load_used()
+        for key, entry in changes.items():
+            data.pop(key, None)
+            if entry:
+                data[key] = entry
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
 
 
 WORK_POOL_FILE = ".config/delegate/work-pool.json"
