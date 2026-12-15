@@ -74,31 +74,55 @@ class Tokens(unittest.TestCase):
             cli.cmd_tokens([])
         return out.getvalue()
 
-    def test_default_view_is_one_plain_row_per_account_within_100_columns(self):
+    def test_default_view_flags_under_use_not_near_limits_and_fits_100_columns(self):
         now = datetime.now(timezone.utc)
-        low = b.Pool("Gemini 5h", 5, b.H5, now + timedelta(hours=1))
-        wk = b.Pool("week", 98, b.WEEK, now + timedelta(days=2))
-        self.rs = [dict(row("claude:personal"), pools=[wk]), dict(row("codex:personal"), pools=[low, wk]),
-                   dict(row("codex:work"), verdict="logged out: run login", pools=[])]
+        low = b.Pool("Gemini 5h", 5, b.H5, now + timedelta(hours=1))  # 95% used inside its window: the budget at work
+        behind = b.Pool("week", 98, b.WEEK, now + timedelta(days=2))  # 2% used, target 71%: quota that will lapse
+        self.rs = [dict(row("claude:personal"), pools=[behind]), dict(row("codex:personal"), pools=[low, behind])]
         out = self.compact()
         self.assertNotIn("\033", out)  # not a TTY
         self.assertTrue(all(len(ln) <= 100 for ln in out.splitlines()))
-        self.assertIn("NEEDS ATTENTION", out)
-        self.assertIn("codex:work  needs login", out)
-        self.assertNotIn("near limit", out)  # budgets are meant to be used: no action, no warning
-        rows = [ln for ln in out.splitlines() if ln.lstrip("> ").startswith(("claude:personal ", "codex:personal "))]
-        self.assertEqual(len(rows), 2)
-        self.assertIn("behind", rows[0])
-        self.assertNotIn("read ", out)
+        self.assertIn("NEEDS ACTION", out)
+        self.assertIn("claude:personal: week: 98% of the quota will lapse", out)
+        self.assertNotIn("Gemini", out.split("\n\n")[1] if "NEEDS ACTION" in out else "")  # near a limit: not a flag
+        self.assertIn("UNDER-USED", out)
+        self.assertIn("Bar:  = used so far", out)  # the legend is on the page
 
-    def test_next_weeks_reset_is_not_labelled_as_today_and_model_pools_warn(self):
+    def test_ahead_is_fine_until_it_would_run_out_before_the_reset(self):
+        now = datetime.now(timezone.utc)
+        fast = b.Pool("week", 30, b.WEEK, now + b.WEEK / 2)  # 70% used at the halfway point: empty at ~71% of the week
+        j2 = render.judge(fast, now, b, False)
+        self.assertEqual(j2["state"], "runs_out")
+        self.assertLess(j2["out_at"], fast.reset)
+        self.assertEqual(render.judge(b.Pool("week", 38, b.WEEK, now + b.WEEK / 2), now, b, False)["state"], "ahead")  # 62%: a fast pace, lasts to near the reset
+        self.assertEqual(render.judge(b.Pool("week", 52, b.WEEK, now + b.WEEK / 2), now, b, False)["state"], "on")
+        short = render.judge(b.Pool("5h", 100, b.H5, now + b.H5 * 0.4), now, b, True)
+        self.assertIn(short["state"], ("on", "idle"))
+        under = render.judge(b.Pool("week", 100, b.WEEK, now + b.WEEK * 0.2), now, b, False)
+        self.assertEqual(under["state"], "under")
+        self.assertEqual(render.judge(b.Pool("week", 0, b.WEEK, now + b.WEEK / 2), now, b, False)["state"], "empty")
+
+    def test_login_and_failed_reading_are_actions(self):
+        now = datetime.now(timezone.utc)
+        out = render.render([dict(row("claude:personal", "error: no usage figures"), pools=[])],
+                            [row("codex:work", "logged out: run login")], now, "t", "", b, width=100)
+        self.assertIn("codex:work: needs a login", out)
+        self.assertIn("usage reading failed", out)
+
+    def test_narrow_width_never_wraps_rows(self):
+        now = datetime.now(timezone.utc)
+        self.rs = [dict(row("claude:personal"), pools=[b.Pool("week", 50, b.WEEK, now + timedelta(days=3))])]
+        out = b_render(self.rs, now, width=60)
+        self.assertTrue(all(len(ln) <= 60 for ln in out.splitlines()))
+
+    def test_reset_times_say_the_day_and_model_limits_and_color_render(self):
         now = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
         self.assertIn("Dec", render.local_reset(now + timedelta(days=7, hours=-2), now))
-        self.assertEqual(render.local_reset(now, now), now.astimezone().strftime("%H:%M"))
+        self.assertEqual(render.local_reset(now, now), "today " + now.astimezone().strftime("%H:%M"))
         m = b.Pool("Opus week", 4, b.WEEK, now + timedelta(days=2), model="opus")
         x = dict(row("claude:personal"), pools=[m, b.Pool("week", 50, b.WEEK, now + timedelta(days=3))])
         out = render.render([x], [], now, "t", "", b, width=100)
-        self.assertNotIn("NEEDS ATTENTION", out)
+        self.assertIn("week (opus)", out)  # a one-model limit is a window of its own on the page
         colored = render.render([x], [], now, "t", "", b, width=100, color=True)
         self.assertIn("\033[", colored)
         self.assertTrue(all(len(ln) <= 40 for ln in render.render([x], [], now, "t", "", b, width=40).splitlines()))
@@ -110,12 +134,6 @@ class Tokens(unittest.TestCase):
         self.assertTrue(render.want_color(T(), {}))
         self.assertFalse(render.want_color(T(), {"NO_COLOR": "1"}))
         self.assertFalse(render.want_color(io.StringIO(), {}))
-
-    def test_narrow_width_never_wraps_rows(self):
-        now = datetime.now(timezone.utc)
-        self.rs = [dict(row("claude:personal"), pools=[b.Pool("week", 50, b.WEEK, now + timedelta(days=3))])]
-        out = b_render(self.rs, now, width=60)
-        self.assertTrue(all(len(ln) <= 60 for ln in out.splitlines()))
 
     def test_the_plan_for_each_week_and_a_summary_line(self):
         now = datetime.now(timezone.utc)
@@ -225,8 +243,8 @@ class Tokens(unittest.TestCase):
             out = self.compact()
         self.assertNotIn("codex:work", out)
         self.assertIn("claude:work", out)  # logged in: shown whatever the machine
-        self.assertNotIn("NEEDS ATTENTION", out)
-        self.assertIn("usable now: 2 of 2", out)
+        self.assertNotIn("needs a login", out)
+        self.assertIn("Usable now: 2 of 2", out)
 
     def test_unmade_home_of_another_persons_account_is_left_out(self):
         self.profile = "personal"

@@ -43,9 +43,10 @@ delegate: hand a self-contained task to agents on other models and accounts.
       A weekly allowance (ChatGPT work Codex): add --week and --resets (its reset day); it is paced on the same
       even line as a read week, and a fresh figure showing it under-used makes it ok to spend. No figure: show.
   delegate tokens [--json] [--fresh] [--verbose]
-      Every account this machine should use, one row each: % used in the short and long window, local reset time,
-      pace against plan; a warning block for logins needed and accounts near a limit. --verbose: every window in
-      full. --json: unchanged (machine-readable).
+      Every account this machine should use, each window drawn as use against its even-spend target (a bar, used %,
+      target %, a status word, the local reset time). Success is tracking the target: ON TARGET is good, UNDER-USED
+      (quota that will lapse) and RUNS OUT are what the NEEDS ACTION block lists, with logins and failed readings.
+      --verbose: the long listing. --json: unchanged (machine-readable).
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
   delegate pick --kind K [--content personal|internal|open] [--json]   the account for the next scheduled run, or skip and why
       [--baseline]  a run that must happen: the least-bad account that is not blocked (a hold counts as one run)
@@ -1785,7 +1786,11 @@ def cmd_tokens(argv):
 
     summary = plan_summary(accounts, now)
     if not a.verbose:
-        print(render.render(accounts, unauthenticated, now, profile, caller, b, summary=summary,
+        import resets
+        es = resets.load()  # declared limit resets (banked), shown under their account
+        banked = {x["target"]: [f"{e['kind']} x{e['count']}, expires {render.local_reset(e['expires'], now)}"
+                                for e in resets.active(es, x["target"], now)] for x in accounts}
+        print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked,
                             color=render.want_color(sys.stdout), width=render.width_of(sys.stdout),
                             expected=len(targets)))
         return
