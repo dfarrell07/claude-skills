@@ -40,6 +40,13 @@ b.USED_FILE = os.devnull
 b.unmade = lambda t: False
 
 
+def live(w, days_left=4):
+    """A world whose clock is the real one (the CLI reads it itself), with its week ending days_left from now."""
+    w.now = datetime.now(timezone.utc)
+    w.week_end = w.now + timedelta(days=days_left)
+    return w
+
+
 class World:
     """Accounts with a week pool each (percent left) plus a 5h pool; judged by the real b.judge as a cron script (no caller)."""
 
@@ -218,7 +225,7 @@ class Sim(unittest.TestCase):
 
     def test_a_named_anchor_below_its_floor_is_refused_with_exit_3(self):
         w = World(random.Random(9))
-        w.now = START + timedelta(days=2)
+        live(w)
         w.left[ANCHOR] = 20.0
         b.rows = w.rows
         import argparse
@@ -244,16 +251,21 @@ class Sim(unittest.TestCase):
 
     def test_a_chain_step_checks_the_floor_again_as_it_starts(self):
         w = World(random.Random(13))
-        w.now = START + timedelta(days=2)
+        live(w)
         w.left[ANCHOR] = 25.0  # crossed the floor since the chain was planned
         b.rows = w.rows
         res = cli.run_one("/nonexistent-run", 2, ANCHOR, "/nonexistent-prompt", {"write": False, "workdir": "/x", "effort": None})
         self.assertFalse(res["ok"])
         self.assertIn("anchor reserve", res["line"])
+        plan = {"write": False, "workdir": "/x", "effort": None}
+        w.left[ANCHOR] = 0.0
+        self.assertFalse(cli.run_one("/nonexistent-run", 2, ANCHOR, "/nonexistent-prompt", plan)["ok"], "an empty week")
+        w.down[ANCHOR] = "error: probe timed out"
+        self.assertFalse(cli.run_one("/nonexistent-run", 2, ANCHOR, "/nonexistent-prompt", plan)["ok"], "an unreadable week")
 
     def test_a_baseline_pick_from_the_anchors_own_session_still_honors_the_floor(self):
         w = World(random.Random(15))
-        w.now = START + timedelta(days=2)
+        live(w)
         w.left[ANCHOR] = 20.0
         b.rows = lambda ts, now, *a, **k: [{**w.row(t), "verdict": "ok", "why": ""} if t == ANCHOR else w.row(t) for t in ts]  # own: exempt
         import contextlib
@@ -268,7 +280,7 @@ class Sim(unittest.TestCase):
 
     def test_pick_never_reads_the_anchor_unless_a_baseline_run_has_nothing_else(self):
         w = World(random.Random(11))
-        w.now = START + timedelta(days=1)
+        live(w)
         asked = []
 
         def rows(ts, now, *a, **k):

@@ -69,8 +69,9 @@ protection of other people's accounts and of the caller's own scarce week, below
 never starts a run on it with its week at or below `ANCHOR_FLOOR` (30%, a knob; `DELEGATE_ANCHOR` names another account),
 or with no readable week: its verdict is `reserved`, and a named `--target claude:personal` is refused too (exit 3). A run
 that is already going is not cut off, and the floor is checked when a run or a chain's step starts, so the margin covers
-what a session spends meanwhile. Above the floor it is the last tier: every other allowed account with room goes first; it
-never surges, never takes a first-tier slot, and `pick` (the scheduler's) does not read it at all unless `--baseline` has no
+what a session spends meanwhile (the reading a step uses may be up to `CACHE_TTL`, 5 minutes, old). An empty or
+unreadable week stops a run or step at its start, too. Above the floor it is the last tier: every other allowed account with room
+goes first; it never surges, never takes a first-tier slot, and `pick` (the scheduler's) does not read it at all unless `--baseline` has no
 other account. A panel takes it once at most, and only for a model family nobody else has. `advice` never asks for work on
 it. An exhausted or unreadable anchor changes nothing about what the other accounts can do. `budget` and `advice --json`
 show the floor and the room above it. An automatic `run` that finds no other account may read the anchor with one tiny
