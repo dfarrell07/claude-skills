@@ -1824,21 +1824,22 @@ def cmd_tokens(argv):
         import resets
         es = resets.load()  # declared limit resets (banked), shown under their account
         banked = {x["target"]: render.banked_entries(es, x["target"], now) for x in accounts}
-        def plan_of(target):  # `claude auth status` is slow on a busy machine; plan_tiers asks once a week
+        def plan_of(target):  # `claude auth status` is slow on a busy machine; plan_facts asks at most weekly
             acct = b.TARGETS[target].account
             env = {"CLAUDE_CODE_USE_VERTEX": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                    "CLAUDE_CONFIG_DIR": f"{b.HOME}/.claude-per2" if acct == "personal2" else f"{b.HOME}/.claude"}
             try:
-                out = b.run(["claude", "auth", "status"], env, timeout=20)
-                tier = json.loads(out).get("planTier")
+                st = json.loads(b.run(["claude", "auth", "status"], env, timeout=20))
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 return None
+            tier = st.get("planTier") or st.get("subscriptionType")  # as the account reports it: no table of names
             return tier if isinstance(tier, str) else None
-        plans = render.plan_tiers([x["target"] for x in accounts if b.TARGETS[x["target"]].tool == "claude"
+        facts = render.plan_facts([x for x in accounts if b.TARGETS[x["target"]].tool == "claude"
                                    and x["target"] != "claude:work"],
-                                  f"{b.HOME}/.cache/delegate/plans.json", plan_of)
+                                  f"{b.HOME}/.cache/delegate/plans.json", plan_of, now.timestamp(),
+                                  log_path=f"{b.HOME}/.local/state/delegate/budget.log", b=b)
         models = models_view([x["target"] for x in accounts], now)
-        print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, plans=plans, models=models,
+        print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, facts=facts, models=models,
                             color=render.want_color(sys.stdout), width=render.width_of(sys.stdout),
                             expected=len(targets)))
         return

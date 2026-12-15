@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 import textwrap
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 BAR = 14
 RED, GREEN, YELLOW, DIM, BOLD, CYAN = "31", "32", "33", "2", "1", "36"
@@ -312,15 +312,28 @@ def busy(verdict):
     return verdict.startswith("error") and ("did not answer in time" in verdict or "TimeoutExpired" in verdict)
 
 
-NO_5H_TIERS = {"max_20x"}  # Claude plans (`claude auth status` planTier) that have no 5-hour limit: only a weekly one
-PLAN_NAMES = {"max_20x": "Max 20x", "max_5x": "Max 5x", "pro": "Pro"}
+WATCH_DAYS = 2  # days of readings with no 5-hour window ever seen before an account is said to have none
 
 
-def plan_tiers(targets, path, run_status=None, now=None, max_age=7 * 86400, retry=3600):
-    """{target: planTier} for Claude accounts, from a small cache file; a missing or week-old entry is read once with
-    `run_status(target)` (a slow `claude auth status`) and saved. A failed read is saved too, and not retried for
-    `retry` seconds, so a busy machine is not asked every run. Anything unreadable is left out: the view then says
-    nothing about the plan rather than guessing."""
+def _first_logged(log_path, target):
+    """Epoch of the earliest line of the budget log that mentions the target (readings are logged every few hours)."""
+    import calendar, time
+    try:
+        with open(log_path) as f:
+            for line in f:
+                if f" {target}=" in line:
+                    return calendar.timegm(time.strptime(line.split(" ", 1)[0], "%Y-%m-%dT%H:%M:%SZ"))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def plan_facts(accounts, path, run_status=None, now=None, max_age=7 * 86400, retry=3600, log_path=None, b=None):
+    """{target: {"tier", "first", "last_5h"}} for Claude accounts, learned from real data and kept in a small cache:
+    `tier` is the plan id the account itself reports (`run_status(target)` runs the slow `claude auth status`, at most
+    weekly; a failed read is not retried for `retry` seconds), `first` is when this account was first watched
+    (seeded from the budget log) and `last_5h` when a 5-hour window was last seen in its readings. No plan name or
+    limit is written down here: what an account has is what it reports."""
     import json, os, time
     now = now or time.time()
     try:
@@ -331,18 +344,23 @@ def plan_tiers(targets, path, run_status=None, now=None, max_age=7 * 86400, retr
     if not isinstance(cache, dict):
         cache = {}
     out, changed = {}, False
-    for t in targets:
-        c = cache.get(t)
-        at = c.get("at") if isinstance(c, dict) else None
-        at = at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0
-        tier = c.get("tier") if isinstance(c, dict) else None
-        fresh = now - at < (max_age if isinstance(tier, str) else retry)
-        if not fresh and run_status:
-            tier = run_status(t)
-            cache[t] = {"tier": tier if isinstance(tier, str) else None, "at": now}
+    for x in accounts:
+        t = x["target"]
+        c = cache.get(t) if isinstance(cache.get(t), dict) else {}
+        num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+        rec = {"tier": c.get("tier") if isinstance(c.get("tier"), str) else None, "at": num(c.get("at")) or 0,
+               "first": num(c.get("first")), "last_5h": num(c.get("last_5h"))}
+        if rec["first"] is None:
+            rec["first"] = (_first_logged(log_path, t) if log_path else None) or now
             changed = True
-        if isinstance(tier, str):
-            out[t] = tier
+        if any(q.model is None and q.window <= b.H5 for q in x["pools"]):
+            rec["last_5h"], changed = now, True
+        if run_status and now - rec["at"] >= (max_age if rec["tier"] else retry):
+            tier = run_status(t)
+            rec["tier"] = tier if isinstance(tier, str) else rec["tier"]
+            rec["at"], changed = now, True
+        cache[t] = rec
+        out[t] = rec
     if changed:
         try:
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
@@ -353,6 +371,19 @@ def plan_tiers(targets, path, run_status=None, now=None, max_age=7 * 86400, retr
         except OSError:
             pass
     return out
+
+
+def five_hour_note(f, now):
+    """The 5-hour line of a Claude account that reports no 5-hour window right now, from what it has reported before."""
+    if not f:
+        return "    5-hour  not reported now (none open); starts with the next use"
+    if f.get("last_5h"):
+        return f"    5-hour  not open now (last seen {local_reset(datetime.fromtimestamp(f['last_5h'], timezone.utc), now)}); opens with the next use"
+    days = (now.timestamp() - (f.get("first") or now.timestamp())) / 86400
+    if days >= WATCH_DAYS:
+        plan = f" (account plan: {f['tier']})" if f.get("tier") else ""
+        return f"    5-hour  none seen in {days:.0f} days of readings: only a weekly limit{plan}"
+    return "    5-hour  not reported yet (watching: none seen so far); starts with the next use"
 
 
 def unused(x, judged, b):
@@ -403,11 +434,11 @@ def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None):
     return sorted(out, key=lambda a: "<< " not in a[1])  # the worst first
 
 
-def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None, plans=None, models=None):
+def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None, facts=None, models=None):
     """-> the text of the default `delegate tokens` view. banked: {target: [text, ...]} of declared resets."""
     banked = banked or {}
     models = models or {}
-    plans = plans or {}
+    facts = facts or {}
 
     def paint(text, code):
         return f"\033[{code}m{text}\033[0m" if color and code else text
@@ -444,13 +475,9 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         live = [e for e in banked.get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
         far = idle_all or any(j.get("far") or loud_idle(x, j, judged, live) for j in judged[x["target"]])
         lines += [paint(ln, RED + ";" + BOLD if far else BOLD if verdict in GOOD else DIM) for ln in head]
-        tier = plans.get(x["target"])
         if b.TARGETS[x["target"]].tool == "claude" and x["pools"] and not any(
                 p.window <= b.H5 for p in x["pools"] if p.model is None):
-            if tier in NO_5H_TIERS:
-                lines.append(paint(f"    5-hour  none: the {PLAN_NAMES.get(tier, tier)} plan has no 5-hour limit"[:width], DIM))
-            else:
-                lines.append(paint("    5-hour  not reported now (none open); starts with the next use"[:width], DIM))
+            lines.append(paint(five_hour_note(facts.get(x["target"]), now)[:width], DIM))
         if not judged[x["target"]]:
             lines.append(paint("    no usage windows reported" if not busy(verdict) else "    (no figures this time)", DIM))
         for j in judged[x["target"]]:
