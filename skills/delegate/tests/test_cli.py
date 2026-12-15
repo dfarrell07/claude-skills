@@ -103,21 +103,31 @@ class Tokens(unittest.TestCase):
         self.assertIn("NEEDS ACTION", out)
         self.assertIn("claude:personal: week: 98% of the quota will lapse", out)
         self.assertNotIn("Gemini", out.split("\n\n")[1] if "NEEDS ACTION" in out else "")  # near a limit: not a flag
-        self.assertIn("UNDER-USED", out)
+        self.assertRegex(out, r"\d+ behind")  # the distance, not a label
         self.assertIn("Bar:  = used so far", out)  # the legend is on the page
 
-    def test_ahead_is_fine_until_it_would_run_out_before_the_reset(self):
+    def test_ahead_is_neutral_and_never_an_alarm(self):
         now = datetime.now(timezone.utc)
         fast = b.Pool("week", 30, b.WEEK, now + b.WEEK / 2)  # 70% used at the halfway point: empty at ~71% of the week
-        j2 = render.judge(fast, now, b, False)
-        self.assertEqual(j2["state"], "runs_out")
-        self.assertLess(j2["out_at"], fast.reset)
-        self.assertEqual(render.judge(b.Pool("week", 38, b.WEEK, now + b.WEEK / 2), now, b, False)["state"], "ahead")  # 62%: a fast pace, lasts to near the reset
+        j = render.judge(fast, now, b, False)
+        self.assertEqual(j["state"], "ahead")
+        self.assertAlmostEqual(j["delta"], 20, delta=1)
+        self.assertLess(j["out_at"], fast.reset)  # said as a note, not an action
+        self.assertEqual(render.judge(b.Pool("week", 38, b.WEEK, now + b.WEEK / 2), now, b, False).get("out_at"), None)
         self.assertEqual(render.judge(b.Pool("week", 52, b.WEEK, now + b.WEEK / 2), now, b, False)["state"], "on")
+        fast5 = b.Pool("5h", 5, b.H5, now + b.H5 * 0.5)  # a short window refills: no note either
+        self.assertEqual(render.judge(fast5, now, b, True).get("out_at"), None)
+        out = render.render([dict(row("agy:personal"), pools=[fast, fast5])], [], now, "t", "", b, width=100, color=True)
+        self.assertNotIn("NEEDS ACTION", out)  # nothing is wrong
+        self.assertNotIn("RUNS OUT", out)
+        self.assertIn("+20 ahead", out)
+        self.assertIn("at this pace it empties about", out)
+        self.assertNotIn("\033[31", out)  # no red anywhere
         short = render.judge(b.Pool("5h", 100, b.H5, now + b.H5 * 0.4), now, b, True)
         self.assertIn(short["state"], ("on", "idle"))
         under = render.judge(b.Pool("week", 100, b.WEEK, now + b.WEEK * 0.2), now, b, False)
         self.assertEqual(under["state"], "under")
+        self.assertLess(under["delta"], -50)
         self.assertEqual(render.judge(b.Pool("week", 0, b.WEEK, now + b.WEEK / 2), now, b, False)["state"], "empty")
 
     def test_week_left_behind_a_spent_day_window_is_not_a_lapse_to_act_on(self):
@@ -174,6 +184,55 @@ class Tokens(unittest.TestCase):
         self.assertIn("lapses unless used", cli.plan_note(b.plan(wk, now), False))
         self.assertEqual(cli.plan_summary([dict(row("codex:personal"), pools=[day, wk])], now).count("lapsing unless used"), 0)
         self.assertEqual(cli.plan_summary([dict(row("codex:personal"), pools=[wk])], now).count("lapsing unless used"), 1)
+
+    def test_only_behind_on_a_long_window_is_styled_to_be_noticed(self):
+        now = datetime.now(timezone.utc)
+        behind = b.Pool("week", 70, b.WEEK, now + b.WEEK / 2)  # 30% used, 20 behind: yellow, not red
+        idle5 = b.Pool("5h", 100, b.H5, now + b.H5 * 0.4)
+        out = render.render([dict(row("claude:personal"), pools=[behind, idle5])], [], now, "t", "", b, width=100, color=True)
+        lines = [ln for ln in out.splitlines() if "behind" in ln and "used" in ln]
+        week = [ln for ln in lines if "week" in ln]
+        five = [ln for ln in lines if "5-hour" in ln]
+        self.assertTrue(week and all("\033[33;1m" in ln for ln in week))  # the week: yellow, bold
+        self.assertTrue(five and not any("\033[33;1m" in ln for ln in five))  # the refilling 5h: dim only
+        self.assertIn("N behind = N points under the target", out)  # the legend says what the words mean
+
+    def test_an_unused_far_behind_account_is_the_loudest_thing_on_the_page(self):
+        now = datetime.now(timezone.utc)
+        unused = b.Pool("week", 100, b.WEEK, now + b.WEEK / 2)  # nothing used, half the week gone
+        idle5 = b.Pool("5h", 100, b.H5, now + b.H5 * 0.4)
+        ok = b.Pool("week", 50, b.WEEK, now + b.WEEK / 2)
+        out = render.render([dict(row("claude:personal"), pools=[ok]), dict(row("agy:personal2"), pools=[unused, idle5])],
+                            [], now, "t", "", b, width=100, color=True)
+        red = "\033[31;1m"
+        self.assertIn("FAR BEHIND", out)
+        lines = out.splitlines()
+        self.assertTrue(any(red in ln and "NEEDS ACTION" in ln for ln in lines))
+        self.assertTrue(any(red in ln and "FAR BEHIND" in ln for ln in lines))
+        self.assertTrue(any(red in ln and "agy:personal2" in ln and "usable" in ln for ln in lines))  # its heading
+        self.assertTrue(any(red in ln and "used 0%" in ln and "50 behind" in ln for ln in lines))  # the row
+        self.assertFalse(any(red in ln and "5-hour" in ln for ln in lines))  # a refilling window is not an alarm
+        self.assertFalse(any(red in ln and "claude:personal" in ln and "agy" not in ln for ln in lines))  # the healthy one
+        near = b.Pool("week", 70, b.WEEK, now + b.WEEK / 2)
+        mild = render.render([dict(row("claude:personal"), pools=[near])], [], now, "t", "", b, width=100, color=True)
+        self.assertNotIn("FAR BEHIND", mild)  # a little behind is yellow, not red
+        self.assertFalse(any(red in ln for ln in mild.splitlines() if "NEEDS" not in ln))
+        ahead = render.render([dict(row("claude:personal"), pools=[b.Pool("week", 10, b.WEEK, now + b.WEEK / 2)])],
+                              [], now, "t", "", b, width=100, color=True)
+        self.assertNotIn("\033[31", ahead)  # ahead is never red
+
+    def test_a_usable_account_that_was_never_used_is_red_too(self):
+        now = datetime.now(timezone.utc)
+        week = b.Pool("week", 100, b.WEEK, now + b.WEEK)  # as agy reports an unstarted window: full, reset a week out
+        h5 = b.Pool("5h", 100, b.H5, now + b.H5)
+        out = render.render([dict(row("agy:personal2"), pools=[h5, week])], [], now, "t", "", b, width=100, color=True)
+        self.assertIn("nothing used at all", out)
+        reds = [ln for ln in out.splitlines() if "\033[31;1m" in ln]
+        self.assertTrue(any("nothing used at all" in ln or "FAR BEHIND" in ln for ln in reds))
+        self.assertTrue(any("week" in ln and "not started" in ln for ln in reds))
+        self.assertFalse(any("5-hour" in ln for ln in reds))
+        held = render.render([dict(row("agy:personal2", "blocked"), pools=[h5, week])], [], now, "t", "", b, width=100)
+        self.assertNotIn("nothing used at all", held)  # not usable now: delegate has a reason
 
     def test_login_and_failed_reading_are_actions(self):
         now = datetime.now(timezone.utc)
