@@ -331,6 +331,45 @@ class Tokens(unittest.TestCase):
         self.assertNotIn("idle", out)  # the internal name never reaches the page
         self.assertIn("room left unused is lost then", out)
 
+    def test_models_each_account_sends_work_to_and_what_answered_lately(self):
+        now = datetime.now(timezone.utc)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        log = os.path.join(d, "runs.jsonl")
+        def rec(days, *res):
+            return json.dumps({"at": (now - timedelta(days=days)).isoformat(timespec="seconds"), "results": list(res)})
+        with open(log, "w") as f:
+            f.write("\n".join([
+                rec(1, {"target": "claude:personal2", "ok": True, "model": "opus"}, {"target": "claude:personal2", "ok": True, "model": "opus"},
+                    {"target": "claude:personal2", "ok": True, "model": "sonnet"}, {"target": "codex:personal", "ok": False, "fail": "quota"}),
+                rec(30, {"target": "claude:personal2", "ok": True, "model": "haiku"}),  # too old
+                "not json", "{}"]) + "\n")
+        got = cli.recent_models(now, path=log)
+        self.assertEqual(got, {"claude:personal2": {"opus": 2, "sonnet": 1}})  # failures and old runs do not count
+        self.assertEqual(cli.recent_models(now, path=os.path.join(d, "none")), {})
+        acc = [dict(row("claude:personal2"), pools=[]), dict(row("codex:personal"), pools=[])]
+        models = {"claude:personal2": {"kinds": {"lookup": "haiku", "review": "sonnet", "audit": "sonnet"}, "recent": got["claude:personal2"]},
+                  "codex:personal": {"kinds": {"lookup": "gpt-6-luna", "review": "gpt-6-luna", "audit": "gpt-6-luna"}, "recent": {}}}
+        out = render.render(acc, [], now, "t", "", b, width=100, models=models)
+        self.assertIn("model by kind of job: lookup haiku, review sonnet, audit sonnet", out)
+        self.assertIn("answered in the last 7 days: opus x2, sonnet x1", out)
+        self.assertIn("model by kind of job: always gpt-6-luna", out)
+        self.assertIn("answered in the last 7 days: no runs", out)
+        flat = " ".join(out.split())
+        self.assertIn("an agent picks how demanding the job is (lookup, review or audit), not a model", flat)
+        self.assertIn("DELEGATE_MODEL forces one model, but only when every account in the run is the same CLI and model family", flat)
+        self.assertTrue(all(len(ln) <= 100 for ln in out.splitlines()))
+        self.assertNotIn("Models:", render.render(acc, [], now, "t", "", b, width=100))  # nothing known: nothing said
+
+    def test_models_view_survives_a_failing_matrix_and_long_lines_fit(self):
+        now = datetime.now(timezone.utc)
+        with unittest.mock.patch.object(cli.mdl, "matrix", side_effect=RuntimeError("boom")):
+            self.assertEqual(cli.models_view(["claude:personal"], now), {})
+        long_ = {"kinds": {"lookup": "a-very-long-model-name-" + "x" * 30, "review": "b" * 40, "audit": "c" * 40},
+                 "recent": {f"model-{i}-" + "y" * 20: 9 for i in range(8)}}
+        for ln in render.models_lines(long_, 100):
+            self.assertLessEqual(len(ln), 100)
+
     def test_an_unused_far_behind_account_is_the_loudest_thing_on_the_page(self):
         now = datetime.now(timezone.utc)
         unused = b.Pool("week", 100, b.WEEK, now + b.WEEK / 2)  # nothing used, half the week gone
