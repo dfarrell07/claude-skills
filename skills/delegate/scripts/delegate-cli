@@ -23,6 +23,7 @@ sys.path.insert(0, HERE)
 import budget as b  # noqa: E402
 import models as mdl  # noqa: E402
 import limits  # noqa: E402
+import render  # noqa: E402
 from limits import knob  # noqa: E402
 
 KINDS = mdl.KINDS  # what a run's --kind means: (tier, effort, use)
@@ -41,9 +42,10 @@ delegate: hand a self-contained task to agents on other models and accounts.
       of next month). Used faster than the month passes, the account is on hold and personal accounts go first.
       A weekly allowance (ChatGPT work Codex): add --week and --resets (its reset day); it is paced on the same
       even line as a read week, and a fresh figure showing it under-used makes it ok to spend. No figure: show.
-  delegate tokens [--json] [--fresh]
-      Every account this machine should use: tokens left in each window and when each resets; warns about any that
-      should be logged in here and aren't.
+  delegate tokens [--json] [--fresh] [--verbose]
+      Every account this machine should use, one row each: % used in the short and long window, local reset time,
+      pace against plan; a warning block for logins needed and accounts near a limit. --verbose: every window in
+      full. --json: unchanged (machine-readable).
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
   delegate pick --kind K [--content personal|internal|open] [--json]   the account for the next scheduled run, or skip and why
       [--baseline]  a run that must happen: the least-bad account that is not blocked (a hold counts as one run)
@@ -1718,6 +1720,7 @@ def cmd_tokens(argv):
     p = argparse.ArgumentParser(prog="delegate tokens")
     p.add_argument("--json", action="store_true")
     p.add_argument("--fresh", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true", help="the long listing: every window of every account")
     p.add_argument("--probe-shared", action="store_true",
                    help="also read the shared accounts (claude:personal2, codex:personal2): a real request on each")
     a = p.parse_args(argv)
@@ -1745,8 +1748,13 @@ def cmd_tokens(argv):
                                               for x in unauthenticated]}, indent=1))
         return
 
-    print(f"{profile} machine  {now:%Y-%m-%dT%H:%MZ}")
     summary = plan_summary(accounts, now)
+    if not a.verbose:
+        print(render.render(accounts, unauthenticated, now, profile, caller, b, summary=summary,
+                            color=render.want_color(sys.stdout), width=render.width_of(sys.stdout),
+                            expected=len(targets)))
+        return
+    print(f"{profile} machine  {now:%Y-%m-%dT%H:%MZ}")
     if summary:
         print(summary)
     usable = 0
