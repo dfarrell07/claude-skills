@@ -115,6 +115,10 @@ jobs:
           git --version
           make work-summary-test
 
+      - name: Test the macOS box agy runs in (Seatbelt)
+        if: runner.os == 'macOS'
+        run: bash skills/delegate/tests/test_seatbelt.sh
+
   skillsaw:
     name: Plugin Lint
     runs-on: ubuntu-latest
