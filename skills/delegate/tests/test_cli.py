@@ -203,6 +203,32 @@ class Tokens(unittest.TestCase):
         j = render.judge(sub, now, b, False)
         self.assertEqual(j["state"], "under")
         self.assertFalse(j["far"])
+
+    def test_alarms_fire_only_when_there_is_something_to_catch_up_on(self):
+        now = datetime.now(timezone.utc)
+        idle5 = b.Pool("5h", 100, b.H5, now + b.H5 * 0.4)
+        # an on-target week with an unused 5h window: nothing to catch up on, so no ACT NOW
+        onwk = b.Pool("week", 50, b.WEEK, now + b.WEEK / 2)
+        out = render.render([dict(row("claude:personal"), pools=[onwk, idle5])], [], now, "t", "", b, width=100, color=False)
+        self.assertNotIn("ACT NOW", out)
+        # a week well behind plus an unused 5h window: the idle window is the way to catch up
+        behind = b.Pool("week", 80, b.WEEK, now + b.WEEK / 2)
+        out = render.render([dict(row("claude:personal"), pools=[behind, idle5])], [], now, "t", "", b, width=100, color=False)
+        self.assertIn("ACT NOW", out)
+        # banked resets only raise the alarm when delegate is not sending the account work for lack of room
+        res = [{"target": "claude:personal2", "kind": "full", "count": 3, "expires": now + timedelta(hours=5)}]
+        for verdict, alarm in (("blocked", True), ("reserved", True), ("hold", False), ("metered", False), ("stale", False)):
+            warn = render.attention([dict(row("claude:personal2", verdict), pools=[])], [],
+                                    {"claude:personal2": []}, now, b=b, banked={"claude:personal2": res})
+            self.assertEqual(any("banked" in t for _, t in warn), alarm, verdict)
+
+    def test_banked_lines_stay_inside_the_width(self):
+        now = datetime.now(timezone.utc)
+        e = {"target": "claude:personal2", "kind": "full", "count": 3, "expires": now - timedelta(days=3)}
+        out = render.render([dict(row("claude:personal2"), pools=[b.Pool("week", 50, b.WEEK, now + b.WEEK / 2)])], [], now,
+                            "t", "", b, width=100, color=False, banked={"claude:personal2": [e]})
+        self.assertTrue(all(len(ln) <= 100 for ln in out.splitlines()), max(map(len, out.splitlines())))
+
     def test_every_account_summary_is_a_plain_sentence(self):
         now = datetime.now(timezone.utc)
         reset = now + timedelta(hours=16, minutes=40)
@@ -210,11 +236,11 @@ class Tokens(unittest.TestCase):
         cases = [  # (verdict, why as budget.py words it) -> what the sentence must say
             ("blocked", "1d 0% <= 10% floor, rolls over in 16h40m", ["1-day window has 0% left", "keeps the last 10% unspent", "refills", "(in 16h40m)"]),
             ("blocked", "Gemini 5h 7% <= 10% floor, rolls over in 16h40m", ["Gemini 5-hour window has 7% left", "refills"]),
-            ("hold", "1d 15% near its 10% floor, rolls over in 16h40m", ["On hold", "1-day window is down to 15%", "light work"]),
+            ("hold", "1d 15% near its 10% floor, rolls over in 16h40m", ["On hold", "1-day window is down to 15%", "only when no other account has room"]),
             ("blocked", "Claude/GPT week empty, resets in 3d16h", ["Claude/GPT weekly window is used up", "usable again when it resets", "3d16h"]),
             ("hold", "week", ["On hold", "weekly window", "even spend", "target catches up"]),
             ("ok", "week", ["Available", "paced on its weekly window"]),
-            ("surge", "surge: week 70% left, resets in 2d3h; its 5h windows can spend about 30% by then (1 window ~ 5% of the week): use each down to 20%", ["Use it hard", "weekly window has 70% left", "5-hour window down to 20%"]),
+            ("surge", "surge: week 70% left, resets in 2d3h; its 5h windows can spend about 30% by then (1 window ~ 5% of the week): use each down to 20%", ["Use it hard", "weekly window has 70% left", "even run down to 20% left"]),
             ("blocked", "shared: no complete weekly reading", ["another person's account", "could not be read in full"]),
             ("blocked", "shared: a weekly window is about to reset", ["about to reset", "next week's quota"]),
             ("blocked", "shared lapse: 5h 90% used, keeping 20% left", ["5-hour window is 90% used", "keeps 20% for the owner"]),
