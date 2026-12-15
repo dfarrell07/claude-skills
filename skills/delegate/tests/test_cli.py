@@ -380,7 +380,8 @@ class Tokens(unittest.TestCase):
         self.profile = "personal"
         self.rs = [row("agy:personal2", "not set up (no agy login for this account)"),
                    row("claude:personal2", "logged out: start a session in that profile and run /login")]
-        out = self.output()
+        with unittest.mock.patch.object(b, "machine_facts", lambda: {"profile": "personal", "personal2_accounts": ["claude"]}):
+            out = self.output()  # whatever this machine's own machine.json lists
         self.assertNotIn("agy:personal2", out)
         self.assertIn("claude:personal2  logged out", out.split("WARNING:", 1)[1])
         self.assertIn("of 1 expected", out)
@@ -2461,8 +2462,13 @@ class Refusals(unittest.TestCase):
         os.makedirs(f"{home}/.local/share/laptop-setup")
         with open(f"{home}/.local/share/laptop-setup/machine.json", "w") as f:
             f.write('{"profile": "personal"}')
+        stub = tempfile.mkdtemp()  # agy needs a working bubblewrap, which this machine may not have
+        self.addCleanup(shutil.rmtree, stub)
+        with open(f"{stub}/bwrap", "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(f"{stub}/bwrap", 0o755)
         p = self.run_cli("run", "--group", "personal", "--target", "agy:personal2", "--target", "agy:personal2",
-                         "--prompt", "x", env={"HOME": home})
+                         "--prompt", "x", env={"HOME": home, "PATH": f"{stub}:{os.environ['PATH']}"})
         self.assertEqual(p.returncode, 2, p.stderr)
         self.assertIn("one run at a time", p.stderr)
 

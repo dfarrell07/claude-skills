@@ -884,7 +884,8 @@ class Parsers(unittest.TestCase):
         self.assertEqual([p.name for p in mixed], ["B week"])  # partly used with no time: skipped, never read as room
 
     def test_agy_logged_out(self):
-        hint = b.parse_agy(fixture("agy-loggedout.txt"), "personal2")
+        with unittest.mock.patch.object(b.sys, "platform", "linux"):  # a Mac adds the file token store (tested below)
+            hint = b.parse_agy(fixture("agy-loggedout.txt"), "personal2")
         self.assertTrue(hint.startswith("logged out"))
         self.assertIn("DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null agy --gemini_dir=$HOME/.gemini-per2", hint)
 
