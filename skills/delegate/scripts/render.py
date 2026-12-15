@@ -111,11 +111,51 @@ def judge_account(x, b, now):
             for p in sorted(pools, key=lambda p: (p.window, p.model or ""))]
 
 
+def busy(verdict):
+    """A probe killed by its timeout (a loaded machine): not a fault of the account, so no action to take."""
+    return verdict.startswith("error") and ("did not answer in time" in verdict or "TimeoutExpired" in verdict)
+
+
+NO_5H_TIERS = {"max_20x"}  # Claude plans (`claude auth status` planTier) that have no 5-hour limit: only a weekly one
+PLAN_NAMES = {"max_20x": "Max 20x", "max_5x": "Max 5x", "pro": "Pro"}
+
+
+def plan_tiers(targets, path, run_status=None, now=None, max_age=7 * 86400):
+    """{target: planTier} for Claude accounts, from a small cache file; a missing or week-old entry is read once with
+    `run_status(target)` (a slow `claude auth status`) and saved. Anything unreadable is left out: the view then says
+    nothing about the plan rather than guessing."""
+    import json, os, time
+    now = now or time.time()
+    try:
+        with open(path) as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    out, changed = {}, False
+    for t in targets:
+        c = cache.get(t) if isinstance(cache, dict) else None
+        if not (isinstance(c, dict) and now - c.get("at", 0) < max_age) and run_status:
+            tier = run_status(t)
+            if tier:
+                c, changed = {"tier": tier, "at": now}, True
+                cache[t] = c
+        if isinstance(c, dict) and isinstance(c.get("tier"), str):
+            out[t] = c["tier"]
+    if changed:
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            with open(path, "w") as f:
+                json.dump(cache, f)
+        except OSError:
+            pass
+    return out
+
+
 def attention(accounts, unauth, judged, now, usable=GOOD):
     """(target, text) that need action: a login, a failed reading, quota that will lapse or run out."""
     out = [(x["target"], f"needs a login: {x['verdict']}") for x in unauth]
     for x in accounts:
-        if x["verdict"].startswith("error"):
+        if x["verdict"].startswith("error") and not busy(x["verdict"]):
             out.append((x["target"], f"the usage reading failed: {x['verdict']}"))
         for j in judged[x["target"]]:
             p = j["pool"]
@@ -131,9 +171,10 @@ def attention(accounts, unauth, judged, now, usable=GOOD):
     return out
 
 
-def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None):
+def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None, plans=None):
     """-> the text of the default `delegate tokens` view. banked: {target: [text, ...]} of declared resets."""
     banked = banked or {}
+    plans = plans or {}
 
     def paint(text, code):
         return f"\033[{code}m{text}\033[0m" if color and code else text
@@ -164,16 +205,24 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
                  "metered": "usable, billed per token", "hold": "on hold", "stale": "usable (reading is old)",
                  "blocked": "not used now", "reserved": "held in reserve"}.get(verdict, verdict)
         mark = " (this session)" if x["target"] == caller else ""
+        if busy(verdict):
+            state, why = "not read this time", "timed out (machine busy); run again"
         head = f"{x['target']}{mark}  {state}" + (f": {why}" if why and verdict not in GOOD else "")
         lines.append(paint(head[:width], BOLD if verdict in GOOD else DIM))
+        tier = plans.get(x["target"])
         if b.TARGETS[x["target"]].tool == "claude" and x["pools"] and not any(
                 p.window <= b.H5 for p in x["pools"] if p.model is None):
-            lines.append(paint("    5-hour  not reported now (none open); starts with the next use"[:width], DIM))
+            if tier in NO_5H_TIERS:
+                lines.append(paint(f"    5-hour  none: the {PLAN_NAMES.get(tier, tier)} plan has no 5-hour limit"[:width], DIM))
+            else:
+                lines.append(paint("    5-hour  not reported now (none open); starts with the next use"[:width], DIM))
         if not judged[x["target"]]:
-            lines.append(paint("    no usage windows reported", DIM))
+            lines.append(paint("    no usage windows reported" if not busy(verdict) else "    (no figures this time)", DIM))
         for j in judged[x["target"]]:
             p = j["pool"]
             word, col = STATUS[j["state"]]
+            if j["state"] == "fresh":  # the clock starts at the first use: there is no even-spend point yet
+                j = {**j, "target": None}
             reset = f"resets {local_reset(p.reset, now)} (in {span(p.reset - now)})" if p.reset else "reset unknown"
             nums = f"{'used %.0f%%' % j['used']:<12}" + (f"{'target %.0f%%' % j['target']:<12}" if j["target"] is not None else " " * 12)
             drawing = (bar(j["used"], j["target"]) + "  ") if full and j["target"] is not None else " " * (BAR + 2) if full else ""
@@ -188,7 +237,7 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
            "ahead": "ahead = spent faster than the target; fine unless it would run out first",
            "runs_out": "RUNS OUT = at the current rate it is empty before the reset",
            "idle": "idle = a short window with room; nothing important lapses", "empty": "used up = empty until the reset",
-           "fresh": "not started = no use in this window yet"}
+           "fresh": "not started = the window opens at its first use, so no target yet"}
     seen = {j["state"] for js in judged.values() for j in js}
     lines += [paint(ln, DIM) for ln in textwrap.wrap("  ".join(v + "." for k, v in key.items() if k in seen), width)]
     return "\n".join(lines)

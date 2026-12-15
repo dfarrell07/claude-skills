@@ -782,6 +782,21 @@ class Probes(unittest.TestCase):
         self.assertEqual([(p.name, p.left) for p in got], [("30d", 0.0)])
         self.assertTrue(b.codex("personal2", NOW).startswith("not set up"))
 
+    def test_a_codex_that_never_answers_reads_as_a_timeout_not_as_no_limits(self):
+        os.makedirs(f"{self.tmp}/.codex-personal")
+        fake = f"{self.tmp}/bin"
+        os.makedirs(fake, exist_ok=True)
+        with open(f"{fake}/codex", "w") as f:
+            f.write("#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n")
+        os.chmod(f"{fake}/codex", 0o755)
+        saved = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", saved)
+        os.environ["PATH"] = f"{fake}:{saved}"
+        timeout = b.PROBE_TIMEOUT
+        self.addCleanup(setattr, b, "PROBE_TIMEOUT", timeout)
+        b.PROBE_TIMEOUT = 1
+        self.assertEqual(b.collect("codex:personal", NOW), "error: codex did not answer in time")
+
     def test_a_shared_reading_under_the_reuse_age_is_not_taken_again(self):
         t, asked = "claude:personal2", []
         saved = b.collect
