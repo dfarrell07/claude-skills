@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """delegate: hand a self-contained task to agents on other models and accounts. See HELP."""
 import argparse
+import collections
 import fcntl
 import json
 import os
@@ -1835,7 +1836,8 @@ def cmd_tokens(argv):
         plans = render.plan_tiers([x["target"] for x in accounts if b.TARGETS[x["target"]].tool == "claude"
                                    and x["target"] != "claude:work"],
                                   f"{b.HOME}/.cache/delegate/plans.json", plan_of)
-        print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, plans=plans,
+        models = models_view([x["target"] for x in accounts], now)
+        print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, plans=plans, models=models,
                             color=render.want_color(sys.stdout), width=render.width_of(sys.stdout),
                             expected=len(targets)))
         return
@@ -1873,6 +1875,40 @@ def cmd_tokens(argv):
         for x in unauthenticated:
             print(f"  {x['target']}  {x['verdict']}")
     print(f"Accounts usable now: {usable} of {len(targets)} expected.")
+
+
+def recent_models(now, days=7, path=None):
+    """{target: {model: runs}} of the runs that answered in the last `days` days, from runs.jsonl (never fails)."""
+    out = {}
+    cutoff = now - timedelta(days=days)
+    try:
+        with open(path or LOG) as f:
+            lines = list(collections.deque(f, 5000))
+    except OSError:
+        return out
+    for ln in lines:
+        try:
+            rec = json.loads(ln)
+            at = datetime.fromisoformat(rec["at"])
+            if at < cutoff:
+                continue
+            for r in rec["results"]:
+                if r.get("ok") and r.get("model"):
+                    m = out.setdefault(r["target"], {})
+                    m[r["model"]] = m.get(r["model"], 0) + 1
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return out
+
+
+def models_view(targets, now):
+    """{target: {"kinds": {kind: model}, "recent": {model: runs}}} for the tokens view; {} if the lists cannot be read."""
+    try:
+        rows = mdl.matrix(targets, now.timestamp())
+    except Exception:  # noqa: BLE001 - a display extra: never blocks the view
+        return {}
+    recent = recent_models(now)
+    return {t: {"kinds": {k: md for k, (md, _ef) in row.items()}, "recent": recent.get(t, {})} for t, row in rows}
 
 
 def cmd_models(argv):

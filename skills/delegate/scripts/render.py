@@ -82,6 +82,23 @@ def banked_line(e, now):
             f"they were lost; if still live: delegate resets set {e['target']} {e['kind']} {n} EXPIRES")
 
 
+def models_lines(m, width):
+    """What an account's runs go to: the model each kind gets, and what answered in the last 7 days."""
+    if not m or not m.get("kinds"):
+        return []
+    kinds = m["kinds"]
+    if len(set(kinds.values())) == 1:
+        default = f"always {next(iter(kinds.values())) or 'unknown'}"
+    else:
+        default = ", ".join(f"{k} {v or 'none'}" for k, v in kinds.items())
+    recent = m.get("recent") or {}
+    used = ", ".join(f"{name} x{n}" for name, n in sorted(recent.items(), key=lambda kv: -kv[1])) or "no runs"
+    out = []
+    for i, text in enumerate((f"model by kind of job: {default}", f"answered in the last 7 days: {used}")):
+        out += textwrap.wrap(text, width, initial_indent="    ", subsequent_indent="          ")
+    return out
+
+
 def plain_window(name):
     """A pool's name as words: '5h' -> '5-hour window', 'Gemini 5h' -> 'Gemini 5-hour window', 'week' -> 'weekly window'."""
     n = re.sub(r"\b(\d+)h\b", r"\1-hour", name)
@@ -386,9 +403,10 @@ def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None):
     return sorted(out, key=lambda a: "<< " not in a[1])  # the worst first
 
 
-def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None, plans=None):
+def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None, plans=None, models=None):
     """-> the text of the default `delegate tokens` view. banked: {target: [text, ...]} of declared resets."""
     banked = banked or {}
+    models = models or {}
     plans = plans or {}
 
     def paint(text, code):
@@ -454,10 +472,16 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
             if j.get("out_at"):
                 lines.append(paint(f"    {j['name']}: at this pace it empties about {local_reset(j['out_at'], now)}, "
                                    f"before the {local_reset(j['pool'].reset, now)} reset"[:width], CYAN))
+        lines += [paint(ln, DIM) for ln in models_lines(models.get(x["target"]), width)]
         for e in banked.get(x["target"], []):
             text = e if isinstance(e, str) else banked_line(e, now)
             code = DIM if not isinstance(e, str) and e["expires"] <= now else CYAN
             lines += [paint(("    " if i == 0 else "      ") + ln, code) for i, ln in enumerate(textwrap.wrap(text, width - 6))]
+    if models:
+        lines += [""] + [paint(ln, DIM) for ln in textwrap.wrap(
+            "Models: an agent picks how demanding the job is (lookup, review or audit), not a model; each account turns "
+            "that into its own model. Setting DELEGATE_MODEL forces one model, but only when every account in the run "
+            "is the same CLI and model family (the others ignore it). A model an account refuses, or a work account's budget cap, falls back to the next one down.", width)]
     lines += [""] + [paint(ln, BOLD) for ln in textwrap.wrap(f"Usable now: {usable} of {total} accounts on this machine.", width)]
     key = {"on": "on target = within a few points of the target: good",
            "under": f"N behind = N points under the target; the quota left will lapse unless used (red: {FAR_BEHIND}+ behind)",
