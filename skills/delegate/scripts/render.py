@@ -7,6 +7,7 @@ budget.py's own line (total_line of week_x) and its PLAN_BAND; nothing here chan
 `--verbose` keeps the long listing and `--json` is unchanged.
 """
 import os
+import re
 import shutil
 import textwrap
 from datetime import timedelta
@@ -58,6 +59,126 @@ def window_name(p, b):
     else:
         base = f"{round(w.total_seconds() / 86400)}-day"
     return f"{base} ({p.model})" if p.model else base
+
+
+def plain_window(name):
+    """A pool's name as words: '5h' -> '5-hour window', 'Gemini 5h' -> 'Gemini 5-hour window', 'week' -> 'weekly window'."""
+    n = re.sub(r"\b(\d+)h\b", r"\1-hour", name)
+    n = re.sub(r"\b(\d+)d\b", r"\1-day", n)
+    n = re.sub(r"\bweek\b", "weekly", n)
+    n = re.sub(r"\bsession\b", "", n).strip() or name
+    return n if "window" in n else n + " window"
+
+
+def _when(name, pools, now, until):
+    """'Wed 10:27 (in 16h40m)' for the window called `name`, else just 'in 16h40m'."""
+    for q in pools or []:
+        if q.name == name and q.reset is not None:
+            return f"{local_reset(q.reset, now)} (in {until})"
+    return f"in {until}"
+
+
+def summary(x, now, pools=None):
+    """-> one plain sentence for an account's heading: its state, why, and what happens next and when. It rewrites the
+    wording of budget.py's reasons (which stays as it is, for `delegate budget`) and never shows its internal terms."""
+    v, why = x["verdict"], (x.get("why") or "").strip()
+    pools = pools if pools is not None else x.get("pools")
+    pools = pools if isinstance(pools, list) else []
+    win = lambda n: plain_window(n)
+    m = re.match(r"^(.+?) (\d+)% <= (\d+)% floor, rolls over in (.+)$", why)
+    if m:
+        n, left, keep, t = m.groups()
+        return (f"Paused: its {win(n)} has {left}% left and delegate keeps the last {keep}% unspent, so it sends no "
+                f"work until that window refills {_when(n, pools, now, t)}.")
+    m = re.match(r"^(.+?) (\d+)% near its (\d+)% floor, rolls over in (.+)$", why)
+    if m:
+        n, left, keep, t = m.groups()
+        return (f"On hold: its {win(n)} is down to {left}%, close to the last {keep}% delegate keeps unspent, so it "
+                f"gets only light work until that window refills {_when(n, pools, now, t)}.")
+    m = re.match(r"^(.+?) empty, resets in (.+)$", why)
+    if m:
+        n, t = m.groups()
+        return f"Paused: its {win(n)} is used up, so it is usable again when it resets {_when(n, pools, now, t)}."
+    m = re.match(r"^surge: (.+?) (\d+)% left, resets in (.+?); its (\w+) windows can spend about (\d+)% by then.*"
+                 r"use each down to (\d+)%$", why)
+    if m:
+        n, left, t, short, can, keep = m.groups()
+        return (f"Use it hard: its {win(n)} has {left}% left and resets in {t}, more than normal use can spend (about "
+                f"{can}% by then), so delegate runs each {plain_window(short)} down to {keep}% left.")
+    if why == "shared: no complete weekly reading":
+        return ("Not used: it is another person's account and its weekly usage could not be read in full, so delegate "
+                "stays off it until a reading succeeds.")
+    if why == "shared: a weekly window is about to reset":
+        return ("Not used: it is another person's account and a weekly window is about to reset; a run now would "
+                "spend next week's quota, so delegate waits for the reset.")
+    m = re.match(r"^shared lapse: (.+?) (\d+)% used, keeping (\d+)% left$", why)
+    if m:
+        n, used, keep = m.groups()
+        return (f"Paused: another person's account whose week is about to lapse, but its {win(n)} is {used}% used and "
+                f"delegate keeps {keep}% for the owner; work resumes when that window has room.")
+    m = re.match(r"^shared lapse: (.+?) does not lapse and is (\d+)% used$", why)
+    if m:
+        n, used = m.groups()
+        return (f"Paused: another person's account; its {win(n)} is {used}% used and does not run out soon, so it is "
+                "left for the owner.")
+    m = re.match(r"^shared lapse: (.+?) (\d+)% used, (.+?): use each 5h window down to (\d+)% left", why)
+    if m:
+        n, used, what, keep = m.groups()
+        what = re.sub(r"^resets in", "resets in", what)
+        return (f"Use it: another person's account whose {win(n)} is {used}% used and {what}, so delegate runs each "
+                f"5-hour window down to {keep}% left before it lapses.")
+    m = re.match(r"^shared: owner active \((.+?) (\d+)% used\)(?:, rolls over in (.+))?$", why)
+    if m:
+        n, used, t = m.groups()
+        return (f"Paused: another person's account and its owner is using it (its {win(n)} is {used}% used), so "
+                + (f"delegate waits until that window refills {_when(n, pools, now, t)}." if t else "delegate waits."))
+    m = re.match(r"^shared: (.+?) (\d+)% used > (\d+)% share so far$", why)
+    if m:
+        n, used, cap = m.groups()
+        return (f"Paused: another person's account whose {win(n)} is {used}% used, past the {cap}% share delegate may "
+                "take by now; it resumes as the share grows with the window.")
+    m = re.match(r"^shared: (.+?) (\d+)% used of a (\d+)% share so far$", why)
+    if m:
+        n, used, cap = m.groups()
+        return (f"Available: another person's account; its {win(n)} is {used}% used, inside the {cap}% share delegate "
+                "may take by now.")
+    m = re.match(r"^anchor reserve: week (\d+)% left <= the (\d+)% floor kept for sessions and the scheduler, resets in (.+)$", why)
+    if m:
+        left, keep, t = m.groups()
+        return (f"Held back: this is the account your sessions run on and its week has {left}% left; delegate leaves "
+                f"the last {keep}% for them, so it uses other accounts until the week resets {_when('week', pools, now, t)}.")
+    if why.startswith("anchor reserve: no week reading"):
+        return ("Held back: this is the account your sessions run on and its week could not be read, so delegate does "
+                "not spend it until a reading succeeds.")
+    m = re.match(r"^(week's allowance|budget) (\d+)% used(?: \((.*?)\))? as of (\d\d-\d\d), resets in (.+?) "
+                 r"\((?:recorded figure|read by [^,)]+)(?:, (\d+)d old: .*)?\)(?:: (.*))?$", why)
+    if m:
+        what, used, money, day, t, old, tail = m.groups()
+        base = (f"its {what} was {used}% used{f' ({money})' if money else ''} as of {day} and resets in {t}"
+                + (f"; that figure is {old} days old" if old else ""))
+        end = {"behind pace": "delegate rests it until its use falls back in line with an even spend",
+               "under-used, use it": "it is under-used, so delegate uses it before it lapses",
+               "past the budget, lowest models only": "the budget is spent, so only the cheapest models are run"}.get(tail or "")
+        head = {"blocked": "Not used", "hold": "On hold", "ok": "Available", "metered": "Available, billed per token"}.get(v, "Usable")
+        return f"{head}: {base}" + (f"; {end}." if end else "; it is used within that budget." if v != "blocked" else
+                                    "; it is used up, so delegate sends it nothing until the reset.")
+    word = {"ok": "Available", "spare": "Available", "surge": "Available", "metered": "Available, billed per token",
+            "hold": "On hold", "stale": "Available (the reading is old)", "blocked": "Not used now",
+            "reserved": "Held back"}.get(v)
+    if word:
+        if v in ("ok", "spare") and why and x.get("r") is not None:
+            return f"Available: delegate can send it work, paced on its {win(why)}."
+        if v == "hold" and why and "%" not in why:
+            return (f"On hold: it has used more of its {win(why)} than an even spend would by now, so delegate rests "
+                    "it until the target catches up.")
+        if v == "stale":
+            return "Available, but its usage reading is old; delegate reads it again before sending work."
+        return f"{word}." if not why else f"{word}: {why}."
+    if v.startswith("logged out") or v.startswith("not set up"):
+        return v[0].upper() + v[1:] + "; delegate cannot use it until then."
+    if v.startswith("error") or v.startswith("unread"):
+        return f"Could not be read ({v}); delegate skips it until a reading succeeds."
+    return v[0].upper() + v[1:] + (f": {why}" if why else "") + "." if v else "Unknown state."
 
 
 def bar(used, target, n=BAR):
@@ -255,17 +376,14 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
     lines.append("")
     nw = max([len(j["name"]) for js in judged.values() for j in js] + [6])
     for x in accounts:
-        verdict, why = x["verdict"], x.get("why") or ""
-        state = {"ok": "usable", "spare": "usable", "surge": "usable (use it or lose it)",
-                 "metered": "usable, billed per token", "hold": "on hold", "stale": "usable (reading is old)",
-                 "blocked": "not used now", "reserved": "held in reserve"}.get(verdict, verdict)
+        verdict = x["verdict"]
         mark = " (this session)" if x["target"] == caller else ""
-        if busy(verdict):
-            state, why = "not read this time", "timed out (machine busy); run again"
-        head = f"{x['target']}{mark}  {state}" + (f": {why}" if why and verdict not in GOOD else "")
+        text = ("Not read this time: the machine was busy and the reading timed out; run it again."
+                if busy(verdict) else summary(x, now))
+        head = textwrap.wrap(f"{x['target']}{mark}  {text}", width, subsequent_indent="    ")
         idle_all = unused(x, judged, b)
         far = idle_all or any(j.get("far") for j in judged[x["target"]])
-        lines.append(paint(head[:width], RED + ";" + BOLD if far else BOLD if verdict in GOOD else DIM))
+        lines += [paint(ln, RED + ";" + BOLD if far else BOLD if verdict in GOOD else DIM) for ln in head]
         tier = plans.get(x["target"])
         if b.TARGETS[x["target"]].tool == "claude" and x["pools"] and not any(
                 p.window <= b.H5 for p in x["pools"] if p.model is None):

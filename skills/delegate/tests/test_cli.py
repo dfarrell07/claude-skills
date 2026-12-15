@@ -203,6 +203,51 @@ class Tokens(unittest.TestCase):
         j = render.judge(sub, now, b, False)
         self.assertEqual(j["state"], "under")
         self.assertFalse(j["far"])
+    def test_every_account_summary_is_a_plain_sentence(self):
+        now = datetime.now(timezone.utc)
+        reset = now + timedelta(hours=16, minutes=40)
+        pools = [b.Pool("1d", 0, b.DAY, reset), b.Pool("Gemini 5h", 7, b.H5, reset), b.Pool("week", 40, b.WEEK, now + b.WEEK / 2)]
+        cases = [  # (verdict, why as budget.py words it) -> what the sentence must say
+            ("blocked", "1d 0% <= 10% floor, rolls over in 16h40m", ["1-day window has 0% left", "keeps the last 10% unspent", "refills", "(in 16h40m)"]),
+            ("blocked", "Gemini 5h 7% <= 10% floor, rolls over in 16h40m", ["Gemini 5-hour window has 7% left", "refills"]),
+            ("hold", "1d 15% near its 10% floor, rolls over in 16h40m", ["On hold", "1-day window is down to 15%", "light work"]),
+            ("blocked", "Claude/GPT week empty, resets in 3d16h", ["Claude/GPT weekly window is used up", "usable again when it resets", "3d16h"]),
+            ("hold", "week", ["On hold", "weekly window", "even spend", "target catches up"]),
+            ("ok", "week", ["Available", "paced on its weekly window"]),
+            ("surge", "surge: week 70% left, resets in 2d3h; its 5h windows can spend about 30% by then (1 window ~ 5% of the week): use each down to 20%", ["Use it hard", "weekly window has 70% left", "5-hour window down to 20%"]),
+            ("blocked", "shared: no complete weekly reading", ["another person's account", "could not be read in full"]),
+            ("blocked", "shared: a weekly window is about to reset", ["about to reset", "next week's quota"]),
+            ("blocked", "shared lapse: 5h 90% used, keeping 20% left", ["5-hour window is 90% used", "keeps 20% for the owner"]),
+            ("blocked", "shared lapse: week does not lapse and is 60% used", ["does not run out soon", "left for the owner"]),
+            ("spare", "shared lapse: week 10% used, resets in 8h: use each 5h window down to 30% left [5h left 80%]", ["Use it", "resets in 8h", "5-hour window down to 30% left"]),
+            ("blocked", "shared: owner active (5h 70% used), rolls over in 2h", ["its owner is using it", "5-hour window is 70% used", "refills"]),
+            ("blocked", "shared: week 44% used > 33% share so far", ["weekly window is 44% used", "past the 33% share"]),
+            ("ok", "shared: week 10% used of a 33% share so far", ["Available", "inside the 33% share"]),
+            ("reserved", "anchor reserve: week 25% left <= the 30% floor kept for sessions and the scheduler, resets in 2d", ["your sessions run on", "last 30%", "week resets"]),
+            ("reserved", "anchor reserve: no week reading, so no run may take it", ["could not be read", "your sessions run on"]),
+            ("blocked", "week's allowance 100% used ($50 of $50) as of 12-10, resets in 3d (recorded figure)", ["Not used", "100% used", "as of 12-10", "used up"]),
+            ("hold", "budget 80% used as of 12-10, resets in 9d (recorded figure, 5d old: refresh it with `delegate used`): behind pace", ["On hold", "5 days old", "falls back in line"]),
+            ("ok", "week's allowance 10% used as of 12-14, resets in 5d (read by timer): under-used, use it", ["Available", "under-used"]),
+            ("metered", "budget 90% used as of 12-14, resets in 2d (recorded figure): past the budget, lowest models only", ["cheapest models"]),
+            ("stale", "week", ["usage reading is old"]),
+            ("logged out: run /login", "", ["Logged out", "cannot use it until then"]),
+            ("not set up (no agy login)", "", ["Not set up", "until then"]),
+            ("error: no usage figures", "", ["Could not be read", "skips it"]),
+        ]
+        for verdict, why, want in cases:
+            x = dict(row("claude:personal2", verdict, why=why), pools=pools)
+            text = render.summary(x, now)
+            for w in want:
+                self.assertIn(w, text, f"{verdict}: {why}")
+            for jargon in ("floor", "<=", "rolls over", "R="):
+                self.assertNotIn(jargon, text, f"{verdict}: {why}")
+            self.assertTrue(text[0].isupper() and text.endswith("."), text)
+        # the page uses it for the heading, wrapped within 100 columns
+        out = render.render([dict(row("codex:personal", "blocked", why="1d 0% <= 10% floor, rolls over in 16h40m"), pools=pools)],
+                            [], now, "t", "", b, width=100)
+        self.assertIn("codex:personal  Paused: its 1-day window has 0% left", out)
+        self.assertNotIn("floor", out)
+        self.assertTrue(all(len(ln) <= 100 for ln in out.splitlines()))
 
     def test_an_unused_far_behind_account_is_the_loudest_thing_on_the_page(self):
         now = datetime.now(timezone.utc)
@@ -216,7 +261,7 @@ class Tokens(unittest.TestCase):
         lines = out.splitlines()
         self.assertTrue(any(red in ln and "NEEDS ACTION" in ln for ln in lines))
         self.assertTrue(any(red in ln and "FAR BEHIND" in ln for ln in lines))
-        self.assertTrue(any(red in ln and "agy:personal2" in ln and "usable" in ln for ln in lines))  # its heading
+        self.assertTrue(any(red in ln and "agy:personal2" in ln and "Available" in ln for ln in lines))  # its heading
         self.assertTrue(any(red in ln and "used 0%" in ln and "50 behind" in ln for ln in lines))  # the row
         self.assertFalse(any(red in ln and "5-hour" in ln for ln in lines))  # a refilling window is not an alarm
         self.assertFalse(any(red in ln and "claude:personal" in ln and "agy" not in ln for ln in lines))  # the healthy one
@@ -384,8 +429,8 @@ class Tokens(unittest.TestCase):
         self.assertNotIn("agy:personal2", action)
         self.assertNotIn("codex:personal", action)
         self.assertIn("agy:personal: the usage reading failed", action)  # a real failure still is one
-        self.assertIn("agy:personal2  not read this time", out)
-        self.assertIn("timed out (machine busy)", out)
+        self.assertIn("agy:personal2  Not read this time", out)
+        self.assertIn("the reading timed out", out)
 
     def test_an_unstarted_window_has_no_target_of_zero(self):
         now = datetime.now(timezone.utc)
@@ -401,10 +446,10 @@ class Tokens(unittest.TestCase):
         week = b.Pool("week", 90, b.WEEK, now + timedelta(days=3))
         accounts = [dict(row("claude:personal"), pools=[week]), dict(row("claude:personal2"), pools=[week])]
         out = render.render(accounts, [], now, "test", "claude:personal", b, plans={"claude:personal": "max_20x", "claude:personal2": "pro"})
-        mine = out.split("claude:personal (this session)  usable")[1].split("\nclaude:personal2  usable")[0]
+        mine = out.split("claude:personal (this session)  Available")[1].split("\nclaude:personal2  Available")[0]
         self.assertIn("none: the Max 20x plan has no 5-hour limit", mine)
         self.assertNotIn("starts with the next use", mine)
-        self.assertIn("starts with the next use", out.split("\nclaude:personal2  usable")[1])  # a plan with 5h: window just not open
+        self.assertIn("starts with the next use", out.split("\nclaude:personal2  Available")[1])  # a plan with 5h: window just not open
         # the missing window does not enter pacing: the week alone is judged
         self.assertEqual([j["name"] for j in render.judge_account(accounts[0], b, now)], ["week"])
 
