@@ -33,6 +33,13 @@ class Profile(unittest.TestCase):
         self.assertIn('(subpath "/Users/x/.gemini-per2")', lines[back])
         self.assertIn('(deny file-read* (subpath "/Users/x/Library/Keychains"))', lines)
 
+    def test_the_ways_out_of_an_open_box_are_closed(self):
+        p = prof()
+        self.assertIn("(deny appleevent-send)", p)
+        self.assertIn('(global-name "com.apple.SecurityServer")', p)
+        self.assertIn('(literal "/bin/launchctl")', p)
+        self.assertNotIn('"/private/var/folders")', p.splitlines()[3])  # not the user's temp: only the cache dir
+
     def test_unix_sockets_under_home_and_temp_are_closed_except_the_scratch(self):
         lines = prof().splitlines()
         self.assertIn('(deny network-outbound (remote unix-socket (subpath "/Users/x")))', lines)
