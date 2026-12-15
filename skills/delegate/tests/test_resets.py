@@ -20,6 +20,8 @@ NOW = datetime(2026, 12, 13, 16, 40, tzinfo=timezone.utc)
 EXP = datetime(2026, 12, 16, 7, 59, tzinfo=timezone.utc)
 WEEK_RESET = datetime(2026, 12, 14, 4, 0, tzinfo=timezone.utc)
 T = "claude:personal2"
+_LATER = datetime.now(timezone.utc) + timedelta(days=2)  # the CLI refuses a past expiry: never hard-code one
+LATER = _LATER.strftime("%Y-%m-%dT07:59:00")
 
 
 def pools(left5=8, week=65, reset5=timedelta(hours=4, minutes=50), week_reset=WEEK_RESET, fable=None):
@@ -46,8 +48,8 @@ class Store(unittest.TestCase):
                               capture_output=True, text=True, env={**os.environ})
 
     def test_add_list_used_remove(self):
-        self.assertEqual(self.run_cli("add", T, "weekly", "2026-12-16T07:59:00Z", "3").returncode, 0)
-        self.assertEqual(self.run_cli("add", T, "5h", "2026-12-16T07:59:00-08:00").returncode, 0)  # a zone, any form
+        self.assertEqual(self.run_cli("add", T, "weekly", LATER + "Z", "3").returncode, 0)
+        self.assertEqual(self.run_cli("add", T, "5h", LATER + "-08:00").returncode, 0)  # a zone, any form
         got = {(e["kind"], e["count"]) for e in r.load()}
         self.assertEqual(got, {("weekly", 3), ("5h", 1)})
         self.assertEqual(self.run_cli("used", T, "weekly").returncode, 0)
@@ -58,10 +60,10 @@ class Store(unittest.TestCase):
         self.assertEqual(r.load(), [])
 
     def test_set_replaces_the_count_and_zero_removes(self):
-        self.assertEqual(self.run_cli("set", T, "full", "3", "2026-12-15T05:00:00Z").returncode, 0)
+        self.assertEqual(self.run_cli("set", T, "full", "3", LATER + "Z").returncode, 0)
         self.assertEqual([(e["kind"], e["count"]) for e in r.load()], [("full", 3)])
         self.assertEqual(self.run_cli("set", T, "full", "2").returncode, 0)  # the count only: the expiry stays
-        self.assertEqual([(e["count"], e["expires"].day) for e in r.load()], [(2, 15)])
+        self.assertEqual([(e["count"], e["expires"].day) for e in r.load()], [(2, _LATER.day)])
         self.assertNotEqual(self.run_cli("set", T, "5h", "1").returncode, 0, "no expiry known")
         self.assertEqual(self.run_cli("set", T, "full", "0").returncode, 0)
         self.assertEqual(r.load(), [])
@@ -95,10 +97,10 @@ class Store(unittest.TestCase):
         self.assertEqual(r.extra_pct(T, NOW, soon), r.RESET_WINDOW_WEEK)
 
     def test_bad_input_is_refused_and_a_broken_file_is_no_resets(self):
-        for args in (("add", T, "monthly", "2026-12-16T07:59:00Z"), ("add", T, "5h", "2026-12-16T07:59:00"),
-                     ("add", "claude:nobody", "5h", "2026-12-16T07:59:00Z"), ("add", T, "5h", "x"),
-                     ("add", T, "5h", "2026-12-16T07:59:00Z", "0"), ("used", T, "5h"),
-                     ("add", "codex:personal", "5h", "2026-12-16T07:59:00Z"), ("add", T, "5h", "2026-12-01T07:59:00Z"),
+        for args in (("add", T, "monthly", LATER + "Z"), ("add", T, "5h", LATER),
+                     ("add", "claude:nobody", "5h", LATER + "Z"), ("add", T, "5h", "x"),
+                     ("add", T, "5h", LATER + "Z", "0"), ("used", T, "5h"),
+                     ("add", "codex:personal", "5h", LATER + "Z"), ("add", T, "5h", "2026-12-01T07:59:00Z"),
                      ("remove", T, "bogus"), ("advice", "--jsn")):
             p = self.run_cli(*args)
             self.assertNotEqual(p.returncode, 0, args)
