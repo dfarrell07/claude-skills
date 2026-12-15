@@ -2070,8 +2070,8 @@ def account_advice(row, now):
     urgency = round(min(1.0, behind / 30) * (1 + (1 - min(days, 7) / 7)) / 2, 2) if behind else 0.0
     lapse = row["why"].startswith("shared lapse")
     if b.TARGETS[t].shared:
-        free = max(0, slots_allowed(row["why"]) - held_slots(t)) if v in ("ok", "spare") else 0
-        runs = free if lapse else min(free, 1 if v in ("ok", "spare") else 0)
+        free = max(0, slots_allowed(row["why"]) - held_slots(t)) if v in ("ok", "spare") or (v == "stale" and lapse) else 0
+        runs = free if lapse else min(free, 1 if v in ("ok", "spare") else 0)  # (a stale lapse: a run reads it again first)
     elif v == "surge":
         runs = ADVICE_SURGE_RUNS
     else:

@@ -90,6 +90,19 @@ def active(entries, target, now):
     return sorted((e for e in entries if e["target"] == target and e["expires"] > now), key=lambda e: e["expires"])
 
 
+def expired_notes(target, now, entries=None, days=14):
+    """One line per declared reset of the target that expired within `days`: an expired entry stops counting, and the view
+    that drops it silently hides that the declaration is out of date (the app may show a later expiry)."""
+    out = []
+    for e in sorted(load() if entries is None else entries, key=lambda x: x["expires"]):
+        gone = now - e["expires"]
+        if e["target"] == target and timedelta(0) < gone <= timedelta(days=days):
+            ago = f"{int(hours(gone))}h" if gone < timedelta(days=2) else f"{gone.days}d"
+            out.append(f"{e['kind']} x{e['count']} expired {ago} ago, not counted; if still live: "
+                       f"delegate resets set {target} {e['kind']} {e['count']} EXPIRES")
+    return out
+
+
 def lapse_until(target, now, entries=None):
     """The soonest expiry of a declared reset of this target within RESET_LAPSE_HOURS, else None: until then the
     account's windows are worth using down to the margin (shared_assess)."""

@@ -1993,6 +1993,15 @@ class Advice(unittest.TestCase):
         self.assertEqual(a["runs_now"], cli.slots_allowed(why) - 1)
         self.assertTrue(a["long_prompts"])
 
+    def test_a_lapsing_shared_account_whose_reading_is_old_still_gets_runs_since_a_run_reads_it_again_first(self):
+        why = "shared lapse: week 44% used, a usage reset expires in 6h02m: use each 5h window down to 5% left [5h left 100%]"
+        with unittest.mock.patch.object(cli, "held_slots", return_value=0):
+            a = cli.account_advice(self.week_row("claude:personal2", "stale", 44, 5, why), NOW)
+            plain = cli.account_advice(self.week_row("claude:personal2", "stale", 44, 5, "shared: week 44% used"), NOW)
+        self.assertEqual(a["runs_now"], cli.slots_allowed(why))
+        self.assertGreater(a["runs_now"], 1)
+        self.assertEqual(plain["runs_now"], 0)  # an old reading with no lapse in it: not enough to start on
+
 
 class Used(NudgeFixture, unittest.TestCase):
     """`delegate used` and the hint it gives a Claude session whose own pool has more room."""

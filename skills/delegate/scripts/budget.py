@@ -360,7 +360,7 @@ RESET_KEEP_WEEK = knob("RESET_KEEP_WEEK", 40, 20, 100,
     "another person's account: a declared reset opens a lapse only above this percent of week left")
 
 
-def shared_assess(pools, now, reset_lapse=None):
+def shared_assess(pools, now, reset_lapse=None, reset_extra=0.0):
     """(verdict, R, reason) for another person's account, from a reading that succeeded. Totals only: usage can't be
     attributed, so the caps hold whoever spent it. A missing 5h window means none is open (the owner is idle).
     "spare" while its use is behind the even line: tried first then. `reset_lapse`: when a declared usage reset of the
@@ -376,7 +376,7 @@ def shared_assess(pools, now, reset_lapse=None):
     acct = next(w for w in weeks if w.model is None)
     week_lapses = acct.reset - now <= timedelta(hours=SHARED_LAPSE_HOURS)
     # A reset's extra room only exists once the owner clicks, so until then it opens the lapse only while the week keeps room.
-    reset_open = bool(reset_lapse) and acct.left > RESET_KEEP_WEEK
+    reset_open = bool(reset_lapse) and acct.left > 0 and acct.left + reset_extra > RESET_KEEP_WEEK
     if (week_lapses or reset_open) and acct.left > 0:  # this week lapses (or a reset expires): use it, keep a margin
         for p in pools:
             if is_short(p, pools) and (p.reset is None or p.left < SHARED_LAPSE_KEEP_5H):
@@ -1134,6 +1134,15 @@ def reset_lapse(target, now):
         return None
 
 
+def reset_extra(target, now):
+    """Percent of a week the live declared resets of another person's account refill, 0 with none or on a failure."""
+    try:
+        import resets
+        return resets.extra_pct(target, now) if resets.lapse_until(target, now) else 0.0
+    except Exception:  # noqa: BLE001 - resets are optional
+        return 0.0
+
+
 def judge(target, pools, now, own=None, learned=None):
     """-> (verdict, R, reason). `own`: the claude target the caller itself spends (its subagents too). `learned`: the
     target's window/week sums (learn_ratio) and whether its last reading surged ("on"), for the surge test. "surge" is
@@ -1151,7 +1160,7 @@ def judge(target, pools, now, own=None, learned=None):
     if not mine and t.tool == "agy" and t.family != "gemini":  # judged only by those pools: none read, no run
         return "no Claude/GPT pool reported", None, ""
     if t.shared or t.other:  # another person's account: owner first, whatever the tool; it never surges
-        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, reset_lapse(target, now))
+        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, reset_lapse(target, now), reset_extra(target, now))
         if verdict != "blocked" and target == own:  # the caller runs on the shared account: stricter rule wins
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why
@@ -1440,7 +1449,7 @@ def reset_lines(target, row, now):
     try:
         import resets
         if not resets.active(resets.load(), target, now) or not row["pools"]:
-            return []
+            return resets.expired_notes(target, now)
         return [f"reset  {target} {a['kind']} x{a['count']} (expires in {until(a['expires'], now)}): {a['action']}: {a['text']}"
                 for a in resets.advice(target, row["pools"], now)]
     except Exception:  # noqa: BLE001 - resets are optional in the report
