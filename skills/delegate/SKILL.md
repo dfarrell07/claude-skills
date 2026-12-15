@@ -105,7 +105,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   until the 1st of next month and the run falls back to Haiku. In that state it takes lookups first, reviews last, and
   no audit.
 - **A work account behind pace** runs at medium effort at most, whatever the kind says (`low` stays). A run on it
-  alone (named, or a picked org-billed account) exits 3 while your own Claude pool is not behind pace, for open
+  alone (named or picked; other org-billed accounts are not steered) exits 3 while your own Claude pool is not behind pace, for open
   content only: spawn a built-in subagent (opus for review, sonnet for implementation) instead. Personal and internal
   content has no such exit and is never steered to your own account. A `--diverse` panel still includes it.
 - **Nothing usable** (exit 3; `delegate where` shows it beforehand): for open content use your built-in
