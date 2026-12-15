@@ -66,7 +66,8 @@ protection of other people's accounts and of the caller's own scarce week, below
 ## The anchor reserve (claude:personal)
 
 `claude:personal` is the account the sessions and the scheduler run on, so it must be the last account to run out. Delegate
-never starts a run on it with its week at or below `ANCHOR_FLOOR` (30%, a knob; `DELEGATE_ANCHOR` names another account),
+never starts a run on it with its week at or below `ANCHOR_FLOOR` (30%, a knob; `DELEGATE_ANCHOR` names another of your own personal accounts,
+never another person's or an org-billed one),
 or with no readable week: its verdict is `reserved`, and a named `--target claude:personal` is refused too (exit 3). A run
 that is already going is not cut off, and the floor is checked when a run or a chain's step starts, so the margin covers
 what a session spends meanwhile (the reading a step uses may be up to `CACHE_TTL`, 5 minutes, old). An empty or
