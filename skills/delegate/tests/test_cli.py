@@ -28,6 +28,7 @@ _spec = importlib.util.spec_from_loader("delegate_cli", _loader)
 cli = importlib.util.module_from_spec(_spec)
 _loader.exec_module(cli)
 b = cli.b
+render = cli.render
 
 NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
 b.USED_FILE = os.devnull  # never the owner's recorded figures
@@ -38,6 +39,10 @@ cli.box_usable = lambda: True  # bubblewrap works here, whatever this machine ha
 def row(target, verdict="ok", r=1.0, why="", age=0):
     age = None if verdict.startswith("unread") else age  # as readings() reports a never-read shared account
     return {"target": target, "verdict": verdict, "r": r, "why": why, "age": age, "pools": [], "own": False}
+
+
+def b_render(rs, now, width):
+    return render.render(rs, [], now, 'test', 'claude:personal', b, width=width)
 
 
 class Tokens(unittest.TestCase):
@@ -60,8 +65,57 @@ class Tokens(unittest.TestCase):
     def output(self, *args):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            cli.cmd_tokens(list(args))
+            cli.cmd_tokens(list(args) if "--json" in args else ["--verbose", *args])
         return out.getvalue()
+
+    def compact(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.cmd_tokens([])
+        return out.getvalue()
+
+    def test_default_view_is_one_plain_row_per_account_within_100_columns(self):
+        now = datetime.now(timezone.utc)
+        low = b.Pool("Gemini 5h", 5, b.H5, now + timedelta(hours=1))
+        wk = b.Pool("week", 98, b.WEEK, now + timedelta(days=2))
+        self.rs = [dict(row("claude:personal"), pools=[wk]), dict(row("codex:personal"), pools=[low, wk]),
+                   dict(row("codex:work"), verdict="logged out: run login", pools=[])]
+        out = self.compact()
+        self.assertNotIn("\033", out)  # not a TTY
+        self.assertTrue(all(len(ln) <= 100 for ln in out.splitlines()))
+        self.assertIn("NEEDS ATTENTION", out)
+        self.assertIn("codex:work  needs login", out)
+        self.assertIn("near limit: 5h 5% left", out)
+        rows = [ln for ln in out.splitlines() if ln.lstrip("> ").startswith(("claude:personal ", "codex:personal "))]
+        self.assertEqual(len(rows), 2)
+        self.assertIn("behind", rows[0])
+        self.assertNotIn("read ", out)
+
+    def test_next_weeks_reset_is_not_labelled_as_today_and_model_pools_warn(self):
+        now = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
+        self.assertIn("Dec", render.local_reset(now + timedelta(days=7, hours=-2), now))
+        self.assertEqual(render.local_reset(now, now), now.astimezone().strftime("%H:%M"))
+        m = b.Pool("Opus week", 4, b.WEEK, now + timedelta(days=2), model="opus")
+        x = dict(row("claude:personal"), pools=[m, b.Pool("week", 50, b.WEEK, now + timedelta(days=3))])
+        out = render.render([x], [], now, "t", "", b, width=100)
+        self.assertIn("near limit", out)
+        colored = render.render([x], [], now, "t", "", b, width=100, color=True)
+        self.assertIn("\033[", colored)
+        self.assertTrue(all(len(ln) <= 40 for ln in render.render([x], [], now, "t", "", b, width=40).splitlines()))
+
+    def test_render_color_only_on_a_tty_and_not_with_no_color(self):
+        class T(io.StringIO):
+            def isatty(self):
+                return True
+        self.assertTrue(render.want_color(T(), {}))
+        self.assertFalse(render.want_color(T(), {"NO_COLOR": "1"}))
+        self.assertFalse(render.want_color(io.StringIO(), {}))
+
+    def test_narrow_width_never_wraps_rows(self):
+        now = datetime.now(timezone.utc)
+        self.rs = [dict(row("claude:personal"), pools=[b.Pool("week", 50, b.WEEK, now + timedelta(days=3))])]
+        out = b_render(self.rs, now, width=60)
+        self.assertTrue(all(len(ln) <= 60 for ln in out.splitlines()))
 
     def test_the_plan_for_each_week_and_a_summary_line(self):
         now = datetime.now(timezone.utc)
