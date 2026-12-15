@@ -61,6 +61,27 @@ def window_name(p, b):
     return f"{base} ({p.model})" if p.model else base
 
 
+RESET_KINDS = {"5h": "refills the 5-hour window", "weekly": "refills the weekly limit",
+               "fable": "gives back the week's Fable use and refills the 5-hour window",
+               "full": "refills the 5-hour window and the weekly limit"}
+EXPIRED_SHOWN = timedelta(days=7)  # a declared reset that ran out is still said once, so it does not vanish silently
+
+
+def banked_entries(entries, target, now):
+    """The declared resets of one account worth showing: unexpired ones, and ones that ran out in the last week."""
+    return sorted((e for e in entries if e["target"] == target and now - e["expires"] < EXPIRED_SHOWN),
+                  key=lambda e: e["expires"])
+
+
+def banked_line(e, now):
+    n = e["count"]
+    what = f"{n} banked {e['kind']} reset{'s' if n != 1 else ''} ({RESET_KINDS.get(e['kind'], 'refills a limit')})"
+    if e["expires"] > now:
+        return f"{what}: expire{'' if n != 1 else 's'} {local_reset(e['expires'], now)} (in {span(e['expires'] - now)})"
+    return (f"{what} ran out {local_reset(e['expires'], now)}, {span(now - e['expires'])} ago; if they were not clicked "
+            "they were lost (fix the list with `delegate resets`)")
+
+
 def plain_window(name):
     """A pool's name as words: '5h' -> '5-hour window', 'Gemini 5h' -> 'Gemini 5-hour window', 'week' -> 'weekly window'."""
     n = re.sub(r"\b(\d+)h\b", r"\1-hour", name)
@@ -324,7 +345,17 @@ def unused(x, judged, b):
     return x["verdict"] in GOOD and bool(long_) and all(j["state"] == "fresh" for j in long_)
 
 
-def attention(accounts, unauth, judged, now, usable=GOOD, b=None):
+def loud_idle(x, j, judged, live):
+    """A short window with nothing used on an account delegate should be spending (usable, or holding banked resets),
+    unless its week is ahead of target so there is nothing left to catch up on."""
+    if j["state"] != "idle" or j["used"] > 1:
+        return False
+    if x["verdict"] not in GOOD and not live:
+        return False
+    return not any(w["state"] == "ahead" for w in judged[x["target"]] if w["pool"].window > j["pool"].window)
+
+
+def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None):
     """(target, text) that need action: a login, a failed reading, quota that will lapse."""
     out = [(x["target"], f"needs a login: {x['verdict']}") for x in unauth]
     for x in accounts:
@@ -333,16 +364,26 @@ def attention(accounts, unauth, judged, now, usable=GOOD, b=None):
         if b is not None and unused(x, judged, b):
             out.append((x["target"], "nothing used at all: its quota is not being spent, so all of it will lapse "
                         "unless work is sent to it  << FAR BEHIND"))
+        live = [e for e in (banked or {}).get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
+        if live and x["verdict"] not in GOOD:  # a reset that expires is a reason to spend: say it when nothing is
+            n, soonest = sum(e["count"] for e in live), live[0]["expires"]
+            out.append((x["target"], f"{n} banked reset{'s' if n != 1 else ''} expire{'' if n != 1 else 's'} "
+                        f"{local_reset(soonest, now)} (in {span(soonest - now)}) but delegate is not sending it work "
+                        f"now, so they are lost unless used. {summary(x, now)}"
+                        + ("  << ACT NOW" if soonest - now < timedelta(days=2) else "")))
         for j in judged[x["target"]]:
             p = j["pool"]
+            if loud_idle(x, j, judged, live):
+                out.append((x["target"], f"{j['name']}: nothing used in this window and it refills "
+                            f"{local_reset(p.reset, now)} (in {span(p.reset - now)}); unused room is lost then  << ACT NOW"))
             if j["state"] == "under":
                 soon = p.reset - now < timedelta(days=1)
-                held = f"; delegate is not using it now ({x['why']})" if x["verdict"] == "blocked" and x.get("why") else ""
+                held = f"; delegate is not using it now: {summary(x, now)}" if x["verdict"] == "blocked" and x.get("why") else ""
                 out.append((x["target"], f"{j['name']}: {j['lapse']}% of the quota will lapse at "
                             f"{local_reset(p.reset, now)} unless used"
                             + (f" (in {span(p.reset - now)})" if soon else f" (about {j['per_day']}% a day to catch up)") + held
                             + ("  << FAR BEHIND" if j.get("far") else "")))
-    return sorted(out, key=lambda a: "FAR BEHIND" not in a[1])  # the worst first
+    return sorted(out, key=lambda a: "<< " not in a[1])  # the worst first
 
 
 def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None, plans=None):
@@ -366,12 +407,12 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         "it is fine.", width)]
     if full:
         lines.append(paint("  Bar:  = used so far    | even-spend point for now ('target')    - not used yet", DIM))
-    warn = attention(accounts, unauth, judged, now, b=b)
+    warn = attention(accounts, unauth, judged, now, b=b, banked=banked)
     if warn:
         lines += ["", paint("NEEDS ACTION", RED + ";" + BOLD)]
         for target, why in warn:
             wrapped = textwrap.wrap(f"{target}: {why}", width - 4)
-            code = RED + ";" + BOLD if "FAR BEHIND" in why else YELLOW
+            code = RED + ";" + BOLD if "<< " in why else YELLOW
             lines += [paint(("  ! " if i == 0 else "    ") + ln, code) for i, ln in enumerate(wrapped)]
     lines.append("")
     nw = max([len(j["name"]) for js in judged.values() for j in js] + [6])
@@ -382,7 +423,8 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
                 if busy(verdict) else summary(x, now))
         head = textwrap.wrap(f"{x['target']}{mark}  {text}", width, subsequent_indent="    ")
         idle_all = unused(x, judged, b)
-        far = idle_all or any(j.get("far") for j in judged[x["target"]])
+        live = [e for e in banked.get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
+        far = idle_all or any(j.get("far") or loud_idle(x, j, judged, live) for j in judged[x["target"]])
         lines += [paint(ln, RED + ";" + BOLD if far else BOLD if verdict in GOOD else DIM) for ln in head]
         tier = plans.get(x["target"])
         if b.TARGETS[x["target"]].tool == "claude" and x["pools"] and not any(
@@ -402,7 +444,7 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
             nums = f"{'used %.0f%%' % j['used']:<12}" + (f"{'target %.0f%%' % j['target']:<12}" if j["target"] is not None else " " * 12)
             drawing = (bar(j["used"], j["target"]) + "  ") if full and j["target"] is not None else " " * (BAR + 2) if full else ""
             plain = f"    {j['name']:<{nw}}  {drawing}{nums}"
-            if j.get("far") or (idle_all and p.window > b.H5):  # the whole row, so it cannot be missed
+            if j.get("far") or (idle_all and p.window > b.H5) or loud_idle(x, j, judged, live):  # the whole row, so it cannot be missed
                 lines.append(paint((plain + f"{word:<13}{reset}")[:width], RED + ";" + BOLD))
             elif len(plain) + 13 + len(reset) > width:
                 lines.append((plain + f"{word:<13}{reset}")[:width])
@@ -412,12 +454,15 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
             if j.get("out_at"):
                 lines.append(paint(f"    {j['name']}: at this pace it empties about {local_reset(j['out_at'], now)}, "
                                    f"before the {local_reset(j['pool'].reset, now)} reset"[:width], CYAN))
-        lines += [paint(f"    banked reset: {t}"[:width], DIM) for t in banked.get(x["target"], [])]
+        for e in banked.get(x["target"], []):
+            text = e if isinstance(e, str) else banked_line(e, now)
+            code = DIM if not isinstance(e, str) and e["expires"] <= now else CYAN
+            lines += [paint(("    " if i == 0 else "      ") + ln, code) for i, ln in enumerate(textwrap.wrap(text, width - 4))]
     lines += [""] + [paint(ln, BOLD) for ln in textwrap.wrap(f"Usable now: {usable} of {total} accounts on this machine.", width)]
     key = {"on": "on target = within a few points of the target: good",
            "under": f"N behind = N points under the target; the quota left will lapse unless used (red: {FAR_BEHIND}+ behind)",
            "ahead": "+N ahead = N points over the target: fine, an account may run down early",
-           "idle": "N behind on a short window = room that refills; nothing lapses",
+           "idle": "N behind on a 5-hour or 1-day window = it refills on its own and room left unused is lost then; it matters when the week is also behind",
            "capped": "capped = behind the target, but a short window is at its floor past the reset: it cannot be used",
            "empty": "used up = empty until the reset",
            "fresh": "not started = the window opens at its first use, so no target yet"}

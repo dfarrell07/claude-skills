@@ -249,6 +249,40 @@ class Tokens(unittest.TestCase):
         self.assertNotIn("floor", out)
         self.assertTrue(all(len(ln) <= 100 for ln in out.splitlines()))
 
+    def test_banked_resets_are_shown_and_an_idle_short_window_is_loud_only_when_it_matters(self):
+        now = datetime.now(timezone.utc)
+        red = "\033[31;1m"
+        h5 = b.Pool("5h", 100, b.H5, now + b.H5 * 0.4)  # nothing used: "idle", the internal name for this
+        week_ahead = b.Pool("week", 56, b.WEEK, now + b.WEEK * 0.75)  # 44% used, 18 ahead: nothing to catch up on
+        week_behind = b.Pool("week", 100, b.WEEK, now + b.WEEK * 0.75)  # nothing used, well behind
+        soon = {"target": "claude:personal2", "kind": "full", "count": 3, "expires": now + timedelta(hours=5)}
+        gone = dict(soon, expires=now - timedelta(hours=17))
+        held = row("claude:personal2", "blocked", why="shared: week 44% used > 33% share so far")
+        # held by delegate with live banked resets: say what they are and that they are being lost
+        out = render.render([dict(held, pools=[h5, week_ahead])], [], now, "t", "", b, width=100, color=True,
+                            banked={"claude:personal2": [soon]})
+        self.assertIn("3 banked full resets (refills the 5-hour window and the weekly limit): expire", out)
+        self.assertIn("they are lost unless used", out)
+        self.assertTrue(any(red in ln and "banked resets expire" in ln for ln in out.splitlines()))  # within 2 days
+        self.assertFalse(any(red in ln and "5-hour" in ln and "nothing used in this window" in ln for ln in out.splitlines()),
+                         "the week is ahead, so the idle 5-hour window loses nothing that matters")
+        # an expired declaration is said once, dimly, not dropped
+        out = render.render([dict(held, pools=[h5, week_ahead])], [], now, "t", "", b, width=100, banked={"claude:personal2": [gone]})
+        self.assertIn("ran out", out)
+        self.assertIn("17h00m ago", out)
+        self.assertNotIn("NEEDS ACTION", out)
+        # a usable account with an idle 5-hour window and a week that is behind: loud
+        ok = row("claude:personal2", "ok")
+        out = render.render([dict(ok, pools=[h5, week_behind])], [], now, "t", "", b, width=100, color=True)
+        self.assertTrue(any(red in ln and "5-hour" in ln for ln in out.splitlines()))
+        self.assertIn("nothing used in this window", out)
+        # a usable account whose week is ahead: not an alarm
+        out = render.render([dict(ok, pools=[h5, week_ahead])], [], now, "t", "", b, width=100, color=True)
+        self.assertNotIn(red + "5-hour", out)
+        self.assertNotIn("nothing used in this window", out)
+        self.assertNotIn("idle", out)  # the internal name never reaches the page
+        self.assertIn("room left unused is lost then", out)
+
     def test_an_unused_far_behind_account_is_the_loudest_thing_on_the_page(self):
         now = datetime.now(timezone.utc)
         unused = b.Pool("week", 100, b.WEEK, now + b.WEEK / 2)  # nothing used, half the week gone
@@ -263,7 +297,7 @@ class Tokens(unittest.TestCase):
         self.assertTrue(any(red in ln and "FAR BEHIND" in ln for ln in lines))
         self.assertTrue(any(red in ln and "agy:personal2" in ln and "Available" in ln for ln in lines))  # its heading
         self.assertTrue(any(red in ln and "used 0%" in ln and "50 behind" in ln for ln in lines))  # the row
-        self.assertFalse(any(red in ln and "5-hour" in ln for ln in lines))  # a refilling window is not an alarm
+        self.assertTrue(any(red in ln and "5-hour" in ln for ln in lines))  # usable, unused, week behind: loud too
         self.assertFalse(any(red in ln and "claude:personal" in ln and "agy" not in ln for ln in lines))  # the healthy one
         near = b.Pool("week", 70, b.WEEK, now + b.WEEK / 2)
         mild = render.render([dict(row("claude:personal"), pools=[near])], [], now, "t", "", b, width=100, color=True)
