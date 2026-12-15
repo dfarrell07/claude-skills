@@ -87,7 +87,7 @@ def judge(p, now, b, short):
         out["state"] = "empty"
     elif used > out["target"] + b.PLAN_BAND:
         out["state"] = "ahead"
-        if x >= MIN_ELAPSED and used > 0:
+        if x >= MIN_ELAPSED and used > 0 and not short:  # a short window refills: spending it fast is the goal
             gone = timedelta(seconds=(100 - used) / used * x * p.window.total_seconds())
             if now + gone < p.reset - RUNOUT_MARGIN * p.window:  # a near miss is only a fast pace
                 out["state"], out["out_at"] = "runs_out", now + gone

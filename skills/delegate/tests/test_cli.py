@@ -116,6 +116,11 @@ class Tokens(unittest.TestCase):
         self.assertEqual(render.judge(b.Pool("week", 52, b.WEEK, now + b.WEEK / 2), now, b, False)["state"], "on")
         short = render.judge(b.Pool("5h", 100, b.H5, now + b.H5 * 0.4), now, b, True)
         self.assertIn(short["state"], ("on", "idle"))
+        fast5 = b.Pool("5h", 5, b.H5, now + b.H5 * 0.5)  # 95% used at the halfway point: empty soon, but it refills
+        self.assertEqual(render.judge(fast5, now, b, True)["state"], "ahead")
+        self.assertEqual(render.judge(fast5, now, b, False)["state"], "runs_out")  # the same figures on a long window alarm
+        self.assertNotIn("runs out", render.render([dict(row("agy:personal"), pools=[fast5, b.Pool("week", 60, b.WEEK, now + b.WEEK / 2)])],
+                                                   [], now, "t", "", b, width=100).split("\n\n")[1])
         under = render.judge(b.Pool("week", 100, b.WEEK, now + b.WEEK * 0.2), now, b, False)
         self.assertEqual(under["state"], "under")
         self.assertEqual(render.judge(b.Pool("week", 0, b.WEEK, now + b.WEEK / 2), now, b, False)["state"], "empty")
