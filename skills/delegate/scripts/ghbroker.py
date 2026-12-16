@@ -43,7 +43,17 @@ API_VALUE = {"-q", "--jq", "-t", "--template", "--cache", "-H", "--header"}
 REPO_FLAGS = {"-R", "--repo"}
 # Flags that open a browser or edit: `-w`, alone or inside a cluster such as `-cw`.
 REFUSED_FLAGS = {"--web", "--comment", "--edit", "--editor"}
-CLUSTER_W = re.compile(r"-[A-Za-z]*w[A-Za-z]*(=.*)?")
+# The short flags that take a value in every command allowed here (`gh ... --help`): what follows one in a cluster is its
+# value. Any other letter may be boolean, and pflag then goes on to the next: `-wRo/r` opens a browser.
+CLUSTER = r"-(?:(?![ABHLORSbefijlmqstu])[A-Za-z])*"
+CLUSTER_W = re.compile(CLUSTER + "w")
+# gh takes the host from -R, from a URL or git address, and in `repo view` from HOST/OWNER/REPO. It sends GH_TOKEN to
+# any *.ghe.com host, and a request to any other host carries whatever the child put in it, so only github.com passes.
+CLUSTER_R = re.compile(CLUSTER + "R")  # -R alone or ending a cluster: `-cR x`, `-cRx`
+ADDRESS = re.compile(r"\s*(git@|(ssh|git\+ssh|git|http|git\+https|https):)", re.I)
+# ASCII, because ignoring case the Unicode way reads "g\u0131thub.com" (dotless i), another domain, as this one.
+GITHUB_URL = re.compile(r"https?://(www\.|gist\.)?github\.com/.*", re.I | re.ASCII)
+GITHUB_REPO = re.compile(r"(www\.)?github\.com/[^/]+/[^/]+", re.I | re.ASCII)  # HOST/OWNER/REPO on the one host allowed
 # A jq program can read the broker's environment (`$ENV`, `env`) and its input files. A minus beside the word is jq's
 # own (`-env`, `env-1`), and jq's error message then quotes the object.
 JQ_ENV = re.compile(r"\$ENV|(?<!\w)(env|inputs?|input_filename|\$__prog_args)(?!\w)")
@@ -145,19 +155,21 @@ def check(argv):
         return "jq's env and input functions are not available here"
     if cmd == "api":
         return check_api(argv)
-    # -R/--repo names OWNER/REPO on github.com: a host in front would send the login to that host
     for i, a in enumerate(argv[1:], 1):
-        val = None
-        if a in REPO_FLAGS:
-            val = argv[i + 1] if i + 1 < len(argv) else ""
+        after = argv[i + 1] if i + 1 < len(argv) else ""
+        val, short = None, CLUSTER_R.match(a)
+        if a == "--repo":
+            val = after
         elif a.startswith("--repo="):
             val = a[7:]
-        elif a.startswith("-R") and not a.startswith("--"):
-            val = a[2:].lstrip("=")
+        elif short:
+            val = a[short.end():].lstrip("=") or after
         if val is not None and not re.fullmatch(r"[\w.-]+/[\w.-]+", val):
             return "-R takes OWNER/REPO on github.com"
+        if ADDRESS.match(a) and not GITHUB_URL.fullmatch(a):
+            return f"only github.com here, not {a}"
     for a in argv[1:]:
-        if a.split("=", 1)[0] in REFUSED_FLAGS or CLUSTER_W.fullmatch(a):
+        if a.split("=", 1)[0] in REFUSED_FLAGS or CLUSTER_W.match(a):
             return f"{a} is not available here"
     if cmd not in READ:
         return f"gh {cmd} is not available here (read-only: {', '.join(sorted(READ) + ['api GET'])})"
@@ -174,6 +186,13 @@ def check(argv):
                 break
         if sub not in subs:
             return f"gh {cmd} {sub} is not available here (read-only: {', '.join(sorted(subs))})"
+        # Which argument is the repository depends on the flags around it, so every one is checked but a `--flag=value`,
+        # which after `--` would be the repository too.
+        # gh reads a host only from exactly three non-empty parts, so jq's `.a // .b` passes.
+        if (cmd, sub) == ("repo", "view") and any(
+                len(parts := a.split("/")) == 3 and all(parts) and ("--" in argv or not re.match(r"--[a-z]+=", a))
+                and not (GITHUB_URL.fullmatch(a) or GITHUB_REPO.fullmatch(a)) for a in argv[1:]):
+            return "repo view takes OWNER/REPO on github.com (write another value with slashes as --flag=value)"
     return None
 
 

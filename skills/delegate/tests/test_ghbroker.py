@@ -82,13 +82,47 @@ class Check(unittest.TestCase):
             self.assertIsNotNone(ghbroker.check(argv), argv)
         self.assertIsNone(ghbroker.check(["pr", "view", "1", "-R", "o/r"]))
 
+    # gh takes the host from a URL, a git address or HOST/OWNER/REPO as well. It sends GH_TOKEN to any *.ghe.com host,
+    # and a request to any other host carries whatever the child put in it.
+    def test_no_spelling_of_another_host_gets_through(self):
+        # the dotless i matches "i" when case is ignored outside ASCII, and names another domain
+        for host in ("x.ghe.com", "evil.example", "g\u0131thub.com", "www.g\u0131thub.com"):
+            repo, pull = f"{host}/o/r", f"https://{host}/o/r/pull/1"
+            for argv in (["repo", "view", repo], ["repo", "view", f"{repo}.git"], ["repo", "view", "--", repo],
+                         ["repo", "view", "-t", "-b", "--json", "name", repo], ["repo", "view", f"https://{repo}"],
+                         ["repo", "view", f" https://{repo}"], ["repo", "view", f"git@{host}:o/r"],
+                         ["repo", "view", f"ssh://git@{repo}"], ["repo", "view", f"git://{repo}"],
+                         ["repo", "view", f"git+ssh://{repo}"], ["repo", "view", f"git+https://{repo}"],
+                         ["repo", "view", f"https://github.com@{repo}"], ["repo", "view", f"https://github.com:x@{repo}"],
+                         ["repo", "view", f"https://github.com.{repo}"], ["pr", "view", pull],
+                         ["pr", "view", f"HTTPS://{host}/o/r/pull/1"], ["pr", "diff", "--", f"http://{host}/o/r/pull/1"],
+                         ["pr", "checks", pull], ["issue", "view", f"https://{host}/o/r/issues/1"],
+                         ["pr", "view", "1", "-cR", repo], ["pr", "view", "1", f"-cR{repo}"],
+                         ["pr", "view", "1", f"-cR={repo}"], ["release", "view", "v1", "-R", f"https://{repo}"],
+                         ["repo", "view", "--", f"--a={repo}"]):
+                self.assertIsNotNone(ghbroker.check(argv), argv)
+
+    def test_github_com_urls_and_slashes_that_name_no_host_still_work(self):
+        for argv in (["repo", "view", "https://github.com/o/r"], ["pr", "view", "https://github.com/o/r/pull/1"],
+                     ["issue", "view", "https://github.com/o/r/issues/1"], ["gist", "view", "https://gist.github.com/abc"],
+                     ["pr", "view", "feature/a/b"], ["release", "view", "v1/a/b"], ["api", "repos/o/r/contents/a/b"],
+                     ["search", "code", "a/b/c"], ["repo", "view", "o/r", "--branch=feature/a/b"],
+                     ["pr", "view", "1", "-cR", "o/r"], ["repo", "view", "github.com/o/r"],
+                     ["pr", "view", "1", "-Rowner/r"], ["label", "list", "-Snew"],
+                     ["pr", "view", "1", "--json", "title", "-qwalk(.)"],
+                     ["pr", "list", "-lwork-in-progress"], ["pr", "list", "-SREADME"], ["pr", "list", "-Awes"],
+                     ["repo", "view", "o/r", "--json", "description", "-q", '.description // "none"']):
+            self.assertIsNone(ghbroker.check(argv), argv)
+
     def test_a_flag_value_is_not_taken_for_the_subcommand(self):
         self.assertIsNone(ghbroker.check(["pr", "-R", "o/r", "view", "1"]))
         self.assertIsNotNone(ghbroker.check(["pr", "-R", "o/r", "merge", "1"]))
         self.assertIsNotNone(ghbroker.check(["pr", "-cw", "view"]))
 
     def test_nothing_that_opens_a_browser_or_edits(self):
-        for argv in (["pr", "view", "1", "--web"], ["pr", "view", "1", "-w"], ["pr", "view", "1", "--comments", "--edit"]):
+        # pflag takes `-w` before it reads the value glued to the flag after it
+        for argv in (["pr", "view", "1", "--web"], ["pr", "view", "1", "-w"], ["pr", "view", "1", "--comments", "--edit"],
+                     ["pr", "list", "-wRo/r"], ["pr", "list", "-wL5"], ["pr", "list", "-wSx y"], ["pr", "view", "1", "-cwq.url"]):
             self.assertIsNotNone(ghbroker.check(argv), argv)
 
     def test_malformed_requests(self):
