@@ -40,7 +40,11 @@ def guarded(command, directory):
     call through on every exit code but 2). The variable is replaced here because the child's own project dir is its
     empty snapshot."""
     command = PROJECT_VAR.sub(lambda _: directory, command)
-    return f"export CLAUDE_PROJECT_DIR={shlex.quote(directory)}; (\n{command}\n) || exit 2"
+    # The status is tested afterwards: `( ... ) || exit 2` would switch off the hook's own `set -e`. A relative command
+    # must find the guard's files, not the reviewed checkout's.
+    project = shlex.quote(directory)
+    return (f"export CLAUDE_PROJECT_DIR={project}; cd -- {project} || exit 2\n(\n{command}\n)\n"
+            '[ "$?" -eq 0 ] || exit 2')
 
 
 def carried(entries, source, event, directory):

@@ -549,7 +549,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
     cands = [r for r in b.rows([t for t in b.here(targets) if not left_out(t, own, exclude_agy, exclude_shared, skip)],
                                now) if candidate(r)]
     if own and b.content_ok(own, group):  # a class that excludes the own account must not point the caller at it
-        notes.append(f"skipped {own}: this session's own account (use the Agent tool for that)")
+        notes.append(f"skipped {own}: this session's own account" + ("" if FENCED else " (use the Agent tool for that)"))
     checked = {}
 
     def ok(r):
@@ -784,8 +784,25 @@ def own_instead(target, now, group):
         return None  # restricted content is never steered onto the caller's own account: delegate cannot tell if it may hold it
     # stricter than the nudge: work moves onto the own pool only while that pool is not itself behind pace
     note = behind_note(now, group, b.HOLD_BELOW)
+    if note and FENCED:  # the budget still holds the run back
+        return f"not started: {note.split('. Your own')[0]}. {NO_STAND_IN[0].upper()}{NO_STAND_IN[1:]}"
     return note and (f"not started: {note}. Use the Agent tool (opus for review or judgment, sonnet for "
                      "implementation); do not retry on another target")
+
+
+class Once(argparse.Action):
+    """A flag that narrows what a run may do: given twice, the later value would silently undo the earlier one."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"{option_string} is given twice")
+        setattr(namespace, self.dest, values)
+
+
+# set for a `run --web off` or `--guard` call: a built-in subagent has neither, so none is advised
+FENCED = False
+NO_STAND_IN = ("use no built-in subagent: it has neither the guard nor the web switch, so it is no stand-in for this "
+               "run; wait, or leave the run out")
 
 
 OWN_SCARCE_LEFT = knob("OWN_SCARCE_LEFT", 10, 0, 50,
@@ -813,6 +830,8 @@ def own_scarce(now):
 
 def builtin_fallback(now=None):
     """What to say when delegate has no target: the caller's built-in subagents, unless its own week is nearly used up."""
+    if FENCED:
+        return NO_STAND_IN
     why = own_scarce(now or datetime.now(timezone.utc))
     if why:
         return (f"{why}, so built-in subagents are off too (only haiku lookups): do the smallest part yourself, "
@@ -901,6 +920,8 @@ def cmd_run(a):
             fence.settings(guard)  # a guard that cannot be carried over refuses the run before anything starts
         except fence.FenceError as e:
             die(str(e))
+    global FENCED
+    FENCED = bool(web_off or guard)
     unfit = unfit_targets(web_off, guard)
     guessed = False  # kept for the plan's repick/spill records
     if a.chain and not (a.diverse or len(a.target or []) > 1):
@@ -1002,7 +1023,7 @@ def cmd_run(a):
         notes.insert(0, auto)
     if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].kind for t in targets}) > 1:
         notes.append("DELEGATE_MODEL ignored: the targets run different CLIs or model families")
-    spare = own_spare(now, a.group) if (a.diverse or 0) > 1 and not a.write and not a.chain else None
+    spare = own_spare(now, a.group) if (a.diverse or 0) > 1 and not (a.write or a.chain or FENCED) else None
     if spare:
         notes.append(spare)
     capped = [t for t in dict.fromkeys(targets) if budget_held(t, now)]
@@ -1101,6 +1122,8 @@ def no_target_advice(group, now=None):
     """What to do instead when a group has nothing usable (the sentence after the reason)."""
     other = ""
     now = now or datetime.now(timezone.utc)
+    if FENCED:
+        return f"{NO_STAND_IN[0].upper()}{NO_STAND_IN[1:]}."
     if group != "open":
         return (f"This is {group} content: delegate runs it on no other account. Handle it in this session (a built-in "
                 f"subagent runs on the same account) only if that account may hold {group} content; otherwise stop and "
@@ -1639,7 +1662,8 @@ def run_retrying(rundir, i, target, plan):
     except Exception:  # choosing again must not hide the first failure
         return res
     if not more or own_instead(more[0], now, plan["group"]):
-        return {**res, "hint": "no other usable target" + (f": {builtin_fallback()}" if plan["group"] == "open"
+        stand_in = NO_STAND_IN if plan.get("web_off") or plan.get("guard") else builtin_fallback()
+        return {**res, "hint": "no other usable target" + (f": {stand_in}" if plan["group"] == "open"
                                                           else f" for {plan['group']} content")}
     if STOPPING.is_set():
         return res
@@ -2107,7 +2131,8 @@ def cmd_pick(argv):
     p.add_argument("--probe-shared", action="store_true")
     p.add_argument("--family")
     p.add_argument("--in-flight", action="append", default=[], metavar="TARGET=N")
-    p.add_argument("--web", choices=["on", "off"], help="off: only an account whose run can take `run --web off`")
+    p.add_argument("--web", choices=["on", "off"], action=Once,
+                   help="off: only an account whose run can take `run --web off`")
     a = p.parse_args(argv)
     flying = {}
     for spec in a.in_flight:
@@ -2524,8 +2549,8 @@ def main():
         p.add_argument("--group", default="auto", choices=["work", "personal", "auto"], help="accepted and ignored: every account here may serve any work")
         p.add_argument("--content", choices=list(b.CONTENTS), help="personal: never a work account; internal: only a work account; open (default)")
         p.add_argument("--diverse", type=int, default=0)
-        p.add_argument("--web", choices=["on", "off"])
-        p.add_argument("--guard", metavar="DIR")
+        p.add_argument("--web", choices=["on", "off"], action=Once)
+        p.add_argument("--guard", metavar="DIR", action=Once)
         p.add_argument("--target", action="append")
         p.add_argument("--chain", action="store_true")
         p.add_argument("--kind", choices=list(KINDS), metavar="{lookup,review,audit}")
