@@ -927,6 +927,16 @@ class Parsers(unittest.TestCase):
                          [("session 5h", 17, b.H5, None), ("week", 60, b.WEEK, None), ("week opus", 10, b.WEEK, "opus")])
         self.assertEqual([p.name for p in pools if b.routed("claude", p)], ["session 5h", "week"])
 
+    def test_a_reset_time_of_zero_is_no_reset_time_not_the_epoch(self):
+        """resetsAt 0 would otherwise stay the int 0 and, after the cache round trip, become 1970."""
+        rl = '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":%s}}'
+        (p,) = b.parse_claude_probe(rl % '{"seven_day":{"utilization":0.1,"resetsAt":0}}')
+        self.assertIsNone(p.reset)
+        self.assertIsNone(b.from_json(b.to_json([p]))[0].reset)
+        (q,) = b.parse_codex({"result": {"rateLimitsByLimitId": {"codex": {
+            "primary": {"usedPercent": 10, "windowDurationMins": 10080, "resetsAt": 0}}}}})
+        self.assertIsNone(q.reset)
+
     def test_claude_probe_fails_closed_on_anything_odd(self):
         rl = '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":%s}}'
         week_ok = '{"seven_day":{"utilization":0.1,"resetsAt":1796720400}}'
