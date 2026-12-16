@@ -2447,6 +2447,66 @@ class Used(NudgeFixture, unittest.TestCase):
         self.used("codex:work", "--clear")
         self.assertIn("no figure for this month", self.used("codex:work"))
 
+    def test_a_readers_result_file_is_recorded_and_a_bad_one_changes_nothing(self):
+        d = os.path.dirname(b.USED_FILE)
+        path = os.path.join(d, "result.json")
+
+        def result(age_min, **change):
+            with open(os.path.join(HERE, "fixtures", "usage-feed.json")) as f:
+                got = json.load(f)
+            del got["resets"]  # the fixture's month is its own; this test runs in today's
+            got["as_of"] = (self.now - timedelta(minutes=age_min)).isoformat()
+            with open(path, "w") as f:
+                json.dump({**got, **change}, f)
+
+        month = b.month_before(b.next_month(self.now).replace(tzinfo=None)).astimezone()
+        span = min(20, (self.now - month).total_seconds() / 60)  # a reading must be of this month, the older one too
+        weekly = {"used": 100, "at": self.now.timestamp(), "reset": (self.now + timedelta(days=3)).timestamp(), "period": "week"}
+        b.save_used("codex:work", weekly)
+        result(span / 2)
+        self.assertIn("$1,234.56 of $2,000", self.used("work", "--from", path))
+        row = json.loads(self.used("--json"))[0]
+        self.assertEqual((row["percent"], row["spent_usd"], row["claude_usd"], row["source"]), (61, 1234.56, 234.56, "scout"))
+        self.assertEqual(b.load_used()["codex:work"], weekly)  # a weekly allowance is not the budget: it stays
+        self.assertAlmostEqual(datetime.fromisoformat(row["at"]), self.now - timedelta(minutes=span / 2),
+                               delta=timedelta(seconds=1))  # the reading's time, not the time it was recorded
+        def recorded_file():
+            with open(b.USED_FILE) as f:
+                return f.read()
+
+        saved = recorded_file()
+        result(span, spent_usd=1500)  # older than what is recorded: kept, and no failure
+        self.assertIn("unchanged", self.used("work", "--from", path))
+        result(0, spent_usd="lots")
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(err):
+            self.used("work", "--from", path)
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("unchanged", err.getvalue())
+        self.assertEqual(recorded_file(), saved)
+        result(0, spent_usd=1300)
+        self.used("work", "--from", path, "--source", "slack-reader")
+        self.assertEqual(json.loads(self.used("--json"))[0]["source"], "slack-reader")
+        newer = {"used": 90, "at": self.now.timestamp() + 60, "reset": b.next_month(self.now).timestamp()}
+        locked = b.file_locked
+
+        @contextlib.contextmanager
+        def beaten_to_the_lock(p):  # another session records by hand just before this one gets the file
+            with locked(p):
+                with open(p, "w") as f:
+                    json.dump({"work": newer}, f)
+                yield
+
+        result(0, spent_usd=1400)
+        with unittest.mock.patch.object(b, "file_locked", beaten_to_the_lock):
+            self.assertIn("unchanged", self.used("work", "--from", path))
+        self.assertEqual(b.load_used()["work"], newer)
+        for bad in (["codex:work", "--from", path], ["work", "50", "--from", path], ["work", "--spent", "1", "--from", path],
+                    ["work", "--from", path, "--source", "a b"], ["--from", path], ["work", "--from", path, "--clear"]):
+            with self.assertRaises(SystemExit, msg=bad) as cm, contextlib.redirect_stderr(io.StringIO()):
+                self.used(*bad)
+            self.assertEqual(cm.exception.code, 2, bad)
+
     def test_a_scheduled_reader_names_itself_and_the_listing_has_json(self):
         self.assertEqual(json.loads(self.used("--json"))[0]["percent"], None)
         self.assertEqual(json.loads(self.used("--json"))[0]["phase"], 1)
