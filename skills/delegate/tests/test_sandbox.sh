@@ -152,7 +152,7 @@ check "codex web off: no search" "$STUB_LOG.codex" '^web_search="disabled"$'
 check "codex web off: no network" "$STUB_LOG.codex" '^sandbox_workspace_write.network_access=false$'
 check "codex web off: none of the user's config" "$STUB_LOG.codex" '^--ignore-user-config$'
 check "codex web off: no gh" "$STUB_LOG.codex.spool" '^nospool$'
-for bad in "DELEGATE_WEB=off agy:personal" "DELEGATE_GUARD=$tmp/guard codex:personal" "DELEGATE_GUARD=$tmp/none claude:personal" \
+for bad in "DELEGATE_WEB=off agy:personal" "DELEGATE_GUARD=$tmp/guard codex:personal" "DELEGATE_WEB=off DELEGATE_GUARD=$tmp/guard codex:work" "DELEGATE_GUARD=$tmp/none claude:personal" \
            "DELEGATE_WEB=on claude:personal" "DELEGATE_WEB=off DELEGATE_WRITE=1 claude:personal"; do
   read -r -a words <<<"$bad"
   run "${words[@]:0:${#words[@]}-1}" -- "${words[@]: -1}"

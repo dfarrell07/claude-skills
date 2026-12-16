@@ -257,7 +257,7 @@ Two flags tighten a read-only run (not `--write`), for unattended runs and sensi
 - `--web off`: no web search or fetch, no shell network, no `gh`, none of your Codex config. agy has no such switch, so
   `run` and `pick --web off` never pick it. It does not limit which files the child can read.
 - `--guard DIR`: a Claude child also runs DIR's PreToolUse and UserPromptSubmit command hooks and deny rules
-  (`scripts/fence.py`; a guard that cannot be carried over refuses the run). Codex cannot run them, so a guarded Codex run
-  needs `--web off`.
+  (`scripts/fence.py`; a guard that cannot be carried over refuses the run). Only a Claude child can, so a guarded run
+  never picks Codex or agy, with the web on or off.
 
 `DELEGATE_CONTENT` is a floor: `--content open` does not loosen a stricter value already set.

@@ -3023,7 +3023,8 @@ class Refusals(unittest.TestCase):
         for args, code, say in (
                 (("--web", "off", "--target", "agy:personal"), 4, "agy has no hooks"),
                 (("--guard", good, "--target", "agy:personal2"), 4, "agy has no hooks"),
-                (("--guard", good, "--target", "codex:personal"), 4, "add --web off"),
+                (("--guard", good, "--target", "codex:personal"), 4, "cannot run a guard"),
+                (("--guard", good, "--web", "off", "--target", "codex:personal"), 4, "cannot run a guard"),
                 (("--web", "off", "--in-place", "--write"), 2, "read-only runs"),
                 (("--guard", good, "--in-place", "--write"), 2, "read-only runs"),
                 (("--guard", "/nonexistent"), 2, "not a directory"),
@@ -3053,6 +3054,15 @@ class Refusals(unittest.TestCase):
             os.makedirs(f"{d}/{bad}")
             with self.assertRaises(fence.FenceError, msg=bad):
                 fence.guard_dir(f"{d}/{bad}")
+
+    def test_a_guard_carries_its_prompt_hooks_too(self):
+        d = self.guard_project()
+        with open(f"{d}/.claude/settings.json", "w") as f:
+            json.dump({"hooks": {e: [{"hooks": [{"type": "command", "command": f"echo {e}"}]}]
+                                 for e in ("PreToolUse", "UserPromptSubmit", "SessionStart")}}, f)
+        hooks = fence.settings(d)["hooks"]
+        self.assertEqual(sorted(hooks), ["PreToolUse", "UserPromptSubmit"])
+        self.assertIn("echo UserPromptSubmit", hooks["UserPromptSubmit"][0]["hooks"][0]["command"])
 
     def test_an_explicit_empty_class_is_unknown_not_open(self):
         env = self.content_env()
