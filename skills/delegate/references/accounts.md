@@ -152,3 +152,8 @@ never renamed or dropped.
   `pick` prints usage; `run` prints `delegate: --kind is required`.
 - `pick` takes no `--target` or `--diverse`, and delegate reads no `DELEGATE_SCHEDULED`; the scheduler passes the
   account it picked to `agent-start` itself.
+- A scheduler may also read `run`'s stdout (first line the run folder, later a `next: delegate wait DIR` line) and exit
+  codes (2 usage, 3 no usable target, 4 content refused, 1 a named account of another person not started); `status DIR`'s
+  exit codes for a run folder (0 ok, 1 failed, 124 running); and in that folder `N.md` (the answer, when there is one),
+  `N.status` (once the outcome is recorded), `prompt.md` (the stored task text: it begins with the prompt, though repository
+  paths may be rewritten into the snapshot and a footer added) and `plan.json`'s `started` and `from`.

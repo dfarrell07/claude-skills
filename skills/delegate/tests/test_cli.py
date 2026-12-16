@@ -2731,6 +2731,36 @@ class Used(NudgeFixture, unittest.TestCase):
             except RuntimeError:
                 return "started", err.getvalue()
 
+    def test_a_started_run_prints_and_writes_what_a_scheduler_reads(self):
+        self.idle_others()
+        runs = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, runs)
+        a = argparse.Namespace(group="open", content="open", target=["codex:work"], diverse=None, chain=False, write=False,
+                               in_place=True, prompt="the prompt", prompt_file=None, effort=None, kind="review",
+                               lapse_only=False, spill=False)
+        self.addCleanup(setattr, b, "rows", b.rows)
+        b.rows = lambda ts, now, *x, **k: [row(t) for t in ts]
+        out, launched = io.StringIO(), []
+        popen = lambda cmd, **k: launched.append(cmd) or argparse.Namespace(pid=1)  # noqa: E731
+        before = time.time()
+        with unittest.mock.patch.dict(os.environ), unittest.mock.patch.object(cli, "RUNS", runs), \
+                unittest.mock.patch.object(cli, "sweep", lambda: None), \
+                unittest.mock.patch.object(cli.subprocess, "Popen", popen), contextlib.redirect_stdout(out):
+            for k in ("DELEGATE_DEPTH", "DELEGATE_CONTENT"):  # the tests may run inside a delegated or a personal run
+                os.environ.pop(k, None)
+            cli.cmd_run(a)
+        lines = out.getvalue().splitlines()
+        rundir = lines[0]
+        self.assertEqual(os.path.dirname(rundir), runs)
+        self.assertIn(f"  next: delegate wait {rundir}", lines)
+        with open(f"{rundir}/plan.json") as f:
+            plan = json.load(f)
+        self.assertEqual(launched[0][-2:], ["_supervise", rundir])
+        self.assertEqual(plan["from"], os.getcwd())
+        self.assertTrue(before - 1 <= plan["started"] <= time.time() + 1, plan["started"])
+        with open(f"{rundir}/prompt.md") as f:
+            self.assertTrue(f.read().startswith("the prompt"))
+
     def test_a_lone_run_on_a_held_work_account_goes_to_the_callers_own_subagent(self):
         self.idle_others()
         self.assertEqual(self.start("codex:work")[0], "started", "no figure: nothing is held")
@@ -3068,6 +3098,12 @@ class Wait(unittest.TestCase):
         code, out = self.wait()
         self.assertEqual(code, 1)
         self.assertIn("(no other usable target: use your built-in subagents", out)
+
+    def test_status_is_the_command_that_answers_at_once(self):
+        env = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}
+        p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "status", self.dir],
+                           capture_output=True, text=True, env=env, cwd=tempfile.gettempdir(), timeout=60)  # wait: 300 s
+        self.assertEqual(p.returncode, 124, p.stderr)
 
     def test_finished_exit_reflects_failures(self):
         with open(f"{self.dir}/2.status", "w") as f:
