@@ -178,17 +178,18 @@ def one(e, pools, now):
         best = max(clicks, key=lambda x: x["gain"]) if clicks else next((x for x in both if x["action"] == "wait"), both[0])
         return {**best, "kind": "full", "count": e["count"], "text": "full reset: " + best["text"]}
     if e["kind"] in ("5h", "fable"):
-        if s5 is None:  # no window open (the owner is idle): all of it is there
+        if s5 is None and e["kind"] == "5h":  # no window open (the owner is idle): all of it is there
             return out("wait", "no 5h window open: nothing to refill")
-        to_reset = hours(s5.reset - now) if s5.reset else 0.0
+        left5 = s5.left if s5 else 100.0  # a Fable reset also gives back week usage, window or not
+        to_reset = hours(s5.reset - now) if s5 and s5.reset else 0.0
         room = week.left if week else 100.0  # a refilled window can only be spent while the week has room
         refund = 0.0
         if e["kind"] == "fable":
             if fable is None:
                 return out("wait", "no Fable meter in the reading: use it when Fable answers with its limit")
-            refund = min((100 - fable.left) / 100 * RESET_FABLE_CAP, 100 - room)
+            refund = min((100 - fable.left) / 100 * RESET_FABLE_CAP, 100 - week.left if week else 100.0)
             room += refund  # the refunded share is room for the refilled window too
-        gain = min(w, room) * (100 - s5.left) / 100 + refund
+        gain = min(w, room) * (100 - left5) / 100 + refund
         if e["kind"] == "fable":
             if fable.left > RESET_FABLE_BELOW and left_h > RESET_LAST_H:
                 return out("wait", f"Fable share {fable.left:.0f}% left: wait until it is at {RESET_FABLE_BELOW}% (a click gives "

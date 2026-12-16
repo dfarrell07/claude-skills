@@ -221,6 +221,15 @@ class Advice(unittest.TestCase):
         self.assertGreater(a["gain"], 35)  # the refund, bounded by the 35% of the week spent, plus part of a window
         self.assertEqual(self.go("fable", pools(fable=70))[0]["action"], "wait")
 
+    def test_a_fable_reset_is_worth_its_refund_with_no_5h_window_open(self):
+        idle = [p for p in pools(fable=5) if p.window > b.H5]  # Claude reports no 5h pool while none is open
+        a = self.go("fable", idle)[0]
+        self.assertEqual(a["action"], "click", a["text"])
+        self.assertGreater(a["gain"], 30)
+        self.assertEqual(self.go("5h", idle)[0]["action"], "wait")  # a 5h reset has nothing to refill
+        unread = [p for p in idle if p.model]  # no weekly reading: the Fable meter still shows what comes back
+        self.assertGreater(self.go("fable", unread)[0]["gain"], 30)
+
     def test_a_reading_from_before_its_reset_counts_as_a_full_pool(self):
         old = pools(left5=2, reset5=-timedelta(minutes=5))  # the 5h window already reset: 100% left again
         self.assertEqual(self.go("5h", old)[0]["action"], "wait")
