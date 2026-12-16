@@ -73,7 +73,7 @@ install_fault() { echo "FAIL $target: local install fault: $1" >&2; exit 2; }
 need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
 [[ -z $fenced || -z $write ]] || unsupported "--web off and --guard are for read-only runs"
 [[ -z $fenced || $tool != agy ]] || unsupported "agy has no hooks and no web switch"
-[[ -z $guard || $tool != codex || $web == off ]] || unsupported "a guarded Codex run needs --web off"
+[[ -z $guard || $tool != codex ]] || unsupported "Codex cannot run a guard's hooks or deny rules"
 
 # Timeouts and caps: limits.py holds the defaults and any change (`delegate limits list`). If it can't run, these stand.
 LIMIT_TIMEOUT_DEFAULT=1800 LIMIT_TIMEOUT_AGY=3000 LIMIT_TIMEOUT_SHARED=900 LIMIT_TIMEOUT_LAPSE=1800 LIMIT_KILL_GRACE=30

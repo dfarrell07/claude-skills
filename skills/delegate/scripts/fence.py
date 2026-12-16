@@ -1,10 +1,10 @@
 """What keeps a delegated child's data in: `run --web off` and `run --guard DIR`.
 
-A child runs with the caller's hooks off. `--guard DIR` puts back one project's: the PreToolUse command hooks and the deny
-rules of DIR/.claude/settings.json, run with CLAUDE_PROJECT_DIR=DIR. Only Claude Code runs hooks around every tool, so
-a guard with the web on needs a Claude target; Codex's web search runs outside its hooks, and agy has neither hooks
-nor a web switch. Everything here fails closed: a guard that cannot be read, or has a hook that cannot be carried over,
-refuses the run, and a hook that fails for any reason blocks the tool call.
+A child runs with the caller's hooks off. `--guard DIR` puts back one project's: the PreToolUse and UserPromptSubmit
+command hooks and the deny rules of DIR/.claude/settings.json, run with CLAUDE_PROJECT_DIR=DIR. Only a Claude child runs
+them, so a guarded run needs a Claude target, whatever its web setting; agy has no web switch either. Everything here
+fails closed: a guard that cannot be read, or has a hook that cannot be carried over, refuses the run, and a hook that
+fails for any reason blocks what it checks.
 
 `python3 -I fence.py DIR` prints the child's settings as JSON."""
 
@@ -43,6 +43,23 @@ def guarded(command, directory):
     return f"export CLAUDE_PROJECT_DIR={shlex.quote(directory)}; (\n{command}\n) || exit 2"
 
 
+def carried(entries, source, event, directory):
+    """One event's hook entries as the child runs them."""
+    out = []
+    for entry in entries:
+        hooks = []
+        for hook in entry["hooks"]:
+            command = hook.get("command")
+            if hook.get("type") != "command" or not isinstance(command, str) or "args" in hook:
+                raise FenceError(f"{source}: a {event} hook is not a plain command: it cannot be carried over")
+            kept = {k: hook[k] for k in ("timeout",) if k in hook}
+            hooks.append({"type": "command", "command": guarded(command, directory), **kept})
+        if not hooks:
+            raise FenceError(f"{source}: a {event} entry has no hooks")
+        out.append({**({"matcher": entry["matcher"]} if "matcher" in entry else {}), "hooks": hooks})
+    return out
+
+
 def settings(path):
     """-> {"hooks": ..., "permissions": {"deny": [...]}} from the guard project's settings."""
     directory = guard_dir(path)
@@ -50,35 +67,25 @@ def settings(path):
     try:
         with open(source, encoding="utf-8") as f:
             data = json.load(f)
-        entries = data["hooks"]["PreToolUse"]
-        out = []
-        for entry in entries:
-            hooks = []
-            for hook in entry["hooks"]:
-                command = hook.get("command")
-                if hook.get("type") != "command" or not isinstance(command, str) or "args" in hook:
-                    raise FenceError(f"{source}: a PreToolUse hook is not a plain command: it cannot be carried over")
-                kept = {k: hook[k] for k in ("timeout",) if k in hook}
-                hooks.append({"type": "command", "command": guarded(command, directory), **kept})
-            if not hooks:
-                raise FenceError(f"{source}: a PreToolUse entry has no hooks")
-            out.append({**({"matcher": entry["matcher"]} if "matcher" in entry else {}), "hooks": hooks})
+        out = {"PreToolUse": carried(data["hooks"]["PreToolUse"], source, "PreToolUse", directory)}
+        if "UserPromptSubmit" in data["hooks"]:
+            out["UserPromptSubmit"] = carried(data["hooks"]["UserPromptSubmit"], source, "UserPromptSubmit", directory)
         deny = data.get("permissions", {}).get("deny", [])
         if not isinstance(deny, list) or not all(isinstance(x, str) for x in deny):
             raise FenceError(f"{source}: permissions.deny is not a list of strings")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise FenceError(f"{source}: no readable PreToolUse hooks ({type(e).__name__}: {e})") from e
-    if not out:
+    if not out["PreToolUse"]:
         raise FenceError(f"{source}: no PreToolUse hooks")
-    return {"hooks": {"PreToolUse": out}, "permissions": {"deny": deny}}
+    return {"hooks": out, "permissions": {"deny": deny}}
 
 
 def unfit(tool, web_off, guard):
     """-> why this CLI cannot take such a run, else None."""
     if tool == "agy" and (web_off or guard):
         return "agy has no hooks and no switch for its web access"
-    if tool == "codex" and guard and not web_off:
-        return "Codex's web search runs outside its hooks: add --web off"
+    if tool == "codex" and guard:
+        return "Codex cannot run a guard's hooks or deny rules"
     return None
 
 
