@@ -1,4 +1,6 @@
 """delegate report: reads one Claude home's transcripts and delegate's run records, and summarizes them."""
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -155,6 +157,19 @@ class Report(unittest.TestCase):
         ns = int(since.timestamp()) * 10**9 + 1000
         os.utime(path, ns=(ns, ns))
         self.assertIn("edge", [x["session"] for x in report.collect(self.home, since)["sessions"]])
+    def test_the_project_name_survives_a_home_under_a_projects_directory(self):
+        home = os.path.join(self.home, "projects", "claude-home")
+        shutil.copytree(os.path.join(self.home, "projects", "-src-app"), os.path.join(home, "projects", "-src-app"))
+        s = report.collect(home, NOW - timedelta(days=1))
+        self.assertEqual(list(s["project"]), ["-src-app"])
+
+    def test_a_bad_window_since_is_a_usage_error(self):
+        for bad in ("yesterday", ""):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+                report.main(["--window-since", bad, "--days", "0"])
+            self.assertEqual(stop.exception.code, 2, bad)
+            self.assertIn("--window-since", err.getvalue())
 
     def test_sessions_idle_resumes_forks_and_unused_compactions(self):
         proj = os.path.join(self.home, "projects", "-src-app")

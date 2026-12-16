@@ -95,7 +95,7 @@ def collect(home, since):
         if os.path.getmtime(path) < since.timestamp():
             continue
         kind = "subagent" if f"{os.sep}subagents{os.sep}" in path else "main"
-        project = path.split(f"{os.sep}projects{os.sep}")[1].split(os.sep)[0]
+        project = os.path.relpath(path, os.path.join(home, "projects")).split(os.sep)[0]
         if kind == "subagent":
             meta = path[:-len(".jsonl")] + ".meta.json"
             try:
@@ -312,11 +312,16 @@ def main(argv):
     p.add_argument("--json", action="store_true")
     p.add_argument("--window-since", metavar="TS", help="split sessions by start, before and after this ISO time")
     a = p.parse_args(argv)
+    if a.window_since is not None:
+        try:  # before the slow read of the transcripts
+            a.window_since = datetime.fromisoformat(a.window_since.replace("Z", "+00:00"))
+        except ValueError:
+            p.error(f"--window-since takes an ISO time such as 2026-01-31T12:00:00Z, not {a.window_since!r}")
     home = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
     since = datetime.now(timezone.utc) - timedelta(days=a.days)
     s, r = collect(home, since), runs(since)
     if a.window_since:
-        s["window"] = window_split(s["sessions"], datetime.fromisoformat(a.window_since.replace("Z", "+00:00")))
+        s["window"] = window_split(s["sessions"], a.window_since)
     if a.json:
         json.dump({"home": home, "since": since.isoformat(), "stats": s, "runs": r}, sys.stdout, default=list)
         print()
