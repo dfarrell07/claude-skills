@@ -76,9 +76,13 @@ class World:
 
 class Sim(unittest.TestCase):
     def setUp(self):
-        patch = unittest.mock.patch.object(sys, "platform", "linux")  # the sims assume Linux (on a Mac agy:personal is left out)
+        patch = unittest.mock.patch.object(sys, "platform", "linux")  # so left_out keeps agy:personal, which a Mac leaves out
         patch.start()
         self.addCleanup(patch.stop)
+        for name, val in (("slot_held", lambda t, k=0: False), ("leases_active", lambda t, now=None: [])):
+            patch = unittest.mock.patch.object(cli, name, val)  # not this machine's real slots and leases
+            patch.start()
+            self.addCleanup(patch.stop)
         self.saved = b.rows, b.caller, b.machine_profile, b.with_models
         b.machine_profile = lambda: "personal"
         b.caller = lambda: ("other", None)  # a timer script: no Claude session, so no account of its own to skip
