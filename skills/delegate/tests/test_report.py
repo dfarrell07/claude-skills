@@ -75,6 +75,87 @@ class Report(unittest.TestCase):
         self.assertIn("1 steered, 1 refused", text)
         self.assertIn("compactions: 1", text)
 
+    def test_a_message_written_as_several_records_counts_once(self):
+        def part(content):  # Claude Code writes a record per content block, each with the whole message's usage
+            e = turn(30, "claude-opus-5-5", 90_000, content=[content])
+            e["message"]["id"] = "msg_1"
+            return e
+
+        proj = os.path.join(self.home, "projects", "-src-app")
+        whole = report.collect(self.home, NOW - timedelta(days=1))["spend"]["main"]
+        one = report.cost("claude-opus-5-5", part({})["message"]["usage"])
+        with open(os.path.join(proj, "s2.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(e) for e in [
+                part({"type": "text", "text": "x"}), part({"type": "tool_use", "id": "t2", "name": "Read", "input": {}}),
+                {"type": "user", "timestamp": ts(29), "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t2", "content": "y" * 4000}]}}]) + "\n")
+        with open(os.path.join(proj, "s3.jsonl"), "w") as f:  # a resumed session copies the record
+            f.write(json.dumps(part({"type": "text", "text": "x"})) + "\n")
+        s = report.collect(self.home, NOW - timedelta(days=1))
+        self.assertEqual((s["turns"]["main"], s["ctx"].count(90_000)), (3, 1))
+        self.assertAlmostEqual(s["spend"]["main"], whole + one)
+        self.assertEqual(s["growth_tool"]["Read"], 1000)  # every record's blocks are still seen
+
+    def test_a_resumed_session_keeps_the_copied_turn_as_its_last_and_peak(self):
+        first = turn(400, "claude-opus-5-5", 250_000)
+        first["message"]["id"] = "msg_old"
+        later = turn(10, "claude-opus-5-5", 150_000)
+        later["message"]["id"] = "msg_new"
+        proj = os.path.join(self.home, "projects", "-src-app")
+        was = report.collect(self.home, NOW - timedelta(days=1))
+        boundary = {"type": "system", "subtype": "compact_boundary", "uuid": "u-compact",
+                    "timestamp": first["timestamp"]}
+        last = {**boundary, "uuid": "u-last"}  # the original stopped here: the copy's first turn uses it
+        # the copy's name sorts before the original's, and it is written one nanosecond later, which a float cannot tell
+        for name, entries, ns in (("z-original", [boundary, first, last], 0),
+                                  ("a-resumed", [boundary, first, last, later], 1)):
+            path = os.path.join(proj, f"{name}.jsonl")
+            with open(path, "w") as f:
+                f.write("\n".join(json.dumps(e) for e in entries) + "\n")
+            stamp = int(NOW.timestamp()) * 10**9 + ns
+            os.utime(path, ns=(stamp, stamp))
+        s = report.collect(self.home, NOW - timedelta(days=1))
+        got = {x["session"]: (x["turns"], x["peak"]) for x in s["sessions"]}
+        self.assertEqual(got["z-original"], (1, 250_000))
+        self.assertEqual(got["a-resumed"], (1, 250_000))  # one turn of its own, after the copied one
+        self.assertEqual(s["idle"]["4h"], {"turns": 1, "tokens": 150_000})
+        self.assertEqual(s["compactions"], was["compactions"] + 2)  # each once, not its copy
+        self.assertEqual(s["compact_unused"], was["compact_unused"])
+        self.assertCountEqual(s["after_compact"], was["after_compact"] + [250_000, 150_000])
+
+    def test_a_copy_neither_revives_nor_drops_a_pending_compaction(self):
+        proj = os.path.join(self.home, "projects", "-src-app")
+        def mine(ago, ctx, mid):
+            e = turn(ago, "claude-opus-5-5", ctx)
+            e["message"]["id"] = mid
+            return e
+        mark = lambda uid: {"type": "system", "subtype": "compact_boundary", "uuid": uid,
+                            "timestamp": mine(400, 0, "-")["timestamp"]}
+        was = report.collect(self.home, NOW - timedelta(days=1))
+        twice = [mark("u-1"), mark("u-2"), mine(400, 70_000, "msg_a")]  # u-1 was compacted over: never used
+        errored = [mine(400, 1000, "msg_b"), mark("u-3"), mine(390, 0, "msg_error")]  # u-3: no turn has used it
+        for i, (name, entries) in enumerate((("b1", twice), ("b2", twice + [mine(20, 150_000, "msg_c")]),
+                                             ("c1", errored), ("c2", errored + [mine(10, 150_000, "msg_d")]))):
+            path = os.path.join(proj, f"{name}.jsonl")
+            with open(path, "w") as f:
+                f.write("\n".join(json.dumps(e) for e in entries) + "\n")
+            os.utime(path, ns=(int(NOW.timestamp()) * 10**9 + i,) * 2)
+        s = report.collect(self.home, NOW - timedelta(days=1))
+        self.assertEqual(s["compactions"], was["compactions"] + 3)
+        self.assertEqual(s["compact_unused"], was["compact_unused"] + 1)
+        self.assertCountEqual(s["after_compact"], was["after_compact"] + [70_000, 150_000])
+
+    def test_a_transcript_written_as_the_window_opens_is_read(self):
+        since = NOW.replace(microsecond=1)
+        entry = turn(0, "claude-opus-5-5", 1000)
+        entry["timestamp"], entry["message"]["id"] = since.isoformat(), "msg_edge"
+        path = os.path.join(self.home, "projects", "-src-app", "edge.jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps(entry) + "\n")
+        ns = int(since.timestamp()) * 10**9 + 1000
+        os.utime(path, ns=(ns, ns))
+        self.assertIn("edge", [x["session"] for x in report.collect(self.home, since)["sessions"]])
+
     def test_sessions_idle_resumes_forks_and_unused_compactions(self):
         proj = os.path.join(self.home, "projects", "-src-app")
         with open(os.path.join(proj, "s2.jsonl"), "w") as f:  # forked large, idle 5h, compacted at the end
