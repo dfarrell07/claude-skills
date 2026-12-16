@@ -413,9 +413,10 @@ def record(target, model, outcome, now=None):
 def fresh_news(now=None):
     """{target: [model]} first listed in the last NEW_DAYS days."""
     now = now or time.time()
-    out = {}
-    for target, ms in load().get("new", {}).items():
-        seen = load().get("first", {}).get(target, {})  # a model that has run once is no longer news
+    s, out = load(), {}
+    for target, ms in s.get("new", {}).items():
+        # a model that has run once is no longer news. agy lists are kept per tool, runs per target ("agy:personal")
+        seen = {m for t, runs in s.get("first", {}).items() if target in (t, t.split(":")[0]) for m in runs}
         recent = [m for m, at in ms.items() if now - at < NEW_DAYS * 86400 and m not in seen]
         if recent:
             out[target] = recent

@@ -298,6 +298,16 @@ class Kinds(Base):
         self.assertEqual((first["outcome"], first["at"]), ("denied", T + m.LIST_TTL + 3))
         self.assertEqual(m.fresh_news(T + m.LIST_TTL + 10), {})
 
+    def test_a_first_run_ends_the_news_of_a_list_shared_by_accounts(self):
+        # agy lists are kept per tool ("agy", "agy-claude"), runs are recorded per target
+        with m.updating() as s:
+            s["new"] = {"agy": {"gemini-9-pro": T}, "agy-claude": {"claude-nova": T}}
+        self.assertEqual(sorted(m.fresh_news(T + 1)), ["agy", "agy-claude"])
+        m.record("agy:personal", "gemini-9-pro", "ok", T + 2)
+        self.assertEqual(m.fresh_news(T + 3), {"agy-claude": ["claude-nova"]})
+        m.record("agy-claude:personal", "claude-nova", "ok", T + 4)
+        self.assertEqual(m.fresh_news(T + 5), {})
+
     def test_another_persons_account_on_a_work_machine_gets_nothing(self):
         m.budget.machine_profile = lambda: "work"
         self.assertEqual(self.models("claude:personal2", "review"), [])
