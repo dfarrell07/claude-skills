@@ -435,8 +435,8 @@ $prompt"
         # On macOS the shell's $TMPDIR and the file claude tracks its directory in are under CLAUDE_CODE_TMPDIR only when
         # that path is short enough for a socket (the run's folder is not), else under the shared folder denied below.
         if [[ $(uname -s) == Darwin && -z $stmp ]]; then
+          trap '[[ -z $stmp ]] || rm -r -f "$stmp" || true' EXIT  # first, for a signal; fenced, so no other EXIT trap
           stmp=$(mktemp -d /private/tmp/dl-XXXXXX) || install_fault "no short temp folder for a confined run"
-          trap 'rm -r -f "$stmp" || true' EXIT  # a confined run is fenced: no other EXIT trap is set
         fi
         [[ -z $stmp ]] || more_read+=$'\n'$stmp more_write+=$'\n'$stmp
       fi
