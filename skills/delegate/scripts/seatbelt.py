@@ -20,7 +20,7 @@ CACHE = r'#"^/private/var/folders/[^/]+/[^/]+/C(/|$)"'
 NO_EXEC = ("/bin/launchctl", "/usr/bin/open", "/usr/bin/osascript", "/usr/bin/security", "/usr/bin/pbpaste", "/usr/bin/pbcopy",
            "/usr/bin/sandbox-exec")  # ways out of a box that allows everything else: launchd jobs, LaunchServices, Apple Events
 LOOKUPS = ("com.apple.SecurityServer", "com.apple.coreservices.launchservicesd", "com.apple.pasteboard.1",
-           "com.apple.lsd.mapdb", "com.apple.coreservices.quarantine-resolver")
+           "com.apple.lsd.mapdb", "com.apple.coreservices.quarantine-resolver", "com.apple.securityd.xpc")
 DEVICES = ("/dev/null", "/dev/dtracehelper", "/dev/tty", "/dev/zero", "/dev/ptmx")  # (the profile allows exactly these)
 SOCKET_DIRS = ("/private/tmp", "/private/var/folders", "/private/var/run/docker.sock")  # (readable still: Linux hides /tmp, this does not)
 

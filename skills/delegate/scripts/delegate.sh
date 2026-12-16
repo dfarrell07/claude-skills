@@ -196,6 +196,9 @@ credential_denies() {
         "$HOME/.m2/settings.xml" "$HOME/.config/pip" "$HOME/.azure" "$HOME/.vault-token" "$HOME/.terraform.d"
         "$HOME/.config/hub" "${XDG_RUNTIME_DIR:-/run/user/$UID}/containers"
         "$HOME/.local/state/agent-start")  # the tmux server that drives the owner's own agent sessions
+  [[ $(uname -s) != Darwin ]] || deny+=("$HOME/Library/Application Support/Firefox" "$HOME/Library/Application Support/Google/Chrome"
+        "$HOME/Library/Application Support/Chromium" "$HOME/Library/Application Support/Claude" "$HOME/Library/Cookies"
+        "$HOME/Library/Safari" "$HOME/Library/Mail" "$HOME/Library/Messages")  # the macOS homes of the browsers' and apps' logins
   for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
 }
 
