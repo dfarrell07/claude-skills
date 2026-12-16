@@ -2089,6 +2089,8 @@ class Advice(unittest.TestCase):
             return [r for r in rows if r["target"] in ts]
         with unittest.mock.patch.object(cli, "resolve_content", return_value=group), \
                 unittest.mock.patch.object(b, "here", side_effect=lambda ts: list(ts)), \
+                unittest.mock.patch.object(cli, "slot_held", lambda t, k=0: False), \
+                unittest.mock.patch.object(cli, "leases_active", lambda t: []), \
                 unittest.mock.patch.object(b, "group_tiers", return_value=tiers), \
                 unittest.mock.patch.object(b, "rows", side_effect=read), contextlib.redirect_stdout(out):
             cli.cmd_pick(["--content", group, "--kind", "review", "--json", *args])
