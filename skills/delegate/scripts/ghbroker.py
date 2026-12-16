@@ -205,8 +205,12 @@ def handle(argv, env, cwd):
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return {"rc": 124, "out": "", "err": "gh (delegate): timed out\n"}
-    return {"rc": p.returncode, "out": p.stdout[:MAX_OUT].decode("utf-8", "replace"),
-            "err": p.stderr[:MAX_OUT].decode("utf-8", "replace")}
+    reply = {"rc": p.returncode, "out": p.stdout[:MAX_OUT].decode("utf-8", "replace"),
+             "err": p.stderr[:MAX_OUT].decode("utf-8", "replace")}
+    if max(len(p.stdout), len(p.stderr)) > MAX_OUT:  # a cut diff or log must not pass for the whole one
+        reply["rc"] = p.returncode or 1
+        reply["err"] += f"\ngh (delegate): output cut at {MAX_OUT} bytes\n"
+    return reply
 
 
 def read_request(dfd, name):
@@ -236,6 +240,13 @@ def write_reply(dfd, rid, reply):
         os.unlink(tmp, dir_fd=dfd)
 
 
+def spool_is(path, dfd):
+    try:
+        return os.path.samestat(os.lstat(path), os.fstat(dfd))
+    except OSError:
+        return False
+
+
 def serve(spool):
     """A request is a file req.ID.json in the spool directory (a directory the child may write: a socket is not
     something every sandbox lets a child connect to); the reply is rsp.ID.json."""
@@ -253,8 +264,8 @@ def serve(spool):
     dfd = os.open(spool, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     stuck = set()  # requests that could not be removed (a directory named like one): answered once, then left
     served = 0
-    while True:
-        for name in sorted(os.listdir(dfd)):  # raises, ending the broker, when the run has removed the spool
+    while spool_is(spool, dfd):  # the run has removed (or someone replaced) its spool: nothing left to serve
+        for name in sorted(os.listdir(dfd)):
             m = re.fullmatch(r"req\.([0-9a-f]{8,32})\.json", name)
             if not m or name in stuck:
                 continue
