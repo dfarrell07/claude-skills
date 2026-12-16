@@ -141,6 +141,19 @@ mkdir -p "$nogh" && chmod 700 "$nogh"
 export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
 # Agents commit and tag unsigned: no one is there to touch a signing key.
 export GIT_CONFIG_PARAMETERS="'commit.gpgsign=false' 'tag.gpgsign=false'"
+# A confined run's shell inherits the CLI's environment, so only what a CLI needs to start is passed on (no list of secret
+# names is complete). The rest stays in this script, unexported; the account's own settings are exported below.
+if [[ -n $confine ]]; then
+  while IFS= read -r v; do
+    case $v in
+      HOME | USER | LOGNAME | PATH | SHELL | LANG | LANGUAGE | LC_* | TZ | TERM | TMPDIR | XDG_*_HOME | XDG_RUNTIME_DIR) ;;
+      DELEGATE_* | GH_CONFIG_DIR | GIT_TERMINAL_PROMPT | GIT_CONFIG_PARAMETERS | __CF_USER_TEXT_ENCODING) ;;
+      HTTP_PROXY | HTTPS_PROXY | NO_PROXY | http_proxy | https_proxy | no_proxy) ;;
+      SSL_CERT_FILE | SSL_CERT_DIR | NODE_EXTRA_CA_CERTS) ;;
+      *) export -n "${v?}" ;;
+    esac
+  done < <(compgen -e)
+fi
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || install_fault "$here/nodelegate/delegate missing or not executable"
 fence=''  # the guard project's hooks and deny rules, for a Claude child
@@ -359,31 +372,37 @@ $prompt"
         unsupported "a confined codex run needs bubblewrap"
       allowed_folders
       # The box shows the CLI's process only the system, its login and the run's folders; the profile hides the login from
-      # the model's shell. The answer is written inside the run's scratch folder: nothing else of the run folder is there.
+      # the model's shell. codex writes the answer itself, outside that shell's profile, so into a folder the profile hides
+      # too: a link planted at the answer's path would otherwise have it write into its login folder.
+      rm -rf "$out.ans"; mkdir "$out.ans"
       while IFS= read -r -d '' a; do box+=("$a"); done < <(python3 -I "$here/confine.py" box "$HOME" "$snap" "$ctmp" "$dir" "$here" \
-        codex ${allowed[@]+"${allowed[@]}"})
+        codex "w=$out.ans" ${allowed[@]+"${allowed[@]}"})
       ((${#box[@]} > 2)) || install_fault "confine.py could not build the box"
       cli=("${box[${#box[@]} - 1]}"); unset "box[${#box[@]} - 1]"
-      table=$(python3 -I "$here/confine.py" profile "$snap" "$ctmp" "$dir" ${allowed[@]+"${allowed[@]}"}) ||
+      table=$(python3 -I "$here/confine.py" profile "$snap" "$ctmp" "$dir" "$out.ans" ${allowed[@]+"${allowed[@]}"}) ||
         install_fault "confine.py could not build codex's profile"
       opts+=(-c 'default_permissions="delegate_confined"' -c "permissions.delegate_confined.filesystem=$table"
              -c permissions.delegate_confined.network.enabled=false)
-      answer=$ctmp/answer; rm -f "$answer"
+      answer=$out.ans/answer
     fi
     TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build CODEX_HOME=$dir run ${box[@]+"${box[@]}"} "${cli[@]}" exec "${opts[@]}" \
       -o "$answer" -- "$lp" </dev/null >/dev/null 2>"$err"
     rc=$?
-    # (-f and not -L: the box's answer file is the child's to replace, so a link is never followed)
-    [[ $answer == "$out" || ! -f $answer || -L $answer ]] || mv "$answer" "$out"
+    if [[ $answer != "$out" ]]; then
+      [[ ! -f $answer || -L $answer ]] || mv "$answer" "$out"
+      rm -rf "$out.ans"
+    fi
     (exit "$rc") ;;
   claude)
     # No MCP servers/connectors, user skills, memory writes or telemetry (web tools stay on).
     opts=(--no-session-persistence --strict-mcp-config --disable-slash-commands)
     webtools=(WebFetch WebSearch) webdeny=()
     [[ $web != off ]] || { webtools=(); webdeny=(WebFetch WebSearch); }
+    sandboxed=''
+    [[ -n $write || -z $snap ]] || ! sandbox_usable || sandboxed=1
     if [[ -n $write ]]; then opts+=(--dangerously-skip-permissions)
-    elif [[ -n $confine ]] && ! sandbox_usable; then unsupported "a confined claude run needs its sandbox (bubblewrap, socat)"
-    elif [[ -n $snap ]] && sandbox_usable; then
+    elif [[ -n $confine && -z $sandboxed ]]; then unsupported "a confined claude run needs its sandbox (bubblewrap, socat)"
+    elif [[ -n $sandboxed ]]; then
       # A throwaway snapshot: any shell command, inside Claude Code's own OS sandbox. It writes only to the snapshot and
       # this run's scratch dir, cannot read credential dirs, and `git push` is denied (the snapshot has no remote either).
       ctmp=$out.tmp; mkdir -p "$ctmp"
@@ -425,12 +444,15 @@ print(json.dumps({**(fence or {"disableAllHooks": True}), "sandbox": {"enabled":
         opts+=(--tools "$tools")
       fi
       opts+=(--permission-mode dontAsk --settings "$settings" --setting-sources ""
-             --allowedTools "$readtools${webtools[*]} Bash"
+             --allowedTools "$readtools${webtools[*]-} Bash"
              --disallowedTools "Bash(git push:*)" ${webdeny[@]+"${webdeny[@]}"}
              "${rdeny[@]}")
       # Package managers cache under $HOME, which is read-only here: point their caches at the run's scratch directory.
       cenv=(TMPDIR="$ctmp" XDG_CACHE_HOME="$ctmp/cache" GOCACHE="$ctmp/go-build" GOTMPDIR="$ctmp" GOPATH="$ctmp/go" GOFLAGS="-modcacherw ${GOFLAGS:-}"
             npm_config_cache="$ctmp/npm" YARN_CACHE_FOLDER="$ctmp/yarn" CARGO_HOME="$ctmp/cargo")
+      # claude itself reads a file named as @path in the prompt, outside the shell's sandbox, and hands the model its
+      # text: a confined run's prompt names files only for the shell to open.
+      [[ -z $confine ]] || cenv+=(CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_DISABLE_ATTACHMENTS=1)
       netnote="The shell reaches only package registries and download hosts (pypi, npm, Go, crates, Maven, GitHub's raw and archive hosts): any other host fails, so say so rather than skip it."
       [[ -z $fenced ]] || netnote="The shell has no network: a build that needs to download something fails, so say so rather than skip it."
       cprompt="$(snapnote "$ctmp" "$ghnote" "$netnote")

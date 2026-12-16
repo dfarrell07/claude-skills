@@ -7,10 +7,10 @@ sandbox, never by a prompt: Claude Code's own (delegate.sh gives it these direct
 and for codex a bubblewrap box around the whole CLI with, inside it, codex's permission profile hiding its login dir from
 its shell. agy reads files inside its own process, so it cannot be kept from its login and is refused.
 
-    confine.py hidden HOME                                   one hidden directory per line
+    confine.py hidden HOME                                   one hidden directory or file per line
     confine.py check HOME ALLOW... -- DENIED...              exit 2 unless every ALLOW (r=DIR or w=DIR) is safe to open
     confine.py box HOME SNAP SCRATCH LOGIN HELPERS TOOL ALLOW...   NUL-separated: the bwrap command, ending `-- TOOL`
-    confine.py profile SNAP SCRATCH LOGIN ALLOW...           codex's filesystem table"""
+    confine.py profile SNAP SCRATCH LOGIN ANSWERS ALLOW...   codex's filesystem table"""
 
 import json
 import os
@@ -33,7 +33,7 @@ def within(path, top):
 
 
 def hidden(home, system=None, top="/"):
-    """-> the directories a confined child must not read, none inside another."""
+    """-> the directories and files a confined child must not read, none inside another."""
     if (system or platform.system()) == "Darwin":
         paths = list(MAC_HIDDEN)
     else:
@@ -45,7 +45,7 @@ def hidden(home, system=None, top="/"):
     out = []
     for p in found:
         # a link into the system (or to the root itself) must not take the system away
-        if not os.path.isdir(p) or p == "/" or within(p, os.path.join(top, "usr")) or within(p, os.path.join(top, "etc")):
+        if not os.path.exists(p) or p == "/" or within(p, os.path.join(top, "usr")) or within(p, os.path.join(top, "etc")):
             continue
         if not any(within(p, q) for q in out):
             out.append(p)
@@ -63,10 +63,19 @@ def parse(allowed):
     return out
 
 
+def own_folders(home):
+    """delegate's code, run folders and state, and the programs' folder: a child that could write one would change what a
+    later run executes or reads."""
+    code = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    return [code] + [os.path.realpath(os.path.join(home, p))
+                     for p in (".cache/delegate", ".local/state/delegate", ".local/bin")]
+
+
 def check_allowed(home, allowed, denied=()):
-    """Each allowed folder: a real directory, not one that holds the home, and clear of every credential path."""
+    """Each allowed folder: a real directory, not one that holds the home, and clear of every credential path; a writable
+    one also clear of delegate's own folders."""
     home = os.path.realpath(home)
-    for _, path in allowed:
+    for mode, path in allowed:
         if not path or "\n" in path or not os.path.isdir(path) or os.path.realpath(path) != path:
             raise ConfineError(f"allowed folder {path!r}: not a directory (give its real path)")
         if within(home, path):
@@ -74,6 +83,9 @@ def check_allowed(home, allowed, denied=()):
         for d in map(os.path.realpath, denied):
             if within(path, d) or within(d, path):
                 raise ConfineError(f"allowed folder {path}: it overlaps a credential path ({d})")
+        for d in own_folders(home) if mode == "w" else ():
+            if within(path, d) or within(d, path):
+                raise ConfineError(f"writable folder {path}: it overlaps delegate's own folder ({d})")
 
 
 def install_paths(tool):
@@ -100,7 +112,10 @@ def box(home, snap, scratch, login, helpers, tool, allowed):
     out = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent", "--new-session"]
     gone = hidden(home)
     for p in gone:
-        out += ["--tmpfs", p]
+        out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p]
+    for _, p in allowed:  # checked already: one that has become a link since would open what it points at
+        if os.path.realpath(p) != p:
+            raise ConfineError(f"allowed folder {p}: it changed while the run was starting")
     exe, installed = install_paths(tool)
     binds = {}  # path -> "--ro-bind" or "--bind"
     resolv = os.path.realpath("/etc/resolv.conf")  # usually a link into /run
@@ -115,9 +130,11 @@ def box(home, snap, scratch, login, helpers, tool, allowed):
     return out + ["--", exe]
 
 
-def profile(snap, scratch, login, allowed):
-    """codex's permission profile inside the box: its shell reads what the box shows, never its login."""
-    rules = {":root": "read", os.path.realpath(login): "deny", snap: "write", scratch: "write"}
+def profile(snap, scratch, login, answers, allowed):
+    """codex's permission profile inside the box: its shell reads what the box shows, never its login or the folder codex
+    writes the answer into."""
+    rules = {":root": "read", os.path.realpath(login): "deny", os.path.realpath(answers): "deny",
+             snap: "write", scratch: "write"}
     if os.path.isdir(f"{snap}/.git"):
         rules[f"{snap}/.git"] = "write"
     for mode, path in allowed:
@@ -136,7 +153,7 @@ def main(argv):
         elif cmd == "box":
             sys.stdout.write("".join(a + "\0" for a in box(*args[:6], parse(args[6:]))))
         elif cmd == "profile":
-            print(profile(*args[:3], parse(args[3:])))
+            print(profile(*args[:4], parse(args[4:])))
         else:
             raise ConfineError(f"unknown command {cmd}")
     except (ConfineError, IndexError, ValueError, TypeError, OSError) as e:
