@@ -73,7 +73,7 @@ rm -f "$STUB_LOG".*
 (cd "$repo" && PATH=$tmp/bin2:$PATH ELSEWHERE=$tmp/elsewhere DELEGATE_TIMEOUT=30 DELEGATE_SNAPSHOT="$repo" \
   bash "$root/skills/delegate/scripts/delegate.sh" claude:personal "$tmp/prompt" "$tmp/out-$$" >/dev/null 2>&1) || true
 rm -f "$tmp/out-$$" "$tmp/out-$$.err"; rm -r -f "$tmp/out-$$.tmp"
-if [[ $(wc -l <"$STUB_LOG.tries") == 1 ]]; then echo "ok   a .git swapped for a link stops the next try"
+if (( $(wc -l <"$STUB_LOG.tries") == 1 )); then echo "ok   a .git swapped for a link stops the next try"
 else echo "FAIL a .git swapped for a link: next try started"; fail=1; fi
 rm -rf "$repo/.git"; git -C "$repo" init -q; git -C "$repo" -c user.name=t -c user.email=t@e commit -q --allow-empty -m x
 # in place (no snapshot marker): the narrow allowlist stays
@@ -130,6 +130,7 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"$STUB_LOG.bwrap"\nexit 0\n' >"$tmp/bi
 if [[ $(uname -s) == Darwin ]]; then  # sandbox-exec and a Seatbelt profile (test_seatbelt.sh runs that for real)
   printf '#!/bin/sh\nwhile [ "$1" != -p ] && [ $# -gt 0 ]; do shift; done\nprintf "%%s\\n" "$2" >"$STUB_LOG.sbx"\nexit 0\n' >"$tmp/bin/sandbox-exec"
   chmod +x "$tmp/bin/sandbox-exec"
+  mkdir -p "$tmp/home/.gemini-per2"  # personal2's login dir: delegate.sh refuses the run without it
   run DELEGATE_SNAPSHOT="$repo" -- agy:personal2
   check "agy snapshot (macOS): inside a Seatbelt profile, writes denied" "$STUB_LOG.sbx" '^\(deny file-write\*\)$'
   check "agy snapshot (macOS): credential dir unreadable" "$STUB_LOG.sbx" "deny file-read\\* \\(subpath \"$tmp/home/.ssh\"\\)"
