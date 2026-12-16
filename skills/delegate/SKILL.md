@@ -46,7 +46,7 @@ delegate limits list|get|set|reset [NAME [VALUE]]  the tunable limits (runs at o
 delegate pick --kind K [--json]      the account for a scheduled run (agent-start pair), or skip with the next reset;
                                             --baseline --family F --own-only --in-flight T=N --probe-shared: references/accounts.md
 delegate lease acquire|release TARGET [--ttl MIN]   a slot hold on another person's account for a session you start yourself
-delegate advice [--json]                    where work should go now: runs to start, urgency, prompt kind (read-only, for schedulers)
+delegate advice [--json]                    where work should go now: runs to start, urgency, prompt kind, and `unattended` when a lapsing account has had no ok run on this machine for IDLE_LAPSE_MIN minutes (read-only, for schedulers)
 delegate resets add|list|used|remove|advice          declared usage resets and when each is worth a click: references/resets.md
 delegate run --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
              [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F)

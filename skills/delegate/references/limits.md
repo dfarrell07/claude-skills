@@ -31,6 +31,7 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `CACHE_TTL` | 300 | 10..86400 | seconds a usage reading is reused |
 | `ERROR_TTL` | 60 | 5..3600 | seconds a failed usage reading is reused before it is retried |
 | `FAIL_TTL` | 600 | 10..86400 | seconds before a failed model listing is tried again |
+| `IDLE_LAPSE_MIN` | 30 | 5..1440 | minutes with no finished run here on a lapsing account before `delegate advice` marks it unattended |
 | `KICK_COOLDOWN` | 900 | 60..7200 | seconds after starting an agy weekly clock before it is kicked again |
 | `KILL_GRACE` | 30 | 1..600 | seconds between the TERM and the KILL of a timed-out run |
 | `LAPSE_BURN` | 1.6 | 0.1..10.0 | percent of a 5h window one Opus run spends a minute (measured 1.1 to 1.6): sizes a lapse run's timeout |

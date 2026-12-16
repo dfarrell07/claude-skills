@@ -2262,6 +2262,70 @@ class Advice(unittest.TestCase):
         self.pick_json(rows, [["claude:personal2"]], "--probe-shared", asked=asked)
         self.assertEqual(asked[-1], ["claude:personal2"])
 
+    def lapse_advice(self, log_lines, held=0):
+        """advice for a shared account in a lapse with a fresh window, given runs.jsonl lines and the slots held."""
+        pools = [b.Pool("session 5h", 98, b.H5, NOW + timedelta(hours=4)), b.Pool("week", 100, b.WEEK, NOW + timedelta(days=5))]
+        why = "shared lapse: week 0% used: use each 5h window down to 5% left [5h left 98%]"
+        path = os.path.join(tempfile.mkdtemp(), "runs.jsonl")
+        self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in log_lines))
+        with unittest.mock.patch.object(cli, "LOG", path), unittest.mock.patch.object(cli, "held_slots", return_value=held), \
+                unittest.mock.patch.object(cli, "committed_burn", return_value=0.0):
+            return cli.account_advice({**row("claude:personal2", "spare", 1.4, why), "pools": pools}, NOW)
+
+    @staticmethod
+    def ran(minutes_ago, target="claude:personal2"):
+        return {"at": (NOW - timedelta(minutes=minutes_ago)).isoformat(), "results": [{"target": target, "ok": True}]}
+
+    def test_a_lapsing_account_nothing_has_run_on_is_unattended(self):
+        a = self.lapse_advice([self.ran(2, "codex:work")])  # a run elsewhere does not count
+        self.assertGreater(a["runs_now"], 0)
+        self.assertTrue(a["unattended"])
+        self.assertIsNone(a["idle_min"])
+        a = self.lapse_advice([self.ran(90)])
+        self.assertTrue(a["unattended"])
+        self.assertEqual(a["idle_min"], 90)
+
+    def test_a_lapse_with_no_room_for_a_run_is_not_called_unattended(self):
+        """At 6% of the 5h window left a run would be refused (the owner's margin), so there is nothing to start."""
+        pools = [b.Pool("session 5h", 6, b.H5, NOW + timedelta(hours=4)), b.Pool("week", 100, b.WEEK, NOW + timedelta(days=5))]
+        why = "shared lapse: week 0% used: use each 5h window down to 5% left [5h left 6%]"
+        with unittest.mock.patch.object(cli, "LOG", os.devnull), unittest.mock.patch.object(cli, "held_slots", return_value=0), \
+                unittest.mock.patch.object(cli, "committed_burn", return_value=0.0):
+            a = cli.account_advice({**row("claude:personal2", "spare", 1.4, why), "pools": pools}, NOW)
+        self.assertLess(a["room_min"], cli.LAPSE_MIN_RUN)
+        self.assertFalse(a["unattended"])
+
+    def test_a_failed_run_does_not_make_a_lapsing_account_attended(self):
+        failed = {"at": (NOW - timedelta(minutes=2)).isoformat(), "results": [{"target": "claude:personal2", "ok": False}]}
+        a = self.lapse_advice([self.ran(90), failed])
+        self.assertTrue(a["unattended"])
+        self.assertEqual(a["idle_min"], 90)
+
+    def test_a_timed_out_run_spent_quota_so_it_counts_as_attention(self):
+        timed_out = {"at": (NOW - timedelta(minutes=2)).isoformat(),
+                     "results": [{"target": "claude:personal2", "ok": False, "fail": "timeout", "secs": 1800}]}
+        a = self.lapse_advice([self.ran(90), timed_out])
+        self.assertFalse(a["unattended"])
+        self.assertEqual(round(a["idle_min"]), 2)
+
+    def test_an_account_that_is_not_in_a_lapse_is_never_unattended(self):
+        """The text view tells the reader to start `--lapse-only` runs, which a non-lapsing account refuses."""
+        a = cli.account_advice(self.week_row("codex:personal", "ok", 20, 2), NOW)
+        self.assertFalse(a["unattended"])
+        self.assertIsNone(a["idle_min"])
+        with unittest.mock.patch.object(cli, "LOG", os.devnull):
+            self.assertFalse(cli.account_advice(self.week_row("agy:personal2", "ok", 100, 7), NOW)["unattended"])
+
+    def test_a_lapsing_account_with_a_recent_run_or_a_held_slot_is_attended(self):
+        a = self.lapse_advice([self.ran(90), self.ran(5)])
+        self.assertFalse(a["unattended"])
+        self.assertEqual(a["idle_min"], 5)
+        a = self.lapse_advice([self.ran(90)], held=1)  # a run is going now
+        self.assertFalse(a["unattended"])
+        self.assertEqual(a["idle_min"], 0)
+
     def test_a_reset_worth_a_click_is_named_with_its_time_and_raises_urgency(self):
         import resets
         path = os.environ["DELEGATE_RESETS_FILE"]
