@@ -321,10 +321,10 @@ def plan_facts(accounts, path, run_status=None, now=None, max_age=7 * 86400, ret
     """{target: {"tier", "first", "last_5h", "obs"}} for Claude accounts, learned from real data and kept in a small
     cache: `tier` is the plan id the account itself reports (`run_status(target)` runs the slow `claude auth status`, at
     most weekly; a failed read is retried after `retry` seconds), `last_5h` is when a 5-hour window was last seen in its
-    readings, and `obs` how many distinct readings since then showed none (a window that is not open is not reported,
+    readings, and `obs` how many distinct readings since then showed none while the account was being used (a window that is not open is not reported,
     so one reading proves nothing). `first` is when this account was first watched. No plan name or limit is written
     down here: what an account has is what it reports."""
-    import json, os, time
+    import json, math, os, time
     now = now or time.time()
     try:
         with open(path) as f:
@@ -333,21 +333,24 @@ def plan_facts(accounts, path, run_status=None, now=None, max_age=7 * 86400, ret
         cache = {}
     if not isinstance(cache, dict):
         cache = {}
-    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
     out, changed = {}, False
     for x in accounts:
         t = x["target"]
         c = cache.get(t) if isinstance(cache.get(t), dict) else {}
         rec = {"tier": c.get("tier") if isinstance(c.get("tier"), str) else None, "at": num(c.get("at")) or 0,
                "first": num(c.get("first")) or now, "last_5h": num(c.get("last_5h")),
-               "obs": int(num(c.get("obs")) or 0), "last_obs": num(c.get("last_obs")) or 0}
+               "obs": max(0, int(min(num(c.get("obs")) or 0, 10**6))), "last_obs": num(c.get("last_obs")) or 0,
+               "used": num(c.get("used"))}
         stamp = now - (num(x.get("age")) or 0)  # when this reading was taken: the same one is not counted twice
         if x["pools"] and stamp - rec["last_obs"] > 300:
             rec["last_obs"], changed = stamp, True
-            if any(q.model is None and q.window <= b.H5 for q in x["pools"]):
+            long_used = sum(100 - q.left for q in x["pools"] if q.model is None and q.window > timedelta(hours=5))
+            if any(q.model is None and q.window <= timedelta(hours=5) for q in x["pools"]):
                 rec["last_5h"], rec["obs"] = now, 0
-            else:
-                rec["obs"] += 1
+            elif rec["used"] is not None and long_used > rec["used"]:
+                rec["obs"] += 1  # counts only when the account was used since the last reading: an idle one proves nothing
+            rec["used"] = long_used
         if run_status and now - rec["at"] >= (max_age if rec["tier"] else retry):
             tier = run_status(t)
             if isinstance(tier, str):
@@ -382,9 +385,10 @@ def five_hour_note(f, now):
     base = max(f.get("first") or t, seen or 0)
     days, obs = (t - base) / 86400, f.get("obs") or 0
     if days >= WATCH_DAYS and obs >= WATCH_READINGS:
-        plan = f" (plan: {str(f['tier'])[:24]})" if f.get("tier") else ""
-        return f"    5-hour  none seen in {obs} readings over {days:.0f} days: weekly limit only{plan}"
-    return f"    5-hour  not open now; none seen in {obs} readings so far (a plan with one shows it when open)"
+        plan = f" (plan: {str(f['tier'])[:16]})" if f.get("tier") else ""
+        return f"    5-hour  none seen in {obs} readings of use over {days:.0f} days: weekly limit only{plan}"
+    return (f"    5-hour  not open now; none seen in {obs} reading{'s' if obs != 1 else ''} of use so far "
+            "(a plan with one shows it when open)")
 
 
 def unused(x, judged, b):
