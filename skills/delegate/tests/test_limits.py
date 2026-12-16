@@ -1,4 +1,6 @@
 """Delegate's limits: where a value comes from, what is refused, the CLI, and that every knob is documented."""
+import contextlib
+import io
 import json
 import os
 import re
@@ -6,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "scripts")
@@ -31,6 +34,26 @@ class Sources(unittest.TestCase):
         for bad in (0, 9, 2.5, "x", True, [1], None):
             self.assertEqual(limits.lookup(self.k, env={}, values={"DEMO": bad})[0], 3, bad)
         self.assertEqual(limits.lookup(self.k, env={"DELEGATE_LIMIT_DEMO": "99"}, values={"DEMO": 5})[0], 5)
+
+    def test_a_value_no_number_holds_is_ignored_not_raised(self):
+        # json reads Infinity, 1e999 and NaN; a crash here would fail every import that registers a knob
+        ratio = limits.Knob("RATIO", 1.5, 0.0, 2.0, "")
+        for k in (self.k, ratio):
+            for bad in (float("inf"), float("-inf"), float("nan"), 10 ** 400, "inf", "nan", "1e999"):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(limits.lookup(k, env={}, values={k.name: bad})[0], k.default, (k.name, bad))
+
+    def test_a_number_too_long_to_decode_does_not_drop_the_other_limits(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "limits.json")
+            with open(p, "w") as f:  # past Python's 4300-digit limit for int()
+                f.write('{"HUGE": %s, "DEMO": 5}' % ("9" * 5000))
+            with unittest.mock.patch.dict(os.environ, {"DELEGATE_LIMITS_FILE": p}):
+                values = limits.file_values()
+                self.assertEqual(limits.lookup(self.k, env={}, values=values)[0], 5)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    huge = limits.Knob("HUGE", 3, 1, 10, "")
+                    self.assertEqual(limits.lookup(huge, env={}, values=values)[0], 3)
 
     def test_floats_stay_floats_and_ints_stay_whole(self):
         f = limits.Knob("F", 1.5, 0.5, 4.0, "f")

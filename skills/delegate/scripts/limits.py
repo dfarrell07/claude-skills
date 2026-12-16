@@ -14,6 +14,7 @@ Usage: limits.py list [--json] | get NAME | set NAME VALUE | reset NAME | shell 
 Knobs are read when a command starts; a change applies to the next command, not to runs already going.
 """
 import json
+import math
 import os
 import sys
 import tempfile
@@ -42,10 +43,15 @@ def path():
         os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "delegate", "limits.json")
 
 
+def decode_int(digits):
+    """int(), but a float (infinity, then refused) past the length int() accepts: its ValueError would drop the whole file."""
+    return int(digits) if len(digits) < 100 else float(digits)
+
+
 def file_values():
     try:
         with open(path()) as f:
-            v = json.load(f)
+            v = json.load(f, parse_int=decode_int)
         return v if isinstance(v, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -62,13 +68,13 @@ def parse(k, raw):
             raise ValueError("not a number") from None
     if not isinstance(raw, (int, float)):
         raise ValueError("not a number")
-    v = float(raw) if isinstance(k.default, float) else raw
-    if isinstance(k.default, int) and v != int(v):
+    if isinstance(raw, float) and not math.isfinite(raw):  # int(inf) raises OverflowError, which no caller catches
+        raise ValueError("not a number")
+    if isinstance(k.default, int) and raw != int(raw):
         raise ValueError("not a whole number")
-    v = type(k.default)(v)
-    if not k.lo <= v <= k.hi:
+    if not k.lo <= raw <= k.hi:  # before converting: float() of a huge int overflows too
         raise ValueError(f"outside {k.lo}..{k.hi}")
-    return v
+    return type(k.default)(raw)
 
 
 def lookup(k, env=None, values=None):

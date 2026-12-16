@@ -450,4 +450,4 @@ if __name__ == "__main__":
     try:
         main(sys.argv[1:])
     except (OSError, ValueError) as e:
-        print(f"models.py: {e}", file=sys.stderr)
+        sys.exit(f"models.py: {e}")  # nonzero: for delegate.sh, printing nothing means "no work tier limit"
