@@ -133,6 +133,17 @@ class Cli(unittest.TestCase):
         self.assertFalse(os.path.exists(self.file))
         self.assertEqual(self.run_cli("get", "LAPSE_SLOTS", env={"DELEGATE_DEPTH": "1"}).returncode, 0)
 
+    def test_set_and_reset_do_not_replace_a_file_they_cannot_read(self):
+        for text in ("{not json", "[1]"):
+            for args in (("set", "LAPSE_SLOTS", "5"), ("reset", "LAPSE_SLOTS")):
+                with open(self.file, "w") as f:
+                    f.write(text)
+                p = self.run_cli(*args)
+                self.assertEqual(p.returncode, 2, (text, args))
+                self.assertIn(f"{self.file} is left as it is", p.stderr)
+                with open(self.file) as f:
+                    self.assertEqual(f.read(), text)
+
     def test_a_corrupt_file_leaves_the_defaults(self):
         with open(self.file, "w") as f:
             f.write("{not json")

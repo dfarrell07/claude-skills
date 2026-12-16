@@ -48,13 +48,22 @@ def decode_int(digits):
     return int(digits) if len(digits) < 100 else float(digits)
 
 
-def file_values():
+def file_values(strict=False):
+    """The file's values; a missing or broken file is none. With `strict`, for a caller about to rewrite the file, a
+    broken one raises ValueError instead."""
     try:
         with open(path()) as f:
             v = json.load(f, parse_int=decode_int)
-        return v if isinstance(v, dict) else {}
-    except (OSError, ValueError):
+        if isinstance(v, dict):
+            return v
+        why = "it is not a JSON object"
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as e:
+        why = e
+    if strict:
+        raise ValueError(why)
+    return {}
 
 
 def parse(k, raw):
@@ -185,7 +194,11 @@ def main(argv):
         if cmd == "get":
             print(lookup(k)[0])
             return 0
-        values = file_values()
+        try:
+            values = file_values(strict=True)
+        except ValueError as e:
+            print(f"delegate: {path()} is left as it is: {e}. Fix or remove it, then run this again.", file=sys.stderr)
+            return 2
         if cmd == "reset":
             values.pop(k.name, None)
         elif len(rest) == 2:

@@ -55,34 +55,52 @@ def parse_time(s):
     return t.astimezone(timezone.utc)
 
 
-def load():
-    """[{target, kind, expires (aware UTC), count}]; a missing or broken file is no resets (named once on stderr)."""
+def load(strict=False):
+    """[{target, kind, expires (aware UTC), count}]; a missing or broken file is no resets (named once on stderr).
+    With `strict`, for a caller about to rewrite the file, anything that would be lost raises ValueError instead."""
     try:
         with open(path()) as f:
             raw = json.load(f)
     except FileNotFoundError:
         return []
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
+        if strict:
+            raise ValueError(e) from None
         print(f"delegate: ignoring {path()}: {e}", file=sys.stderr)
         return []
+    if strict and not isinstance(raw, list):
+        raise ValueError("it is not a list")
     out = []
     for e in raw if isinstance(raw, list) else []:
         try:
             if e["kind"] not in KINDS or not isinstance(e["target"], str) or int(e["count"]) < 1:
-                continue
-            out.append({"target": e["target"], "kind": e["kind"], "expires": parse_time(e["expires"]), "count": int(e["count"])})
-        except (KeyError, ValueError, TypeError):
-            continue
+                raise ValueError("unknown kind, target or count")
+            # other keys stay, so that a rewrite does not drop them
+            out.append({**e, "expires": parse_time(e["expires"]), "count": int(e["count"])})
+        except (KeyError, ValueError, TypeError, OverflowError) as err:
+            if strict:
+                raise ValueError(f"bad entry {json.dumps(e)}: {err}") from None
     return out
+
+
+def load_to_rewrite():
+    try:
+        return load(strict=True)
+    except ValueError as e:
+        sys.exit(f"delegate resets: {path()} is left as it is: {e}. Fix or remove it, then run this again.")
 
 
 def save(entries):
     p = path()
+    try:  # before the temp file: another key can hold what JSON cannot write back (1e400, or nesting too deep)
+        text = json.dumps([{**e, "expires": e["expires"].isoformat().replace("+00:00", "Z")} for e in entries],
+                          indent=1, allow_nan=False)
+    except (ValueError, RecursionError) as e:
+        sys.exit(f"delegate resets: {p} is left as it is: {e}. Fix or remove it, then run this again.")
     os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix=".resets.")
     with os.fdopen(fd, "w") as f:
-        json.dump([{**e, "expires": e["expires"].strftime("%Y-%m-%dT%H:%M:%SZ")} for e in entries], f, indent=1)
-        f.write("\n")
+        f.write(text + "\n")
     os.replace(tmp, p)
 
 
@@ -271,7 +289,8 @@ def main(argv):
     if cmd == "list":
         entries = load()
         if "--json" in rest:
-            print(json.dumps([{**e, "expires": e["expires"].isoformat()} for e in entries], indent=1))
+            print(json.dumps([{"target": e["target"], "kind": e["kind"], "expires": e["expires"].isoformat(),
+                               "count": e["count"]} for e in entries], indent=1))
         else:
             for e in sorted(entries, key=lambda e: e["expires"]):
                 print(fmt_entry(e, now) + ("" if e["expires"] > now else "  (expired)"))
@@ -294,7 +313,7 @@ def main(argv):
                 raise ValueError("that time has passed")
         except ValueError as e:
             sys.exit(f"delegate resets: {e}")
-        entries = load()
+        entries = load_to_rewrite()
         for e in entries:
             if (e["target"], e["kind"], e["expires"]) == (target, kind, when):
                 e["count"] = n
@@ -315,7 +334,7 @@ def main(argv):
             import budget
             if target not in budget.TARGETS or budget.TARGETS[target].tool != "claude":
                 raise ValueError(f"{target}: usage resets are for claude targets")
-            old = [e for e in load() if (e["target"], e["kind"]) == (target, kind) and e["expires"] > now]
+            old = [e for e in load_to_rewrite() if (e["target"], e["kind"]) == (target, kind) and e["expires"] > now]
             if len(rest) == 3 and len({e["expires"] for e in old}) > 1:
                 raise ValueError("several expiry times are declared for it: give EXPIRES to replace them all")
             when = parse_time(rest[3]) if len(rest) == 4 else (old[0]["expires"] if old else None)
@@ -325,7 +344,7 @@ def main(argv):
                 raise ValueError("that time has passed")
         except ValueError as e:
             sys.exit(f"delegate resets: {e}")
-        entries = [e for e in load() if (e["target"], e["kind"]) != (target, kind)]
+        entries = [e for e in load_to_rewrite() if (e["target"], e["kind"]) != (target, kind)]
         if n:
             entries.append({"target": target, "kind": kind, "expires": when, "count": n})
         save(entries)
@@ -336,7 +355,7 @@ def main(argv):
             sys.exit(f"usage: delegate resets {'used TARGET KIND' if cmd == 'used' else 'remove TARGET [KIND]'}")
         if len(rest) > 1 and rest[1] not in KINDS:
             sys.exit(f"delegate resets: KIND is one of {', '.join(KINDS)}")
-        entries, left = load(), []
+        entries, left = load_to_rewrite(), []
         done = False
         for e in sorted(entries, key=lambda e: e["expires"]):
             hit = e["target"] == rest[0] and (len(rest) < 2 or e["kind"] == rest[1])
