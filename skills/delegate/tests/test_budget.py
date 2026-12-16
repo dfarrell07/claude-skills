@@ -1336,6 +1336,84 @@ class WorkPool(unittest.TestCase):
             self.assertEqual(b.work_config(), b.WORK_DEFAULT)
 
 
+class Feed(unittest.TestCase):
+    """A usage reader's result file (references/usage-feed.md)."""
+
+    NOW = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)  # half an hour after the fixture's reading
+
+    def read(self, text=None, **change):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        path = os.path.join(d, "result.json")
+        if text is None:
+            got = {**json.loads(fixture("usage-feed.json")), **change}
+            text = json.dumps({k: v for k, v in got.items() if v is not ...})
+        with open(path, "w") as f:
+            f.write(text)
+        return b.read_feed(path, self.NOW)
+
+    def test_the_fixture_reads_as_dollars_split_time_and_reset(self):
+        got = self.read(fixture("usage-feed.json"))
+        self.assertEqual((got["spent"], got["budget"], got["split"]), (1234.56, 2000.0, {"claude": 234.56, "codex": 1000.0}))
+        self.assertEqual(got["at"], datetime(2026, 12, 16, 9, 30, tzinfo=timezone.utc))
+        self.assertEqual(got["reset"], datetime(2027, 1, 1).astimezone())
+
+    def test_optional_keys_and_a_small_overshoot(self):
+        got = self.read(claude_usd=..., codex_usd=None, resets=..., spent_usd=2100, extra="ignored")
+        self.assertEqual((got["spent"], got["split"], got["reset"]), (2100.0, {}, b.next_month(got["at"])))
+
+    def test_exactly_ten_percent_over_is_still_believed(self):
+        got = self.read(spent_usd=1.243, budget_usd=1.13, claude_usd=..., codex_usd=...)  # 1.13 * 1.1 in floats
+        self.assertEqual((got["spent"], got["budget"]), (1.24, 1.13))
+
+    def test_anything_doubtful_is_refused_with_the_reason(self):
+        cases = [
+            ({"spent_usd": ...}, "spent_usd"), ({"spent_usd": "1234"}, "spent_usd"), ({"spent_usd": True}, "spent_usd"),
+            ({"spent_usd": -1}, "spent_usd"), ({"spent_usd": float("nan")}, "spent_usd"),
+            ({"budget_usd": ...}, "budget_usd"), ({"budget_usd": 0}, "budget_usd"), ({"budget_usd": float("inf")}, "budget_usd"),
+            ({"spent_usd": 2201, "claude_usd": ..., "codex_usd": ...}, "far above"),
+            ({"claude_usd": 1000}, "add up"), ({"codex_usd": "x"}, "codex_usd"),
+            ({"spent_usd": 0, "claude_usd": 0.01, "codex_usd": ...}, "add up"), ({"resets": "2027-1-1"}, "resets"),
+            ({"spent_usd": 2200.01, "claude_usd": ..., "codex_usd": ...}, "far above"),
+            ({"budget_usd": 0.004, "spent_usd": 0, "claude_usd": ..., "codex_usd": ...}, "more than 0"),
+            ({"as_of": ...}, "as_of"), ({"as_of": "2026-12-16T09:30:00"}, "as_of"), ({"as_of": 1797000000}, "as_of"),
+            ({"as_of": "2026-12-16T10:30:00Z"}, "future"), ({"as_of": "2026-12-15T09:00:00Z"}, "1d 1h old"),
+            ({"resets": "soon"}, "resets"), ({"resets": 20270101}, "resets"),
+            ({"resets": "2026-12-16"}, "running month"), ({"resets": "2027-02-01"}, "running month"),
+            ({"error": "no access\x1b[31m to the source"}, "the reader reported: no access[31m to the source"),
+        ]
+        for change, why in cases:
+            with self.subTest(change=change), self.assertRaises(ValueError) as cm:
+                self.read(**change)
+            self.assertIn(why, str(cm.exception))
+        for text, why in (("", "JSON object"), ("[1]", "JSON object"), ("[" * 30000, "JSON object"),
+                          ("```json\n{}\n```", "JSON object"),
+                          (fixture("usage-feed.json").replace("{", '{"spent_usd": 1500, ', 1), "twice"),
+                          ("{" + " " * b.FEED_MAX_BYTES + "}", "too large")):
+            with self.subTest(text=text[:20]), self.assertRaises(ValueError) as cm:
+                self.read(text)
+            self.assertIn(why, str(cm.exception))
+        with self.assertRaisesRegex(ValueError, "cannot read"):
+            b.read_feed("/nonexistent/result.json", self.NOW)
+
+    def test_a_reading_from_just_past_midnight_does_not_open_the_next_month_early(self):
+        got = {**json.loads(fixture("usage-feed.json")), "as_of": "2027-01-01T00:01:00Z"}
+        del got["resets"]
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f, \
+                unittest.mock.patch.object(b, "month_before", lambda d: datetime(2027, 1, 1)), \
+                self.assertRaisesRegex(ValueError, "running month"):
+            json.dump(got, f)
+            f.flush()
+            b.read_feed(f.name, datetime(2026, 12, 31, 23, 58, tzinfo=timezone.utc))
+
+    def test_last_months_reading_is_not_this_months(self):
+        self.NOW = datetime(2027, 1, 1, 12, 0).astimezone()
+        late = (datetime(2026, 12, 31, 20, 0).astimezone()).isoformat()
+        for resets in ("2027-02-01", ..., "2027-01-01"):
+            with self.subTest(resets=resets), self.assertRaisesRegex(ValueError, "running month"):
+                self.read(as_of=late, resets=resets)
+
+
 class Plan(unittest.TestCase):
     def test_a_weekly_window_is_on_ahead_of_or_behind_the_line(self):
         half = b.WEEK / 2

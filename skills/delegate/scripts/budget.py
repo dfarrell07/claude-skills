@@ -970,19 +970,42 @@ def save_used(target, entry):
 
 
 def save_used_many(changes):
-    """Apply {key: entry or None} in one file replacement: a reader never sees a half-made change. Under the file's lock, so
-    sessions recording different accounts at once keep each other's figures."""
-    path = os.path.join(HOME, USED_FILE)
-    with file_locked(path):
-        data = load_used()
+    """Apply {key: entry or None} in one file replacement: a reader never sees a half-made change."""
+    def change(data):
         for key, entry in changes.items():
             data.pop(key, None)
             if entry:
                 data[key] = entry
+    edit_used(change)
+
+
+def save_month(entry, unless_newer=False):
+    """Record the shared monthly figure. An older per-account one must not outlive it; a weekly allowance is another limit
+    and stays. -> False when `unless_newer` and the figure there was taken no earlier: nothing is written."""
+    def change(data):
+        old = unless_newer and pool_entry(datetime.fromtimestamp(entry["at"], timezone.utc), data)
+        if old and old["at"] >= entry["at"]:
+            return False
+        for t in WORK_TARGETS:
+            if not (isinstance(data.get(t), dict) and data[t].get("period") == "week"):
+                data.pop(t, None)
+        data["work"] = entry
+    return edit_used(change)
+
+
+def edit_used(change):
+    """Run `change(figures)` and write the result, all under the file's lock, so sessions recording at once keep each
+    other's figures. A `change` returning False writes nothing."""
+    path = os.path.join(HOME, USED_FILE)
+    with file_locked(path):
+        data = load_used()
+        if change(data) is False:
+            return False
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}"
         with open(tmp, "w") as f:
             json.dump(data, f)
         os.replace(tmp, path)
+    return True
 
 
 WORK_POOL_FILE = ".config/delegate/work-pool.json"
@@ -1046,12 +1069,12 @@ def work_config():
     return cfg
 
 
-def pool_entry(now=None):
+def pool_entry(now=None, data=None):
     """The shared work budget's monthly figure ({used, at, reset, ...}): the newest unexpired of the "work" entry and the
     per-account figures recorded before the pool existed. None without one. A weekly allowance is not the budget: it
     stays under its own account and never stands in for, or replaces, the monthly figure."""
     now = (now or datetime.now(timezone.utc)).timestamp()
-    data = load_used()
+    data = load_used() if data is None else data
     live = [x for k in ("work", *WORK_TARGETS) if isinstance(x := data.get(k), dict) and x.get("period") != "week"
             and isinstance(x.get("at"), (int, float)) and isinstance(x.get("reset"), (int, float)) and x["reset"] > now]
     return max(live, key=lambda x: x["at"]) if live else None
@@ -1133,6 +1156,79 @@ def recorded(target, now):
     if r > (1.1 if week else 1.3) and not old:  # a week (a month: by more) under-used on a fresh figure: the spare lapses unless used, so it is spent
         return "ok", r, f"{why}: under-used, use it"
     return "metered", None, why
+
+
+FEED_MAX_BYTES = 64 * 1024
+FEED_MAX_AGE = timedelta(hours=24)  # a reader runs daily: an older answer is a missed run, not today's figure
+FEED_SKEW = timedelta(minutes=5)
+FEED_OVER = 1.1  # spend can pass the budget a little before the tools cut off; past this the numbers are not believed
+
+
+def read_feed(path, now):
+    """{spent, budget, split, at, reset} from a usage reader's result file, one JSON object (references/usage-feed.md).
+    ValueError, saying why, for anything else: the caller then keeps the figure it had."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(FEED_MAX_BYTES + 1)
+    except OSError as e:
+        raise ValueError(f"cannot read it ({e.strerror})") from None
+    if len(raw) > FEED_MAX_BYTES:
+        raise ValueError("too large for a usage result")
+    twice = []
+
+    def once(pairs):
+        if len(dict(pairs)) != len(pairs):
+            twice.append(True)
+        return dict(pairs)
+
+    try:
+        d = json.loads(raw, object_pairs_hook=once)
+    except (ValueError, RecursionError):
+        d = None
+    if twice:
+        raise ValueError("a key is given twice")
+    if not isinstance(d, dict):
+        raise ValueError("not one JSON object")
+    if "error" in d:
+        said = "".join(c for c in str(d["error"])[:200] if c.isprintable())
+        raise ValueError(f"the reader reported: {said}")
+
+    def dollars(key):
+        v = d.get(key)
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 <= v < 1e9:  # also refuses NaN and Infinity
+            raise ValueError(f"{key} is not a dollar number")
+        return float(v)
+
+    spent, budget = (round(dollars(k), 2) for k in ("spent_usd", "budget_usd"))  # cents, as recorded, then checked
+    if budget <= 0:
+        raise ValueError("budget_usd must be more than 0")
+    if spent > round(budget * FEED_OVER, 2):
+        raise ValueError("spent_usd is far above budget_usd")
+    split = {k: dollars(f"{k}_usd") for k in ("claude", "codex") if d.get(f"{k}_usd") is not None}
+    split = {k: round(v, 2) for k, v in split.items()}
+    if round(sum(split.values()), 2) > spent:
+        raise ValueError("claude_usd and codex_usd add up to more than spent_usd")
+    try:
+        at = datetime.fromisoformat(re.sub(r"Z$", "+00:00", d["as_of"]))
+        assert at.tzinfo is not None
+        age = now - at
+    except (KeyError, TypeError, ValueError, OverflowError, AssertionError):
+        raise ValueError("as_of is not an ISO time with its zone") from None
+    if age < -FEED_SKEW:
+        raise ValueError("as_of is in the future")
+    if age > FEED_MAX_AGE:
+        raise ValueError(f"as_of is {age.days}d {age.seconds // 3600}h old")
+    try:
+        if d.get("resets") is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d["resets"]):
+            raise ValueError
+        reset = (datetime.strptime(d["resets"], "%Y-%m-%d").astimezone() if d.get("resets") is not None
+                 else next_month(at))
+        start = month_before(reset.astimezone().replace(tzinfo=None)).astimezone()
+    except (TypeError, ValueError, OverflowError, OSError):
+        raise ValueError("resets is not a YYYY-MM-DD date") from None
+    if not (start <= at < reset and start <= now < reset):  # a reading just ahead of the clock opens no new month early
+        raise ValueError("the reading and resets are not of the running month")
+    return {"spent": spent, "budget": budget, "split": split, "at": at, "reset": reset}
 
 
 def reset_lapse(target, now):

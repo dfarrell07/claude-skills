@@ -39,11 +39,13 @@ delegate: hand a self-contained task to agents on other models and accounts.
       the reset; above 1, spare that lapses; below 1, would run out early) and the pool that decides;
       indented lines give each pool's percent left and its reset. The output opens with a full legend.
   delegate used [work --spent USD [--budget USD] [--claude USD] [--codex USD] | TARGET PERCENT [--week]] [--resets YYYY-MM-DD]
-                [--source NAME] | TARGET --clear | --json]
+                [--source NAME] | work --from FILE [--source NAME] | TARGET --clear | --json]
       The two work accounts share one monthly dollar budget (work-pool.json, default $2,000). Record the dollars spent
       (with the claude/codex split) or the percent used (default reset: the 1st of next month). Used faster than the month
       passes, the pool is on hold and personal accounts go first. Until the budget is spent only codex:work is routed to;
       after it both work accounts run, on their lowest model tiers. --json lists the pool; --source NAME marks a reader.
+      --from FILE records a usage reader's result file (references/usage-feed.md); a bad or old one is refused
+      (exit 1) and the recorded figure stays.
       A weekly allowance (ChatGPT work Codex): add --week and --resets (its reset day); it is paced on the same
       even line as a read week, and a fresh figure showing it under-used makes it ok to spend. No figure: show.
   delegate tokens [--json] [--fresh] [--verbose]
@@ -2271,6 +2273,26 @@ def pool_json(target, now):
             "tier_cap": {t: b.work_tier_cap(t, now) for t in b.WORK_TARGETS}}
 
 
+def print_work_figure(now, reset):
+    verdict, r, why = b.recorded("codex:work", now)
+    print(f"work: {verdict}{f', pace {r:.2f}' if r is not None else ''}, {why}; resets {reset:%Y-%m-%d}; phase {b.work_phase(now)}")
+
+
+def record_feed(path, source, now):
+    """Record the work budget from a usage reader's result file. Anything wrong with it keeps the figure there was."""
+    try:
+        got = b.read_feed(path, now)
+    except ValueError as e:
+        die(f"{path}: {e}; the recorded figure is unchanged", 1)
+    entry = {"used": min(int(100 * got["spent"] / got["budget"] + 1e-9), 100), "at": got["at"].timestamp(),
+             "reset": got["reset"].timestamp(), "spent": got["spent"], "budget": got["budget"], **got["split"],
+             "source": source}
+    if not b.save_month(entry, unless_newer=True):
+        print("work: the recorded figure is at least as new; unchanged")
+        return
+    print_work_figure(now, got["reset"])
+
+
 def cmd_used(argv):
     """Record, clear or show the shared work budget (claude:work and codex:work draw on one dollar budget)."""
     p = argparse.ArgumentParser(prog="delegate used", add_help=False)
@@ -2285,11 +2307,20 @@ def cmd_used(argv):
     p.add_argument("--codex", help="of --spent, the dollars spent on codex:work")
     p.add_argument("--json", action="store_true", help="with no percent: list the figures as JSON")
     p.add_argument("--source", help="name of the scheduled reader that took this figure (shown instead of 'recorded figure')")
+    p.add_argument("--from", dest="feed", help="a usage reader's result file (work only)")
     a = p.parse_args(argv)
     now = datetime.now(timezone.utc)
+    if a.source is not None and not re.fullmatch(r"[\w.:-]{1,40}", a.source):
+        die("--source goes with a figure and is a short name (letters, digits, . : _ -)")
+    if a.feed is not None:
+        others = (a.percent, a.spent, a.budget, a.claude, a.codex, a.resets)
+        if a.target != "work" or a.week or a.clear or a.json or any(x is not None for x in others):
+            die("--from takes `work`, the file and optionally --source: every figure comes from the file")
+        record_feed(a.feed, a.source or "scout", now)
+        return
     if a.resets is not None and a.percent is None and a.spent is None:
         die("--resets goes with a percent or --spent")
-    if a.source is not None and (a.percent is None and a.spent is None or not re.fullmatch(r"[\w.:-]{1,40}", a.source)):
+    if a.source is not None and a.percent is None and a.spent is None:
         die("--source goes with a figure and is a short name (letters, digits, . : _ -)")
     if (a.budget is not None or a.claude is not None or a.codex is not None) and a.spent is None:
         die("--budget, --claude and --codex go with --spent")
@@ -2350,13 +2381,12 @@ def cmd_used(argv):
         entry["source"] = a.source
     if a.week:  # a weekly allowance stays with its account and never touches the monthly budget
         b.save_used_many({a.target: {**entry, "period": "week"}})
-    else:  # one shared monthly figure: an older per-account one must not outlive it; one file replacement
-        b.save_used_many({"work": entry, **{t: None for t in b.WORK_TARGETS}})
+    else:
+        b.save_month(entry)
     if a.week:  # the weekly figure is read through its own account, not the monthly pool
         print(f"{a.target}: weekly allowance recorded, resets {reset:%Y-%m-%d}; the monthly budget is untouched (phase {b.work_phase(now)})")
         return
-    verdict, r, why = b.recorded("codex:work", now)
-    print(f"work: {verdict}{f', pace {r:.2f}' if r is not None else ''}, {why}; resets {reset:%Y-%m-%d}; phase {b.work_phase(now)}")
+    print_work_figure(now, reset)
 
 
 def main():
