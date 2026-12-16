@@ -2204,6 +2204,33 @@ def account_advice(row, now):
             "read_age_s": round(row.get("age") or 0)}
 
 
+def stale_figure_notes(rows, now):
+    """advice's lines for work accounts held on an owner figure older than RECORDED_FRESH_H: say so, and how to refresh."""
+    held = {}
+    for r in rows:
+        t = r["target"]
+        if t not in b.WORK_TARGETS or r["verdict"] not in ("hold", "blocked"):
+            continue
+        e = b.recorded_entry(t, now)  # read once: another session may record or clear the figure meanwhile
+        got = e and b.recorded(t, now, e)
+        if not got or got[2] not in r["why"]:  # held by its own quota reading, not by the figure
+            continue
+        if now - datetime.fromtimestamp(e["at"], timezone.utc) <= timedelta(hours=b.RECORDED_FRESH_H):
+            continue
+        week = e.get("period") == "week"
+        fix = f"delegate used {t} PCT --week" if week else "delegate used work --spent USD --budget USD"
+        reset = datetime.fromtimestamp(e["reset"], timezone.utc)
+        if week or reset != b.next_month(now):  # without it the command takes the next month's 1st
+            fix += f" --resets {reset.astimezone().isoformat()}"
+        held.setdefault((e["at"], int(e["used"]), fix), []).append(t)
+    notes = []
+    for (at, used, fix), targets in held.items():
+        at = datetime.fromtimestamp(at, timezone.utc)
+        notes.append(f"{', '.join(targets)}: held on a work figure {(now - at).days}d old ({used}% used as of "
+                     f"{at.astimezone():%m-%d}). Refresh it with `{fix}`; the hold lifts only if the new figure is on pace")
+    return notes
+
+
 def cmd_advice(argv):
     """Where work should go now, for a scheduler or any agent choosing what to do next: per account, how many more runs
     to start, how urgent burn-down is, and the kind of prompt that fits. Read-only: it never probes a shared account. Callers just submit work:
@@ -2232,8 +2259,10 @@ def cmd_advice(argv):
                     for a in resets.advice(t, r["pools"], now)]
     except Exception:  # noqa: BLE001 - resets are optional
         pass
+    notes = stale_figure_notes(got, now)
     if as_json:
-        print(json.dumps({"now": now.isoformat(), "accounts": out, "resets": declared, "anchor": anchor}, indent=1))
+        print(json.dumps({"now": now.isoformat(), "accounts": out, "resets": declared, "anchor": anchor, "notes": notes},
+                         indent=1))
         return
     for a in out:
         print(f"{a['target']:<17} {a['verdict']:<8} runs_now={a['runs_now']} urgency={a['urgency']:.2f} "
@@ -2242,6 +2271,8 @@ def cmd_advice(argv):
             ago = "no run on record" if a["idle_min"] is None else f"no finished run for {a['idle_min']} min"
             print(f"  UNATTENDED: {a['target']} lapses and {ago}: nothing is spending it. Start {a['runs_now']} "
                   f"`delegate run --lapse-only --target {a['target']} ...` now (a scheduler may be off).")
+    for note in notes:
+        print(f"note: {note}")
     for a in declared:
         print(f"reset {a['target']} {a['kind']}: {a['action']}: {a['text']}")
     if anchor:

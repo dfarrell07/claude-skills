@@ -2441,6 +2441,70 @@ class Used(NudgeFixture, unittest.TestCase):
         reset = self.now + timedelta(days=21)
         b.save_used("codex:work", {"used": 60, "at": self.now.timestamp(), "reset": reset.timestamp()})
 
+    def test_advice_says_a_stale_work_figure_is_what_holds_the_work_accounts(self):
+        def read(targets, now, *args, **kwargs):  # the real verdicts for accounts with no usage source
+            real = self.saved[2]  # judge: the fixture stubs it
+            return [dict(zip(("verdict", "r", "why"), real(t, b.METERED[0], now)), target=t, pools=[], age=None, own=False)
+                    for t in targets]
+
+        def advice(*flags):
+            out = io.StringIO()
+            with unittest.mock.patch.object(cli, "resolve_content", return_value="internal"), \
+                    unittest.mock.patch.object(b, "here", return_value=["codex:work", "claude:work"]), \
+                    unittest.mock.patch.object(b, "rows", side_effect=read), \
+                    unittest.mock.patch.object(cli, "slot_held", lambda t, k=0: False), \
+                    unittest.mock.patch.object(cli, "leases_active", lambda t, now=None: []), \
+                    contextlib.redirect_stdout(out):
+                cli.cmd_advice(list(flags))
+            return out.getvalue()
+
+        def figure(days_old, used):
+            reset = self.now + timedelta(days=21)
+            b.save_used("codex:work", {"used": used, "at": (self.now - timedelta(days=days_old)).timestamp(),
+                                       "reset": reset.timestamp()})
+
+        figure(5, 80)
+        (note,) = json.loads(advice("--json"))["notes"]
+        self.assertIn("codex:work, claude:work: held on a work figure 5d old (80% used", note)
+        self.assertIn("`delegate used work --spent USD --budget USD --resets ", note)  # a reset date of its own
+        self.assertIn(f"note: {note}\n", advice())  # in full: the account lines cut their reason short
+        # a fresh figure behind pace holds too: the note must not promise that refreshing lifts the hold
+        self.assertIn("the hold lifts only if the new figure is on pace", note)
+
+        def refresh_as_told(note, reset):
+            command = note.split("`")[1].replace("USD", "1600", 1).replace("USD", "2000", 1)
+            self.used(*command.split()[2:])
+            stored = b.load_used()["work"]["reset"]
+            b.save_used("work", None)
+            self.assertAlmostEqual(stored, reset.timestamp(), delta=0.001, msg=command)
+
+        custom = (self.now + timedelta(days=21)).astimezone().replace(hour=13, minute=30, second=0, microsecond=0)
+        close = b.next_month(self.now) + timedelta(microseconds=750000)  # nearly the default is not the default
+        for reset in (b.next_month(self.now), close, custom, custom.replace(microsecond=750000)):  # the command keeps it
+            b.save_used("codex:work", {"used": 95, "at": (self.now - timedelta(days=5)).timestamp(),
+                                       "reset": reset.timestamp()})
+            (note,) = json.loads(advice("--json"))["notes"]
+            self.assertEqual("--resets" in note, reset != b.next_month(self.now), note)  # not needed where it is the default
+            refresh_as_told(note, reset)
+
+        # the figure changes while advice runs (another session records or clears it): read once, never a traceback
+        figure(5, 80)
+        good = b.load_used()
+        rows = [{"target": "codex:work", "verdict": "hold", "why": b.recorded("codex:work", self.now)[2]}]
+        for later in ({}, {"codex:work": {**good["codex:work"], "used": "bad"}}):
+            answers = [good]
+            with unittest.mock.patch.object(b, "load_used", lambda answers=answers, later=later: answers.pop() if answers else later):
+                self.assertEqual(len(cli.stale_figure_notes(rows, self.now)), 1, later)
+        for bad in (float("inf"), float("nan")):  # a hand-edited file: no dollar figure is better than a traceback
+            figure(5, 80)
+            b.save_used("codex:work", {**b.load_used()["codex:work"], "spent": bad, "budget": 2000.0})
+            advice("--json")
+            self.assertNotIn("$", b.recorded("codex:work", self.now)[2])
+        for days_old, used in ((0, 80), (5, 5)):  # a fresh figure holds on its own merits; an on-pace one holds nothing
+            figure(days_old, used)
+            self.assertEqual(json.loads(advice("--json"))["notes"], [], (days_old, used))
+            self.assertNotIn("note:", advice())
+
     def test_a_figure_is_recorded_shown_and_removed(self):
         self.assertIn("work: metered", self.used("codex:work", "100%"))
         self.assertIn("budget 100% used", self.used())

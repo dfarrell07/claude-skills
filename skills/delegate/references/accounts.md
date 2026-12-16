@@ -142,8 +142,11 @@ never renamed or dropped.
 - `pick --json`, action `run`: `action group kind target pair urgency long_prompts prefer_kind runs_now reason tier
   room_min read_age_s baseline`. Action `skip`: `action group kind reason next_reset`. Both add `click content note
   accounts`, and `accounts` is the `advice` list below.
-- `advice --json`: `{now, accounts, resets, anchor}`; each account has `target verdict pace room_min pace_with_resets
-  reset_extra_pct clicks pair reason runs_now urgency next_reset long_prompts prefer_kind week_days_left read_age_s`.
+- `advice --json`: `{now, accounts, resets, anchor, notes}`; each account has `target verdict pace room_min
+  pace_with_resets reset_extra_pct clicks pair reason runs_now urgency next_reset long_prompts prefer_kind
+  week_days_left read_age_s`. `notes` holds lines for the owner: work accounts held on a figure older than
+  `RECORDED_FRESH_H`, with the command that refreshes it (keeping its reset date). The new figure is judged the same way,
+  so it lifts the hold only if it is on pace.
 - `pick --help`, and `run --help`, print their usage to stderr with exit 2 (so does a bad flag). The usage names
   `usage: delegate pick` (or `run`) and `--content`; a scheduler may match on those words. With `--kind` missing, only
   `pick` prints usage; `run` prints `delegate: --kind is required`.
