@@ -3029,7 +3029,10 @@ esac
         self.addCleanup(shutil.rmtree, self.tmp)
         with open(f"{self.tmp}/delegate.sh", "w") as f:
             f.write(self.SCRIPT)
-        for name, val in (("HERE", self.tmp), ("take_slot", None), ("owner_ok", None)):
+        # slot_held and leases_active read this machine's real slots and leases: a delegated run holding claude:personal2
+        # made two tests here fail with "busy with another delegated run"
+        for name, val in (("HERE", self.tmp), ("take_slot", None), ("owner_ok", None),
+                          ("slot_held", lambda t, k=0: False), ("leases_active", lambda t, now=None: [])):
             patch = unittest.mock.patch.object(cli, name, val)
             patch.start()
             self.addCleanup(patch.stop)
