@@ -163,9 +163,12 @@ jobs:
             exit 0
           fi
           # Absolute paths, run outside the checkout: the pull request's own lychee.toml or .lycheeignore is not
-          # read, and a name with a colon is not taken for a URL. lychee globs its inputs, hence the escaped "[".
+          # read, and a name with a colon is not taken for a URL. lychee globs its inputs, hence the escapes: "["
+          # first, so the brackets the other two add stay as they are.
           files=("${files[@]/#/$PWD/}")
           files=("${files[@]//\[/[[]}")
+          files=("${files[@]//\?/[?]}")
+          files=("${files[@]//\*/[*]}")
           cd "$RUNNER_TEMP"
           ./lychee --no-progress --include-fragments \
             --exclude '^https://github\.com/[^/]+/[^/]+/(issues|pull)/[0-9]+' -- "${files[@]}"
