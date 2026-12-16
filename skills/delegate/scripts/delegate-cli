@@ -1878,6 +1878,31 @@ def cmd_tokens(argv):
     print(f"Accounts usable now: {usable} of {len(targets)} expected.")
 
 
+IDLE_LAPSE_MIN = knob("IDLE_LAPSE_MIN", 30, 5, 1440,
+    "minutes with no finished run here on a lapsing account before `delegate advice` marks it unattended")
+
+
+def idle_minutes(target, now, path=None):
+    """Minutes since a run on this machine last answered ok or timed out on `target` (0 while one holds a slot);
+    None when runs.jsonl names none in its last 2000 lines (never fails)."""
+    if held_slots(target):
+        return 0.0
+    try:
+        with open(path or LOG) as f:
+            lines = list(collections.deque(f, 2000))
+    except OSError:
+        return None
+    for ln in reversed(lines):
+        try:
+            rec = json.loads(ln)
+            if any(x.get("target") == target and (x.get("ok") or x.get("fail") == "timeout")  # a timed-out run spent quota too
+                   for x in rec.get("results", [])):
+                return max(0.0, (now - datetime.fromisoformat(rec["at"])).total_seconds() / 60)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
 def recent_models(now, days=7, path=None):
     """{target: {model: runs}} of the runs that answered in the last `days` days, from runs.jsonl (never fails)."""
     out = {}
@@ -2165,7 +2190,10 @@ def account_advice(row, now):
                      / LAPSE_BURN)
     if t == b.ANCHOR:  # spent last by `run` itself: advice never asks for work to go there
         runs, urgency = 0, 0.0
-    return {"target": t, "verdict": v, "pace": None if row["r"] is None else round(row["r"], 2), "room_min": room,
+    idle = idle_minutes(t, now) if runs and lapse else None  # only a shared lapse: `--lapse-only` is what the text view names
+    unattended = bool(runs and lapse and (room is None or room >= LAPSE_MIN_RUN)  # a run is admitted only with room
+                      and (idle is None or idle >= IDLE_LAPSE_MIN))
+    return {"target": t, "verdict": v, "idle_min": None if idle is None else round(idle), "unattended": unattended, "pace": None if row["r"] is None else round(row["r"], 2), "room_min": room,
             "pace_with_resets": pace2, "reset_extra_pct": round(extra, 1), "clicks": clicks,
             "pair": pair_of(t), "reason": row["why"], "runs_now": runs, "urgency": urgency,
             "next_reset": min(nexts).isoformat() if nexts else None,
@@ -2208,6 +2236,10 @@ def cmd_advice(argv):
     for a in out:
         print(f"{a['target']:<17} {a['verdict']:<8} runs_now={a['runs_now']} urgency={a['urgency']:.2f} "
               f"{'long prompts ' if a['long_prompts'] else ''}kind={a['prefer_kind']}  {a['reason'][:70]}")
+        if a["unattended"]:
+            ago = "no run on record" if a["idle_min"] is None else f"no finished run for {a['idle_min']} min"
+            print(f"  UNATTENDED: {a['target']} lapses and {ago}: nothing is spending it. Start {a['runs_now']} "
+                  f"`delegate run --lapse-only --target {a['target']} ...` now (a scheduler may be off).")
     for a in declared:
         print(f"reset {a['target']} {a['kind']}: {a['action']}: {a['text']}")
     if anchor:
