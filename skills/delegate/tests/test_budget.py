@@ -10,6 +10,7 @@ import atexit
 import tempfile
 import time
 import unittest
+from unittest import mock
 import unittest.mock
 from datetime import datetime, timedelta, timezone
 
@@ -142,6 +143,13 @@ class Assess(unittest.TestCase):
             self.assertIn("no reset time", why)
         # a later reset is the pool that frees up last; an unknown one outlasts it
         self.assertIn("no reset time", b.assess([week(0, 2 * H), b.Pool("other", 0, b.WEEK, None)], NOW)[2])
+    def test_the_anchor_line_says_when_the_week_could_not_be_read(self):
+        with mock.patch.object(b, "readings", return_value={b.ANCHOR: ("error: no reply", None)}), \
+                mock.patch.object(b, "load_cache", return_value={}):
+            got = {r["target"]: r for r in b.rows([b.ANCHOR], NOW)}
+        self.assertIn("week not readable (error: no reply)", b.anchor_line(got, NOW))
+        metered = {b.ANCHOR: {"pools": [], "verdict": "metered", "why": "no usage source: API-key auth"}}
+        self.assertIn("week not readable (no usage source: API-key auth)", b.anchor_line(metered, NOW))
 
 
 class Shared(unittest.TestCase):

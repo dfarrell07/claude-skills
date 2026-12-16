@@ -462,8 +462,9 @@ def anchor_line(got, now):
     x = got.get(ANCHOR)
     if not x:
         return None
-    if isinstance(x["pools"], str):
-        return f"anchor {ANCHOR}: floor {ANCHOR_FLOOR}% of its week kept; week not readable ({x['verdict']})"
+    # rows() leaves no pools for a reading that failed (readings() itself gives the error string); the verdict says why
+    if isinstance(x["pools"], str) or not x["pools"]:
+        return f"anchor {ANCHOR}: floor {ANCHOR_FLOOR}% of its week kept; week not readable ({x.get('why') or x['verdict']})"
     w = anchor_week(x["pools"], now)
     if w is None:
         return f"anchor {ANCHOR}: floor {ANCHOR_FLOOR}% of its week kept; no week reading"
