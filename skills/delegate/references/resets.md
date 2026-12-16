@@ -68,8 +68,9 @@ act on.
 
 ## On another person's account
 
-A declared reset that expires within `RESET_LAPSE_HOURS` (default and maximum 36, the owner's agreed lapse term) opens
-a lapse: each 5h window is used down to the owner's margin (`SHARED_LAPSE_KEEP_5H`, never below 5%) until the expiry. The
+A declared reset that expires within `RESET_LAPSE_HOURS` (default and maximum 36, the owner's agreed lapse term), and is
+not in its last 30 minutes, opens a lapse: each 5h window is used down to the owner's margin (`SHARED_LAPSE_KEEP_5H`,
+never below 5%) until the expiry. The
 reason starts with "shared lapse", so run slots and caps work as they do for a lapsing week. Unlike a week that is about to
 reset, nothing lapses on its own: the extra room exists only once the owner clicks. So the lapse opens only while their week
 keeps more than `RESET_KEEP_WEEK` percent (default 40, never below 20) counting what its live resets would refill (about

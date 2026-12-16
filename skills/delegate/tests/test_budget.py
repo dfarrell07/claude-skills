@@ -936,6 +936,18 @@ class Parsers(unittest.TestCase):
         (q,) = b.parse_codex({"result": {"rateLimitsByLimitId": {"codex": {
             "primary": {"usedPercent": 10, "windowDurationMins": 10080, "resetsAt": 0}}}}})
         self.assertIsNone(q.reset)
+        cached = {"name": "week", "left": 20, "window": b.WEEK.total_seconds(), "model": None}
+        for entry in ({**cached, "reset": 0}, {**cached, "reset": None}, cached):  # 0: written by the old parsers
+            (c,) = b.from_json([entry])
+            self.assertIsNone(c.reset)
+            self.assertEqual(b.fresh(c, NOW).left, 20)  # not taken for a window long past, so full again
+
+    def test_judge_keeps_the_reset_expiry_it_used(self):
+        pools = [b.Pool("week", 30, b.WEEK, NOW + timedelta(days=3))]
+        for expiry in (NOW + timedelta(hours=5), None):  # a launch compares with this, not with a second read
+            with unittest.mock.patch.object(b, "reset_lapse", return_value=expiry):
+                b.judge("claude:personal2", pools, NOW)
+            self.assertEqual(b.JUDGED.reset_lapse, expiry)
 
     def test_claude_probe_fails_closed_on_anything_odd(self):
         rl = '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":%s}}'

@@ -5,6 +5,7 @@ import fcntl
 import importlib.machinery
 import importlib.util
 import io
+import itertools
 import json
 import os
 import time
@@ -2216,19 +2217,33 @@ class Advice(unittest.TestCase):
         skip = self.pick_json([], [b.group_targets("personal")], group="personal")
         self.assertEqual(skip["action"], "skip")
         self.assertLessEqual(self.PICK_SKIP, set(skip))
-        self.assertLessEqual(self.ADVICE_ACCOUNT, set(run["accounts"][0]))
+        self.assertLessEqual(self.ADVICE_ACCOUNT | {"tier", "in_flight"}, set(run["accounts"][0]))
 
     def test_advice_account_keeps_the_keys_a_scheduler_reads(self):
         a = cli.account_advice(self.week_row("codex:personal", "surge", 20, 2, "surge"), NOW)
         self.assertLessEqual(self.ADVICE_ACCOUNT, set(a))
 
+    def test_advice_json_keeps_its_envelope(self):
+        out = io.StringIO()
+        with unittest.mock.patch.object(cli, "resolve_content", return_value="personal"), \
+                unittest.mock.patch.object(b, "here", return_value=["codex:personal"]), \
+                unittest.mock.patch.object(cli, "slot_held", lambda t, k=0: False), \
+                unittest.mock.patch.object(cli, "leases_active", lambda t: []), \
+                unittest.mock.patch.object(b, "rows", return_value=[self.week_row("codex:personal", "surge", 20, 2)]), \
+                contextlib.redirect_stdout(out):
+            cli.cmd_advice(["--content", "personal", "--json"])
+        got = json.loads(out.getvalue())
+        self.assertLessEqual({"now", "accounts", "resets", "anchor"}, set(got))
+        self.assertLessEqual(self.ADVICE_ACCOUNT, set(got["accounts"][0]))
+
     def test_pick_and_run_usage_names_what_delegate_cron_matches_on(self):
         """delegate-cron matches these words in the usage text, which `pick` and `run` print to stderr with exit 2
         for --help and for a bad flag."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("DELEGATE_")}  # also run inside a delegate run
         for sub in ("pick", "run"):
-            for args in ((sub, "--help"), (sub, "--bogus")):
+            for args in ((sub, "--help"), (sub, "--kind", "review", "--bogus")):
                 p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
-                                   capture_output=True, text=True, cwd=tempfile.gettempdir())
+                                   capture_output=True, text=True, cwd="/", env=env)  # not a run directory
                 self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
                 self.assertIn(f"usage: delegate {sub}", p.stderr)
                 self.assertIn("--content", p.stderr)
@@ -3380,6 +3395,10 @@ esac
             self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 2400 - 90)
         with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=now + timedelta(seconds=10)):
             self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 0)
+        with unittest.mock.patch.object(cli.b, "reset_lapse",
+                                        side_effect=lambda t, at: now + timedelta(minutes=30 if at < now else 300)):
+            # the admitting reset crossed into its last minutes since: the run still ends before that one
+            self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now, now - timedelta(seconds=2)), 1800 - grace)
         with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=None):  # declaration removed after admission
             self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 0)
 
@@ -3387,14 +3406,21 @@ esac
         t = "claude:personal2"
         why = "shared lapse: week 70% used, a usage reset expires in 2h: use each 5h window down to 5% left [5h left 100%]"
         soon = datetime.now(timezone.utc) + timedelta(minutes=12)
-        for gone, ran, timeout in ((soon, True, None), (None, False, None)):
+        later = soon + timedelta(hours=5)
+        # the expiry the admission check judged, then the one at launch: kept, gone, gone with a later one left
+        for judged, then, ran in ((soon, soon, True), (soon, None, False), (soon, later, False)):
             lock = open(f"{self.tmp}/slot", "w")
+
+            def admit(t, now, judged=judged):
+                b.JUDGED.reset_lapse = judged  # as judge() records it
+                return True, why
+
             with unittest.mock.patch.object(b, "available", lambda t: True), \
                     unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
                     unittest.mock.patch.object(cli, "held_slots", lambda t: 1), \
                     unittest.mock.patch.object(cli, "committed_burn", lambda t, own, now: 0.0), \
-                    unittest.mock.patch.object(cli.b, "reset_lapse", lambda t, now, gone=gone: gone), \
-                    unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, why)):
+                    unittest.mock.patch.object(cli.b, "reset_lapse", lambda t, now, then=then: then), \
+                    unittest.mock.patch.object(cli, "owner_ok", admit):
                 res = self.run_one("timeout_env", t)
             self.assertEqual(res["ok"], ran, res["line"])
             if ran:
@@ -3402,6 +3428,63 @@ esac
                 self.assertTrue(0 < secs < 12 * 60, res["line"])  # not the 20 min the window alone allows
             else:
                 self.assertIn("declared usage reset it was admitted on", res["line"])
+
+    real_rows, real_owner_ok = staticmethod(b.rows), staticmethod(cli.owner_ok)  # setUp replaces both
+
+    def test_a_reset_run_starts_only_on_the_reset_its_admission_judged(self):
+        """The real owner_ok() and judge(), with the declarations changing between one read of them and the next."""
+        t = "claude:personal2"
+        now = datetime.now(timezone.utc)
+        soon, later = now + timedelta(minutes=12), now + timedelta(hours=5)
+        pools = [b.Pool("week", 30, b.WEEK, now + timedelta(days=3)), b.Pool("5h", 100, b.H5, now + timedelta(hours=4))]
+        real_assess = b.shared_assess
+        # What the declarations say at the first read (admission's), the second (the launch check's) and any later one.
+        for seq in itertools.product((soon, later), (soon, later, None), (soon, later, None)):
+            reads, judged, asked, passed = [], [], [], []
+
+            class Clock(datetime):  # the launch comes two minutes after the admission
+                @classmethod
+                def now(cls, tz=None, passed=passed):
+                    return datetime.now(tz) + sum(passed, timedelta())
+
+            def lapse(target, at, seq=seq, reads=reads, asked=asked):
+                asked.append((target, at))
+                reads.append(seq[min(len(reads), 2)])
+                return reads[-1]
+
+            def assess(p, at, expiry=None, extra=0.0, judged=judged):
+                judged.append(expiry)
+                return real_assess(p, at, expiry, extra)
+
+            lock = open(f"{self.tmp}/slot", "w")
+            self.addCleanup(lock.close)
+            inherited = {k: v for k, v in os.environ.items() if k not in ("DELEGATE_KILL_GRACE", "DELEGATE_TIMEOUT")}
+            with unittest.mock.patch.dict(os.environ, inherited, clear=True), \
+                    unittest.mock.patch.object(b, "available", lambda t: True), \
+                    unittest.mock.patch.object(b, "caller", lambda: ("claude", "claude:personal")), \
+                    unittest.mock.patch.object(b, "rows", self.real_rows), \
+                    unittest.mock.patch.object(b, "readings", lambda ts, *a, **k: {x: (pools, 0) for x in ts}), \
+                    unittest.mock.patch.object(b, "reset_lapse", lapse), \
+                    unittest.mock.patch.object(b, "reset_extra", lambda t, at: 50.0), \
+                    unittest.mock.patch.object(b, "shared_assess", assess), \
+                    unittest.mock.patch.object(cli, "owner_ok", self.real_owner_ok), \
+                    unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
+                    unittest.mock.patch.object(cli, "held_slots", lambda t: 1), \
+                    unittest.mock.patch.object(cli, "datetime", Clock), \
+                    unittest.mock.patch.object(cli, "committed_burn",
+                                               lambda t, own, now, passed=passed: passed.append(timedelta(minutes=2)) or 0.0):
+                res = self.run_one("timeout_env", t)
+            case = (["soon" if x == soon else "later" if x == later else "gone" for x in seq], res["line"])
+            self.assertEqual(judged, [seq[0]], case)  # admission judged the first read
+            self.assertEqual(res["ok"], seq[1] == seq[0], case)  # and the launch read the declarations again
+            self.assertEqual(asked, [(t, asked[0][1])] * 2, case)  # this account, as of the admission
+            if res["ok"]:
+                secs = int(res["line"].rsplit("timeout=", 1)[1])
+                grace = cli.limits.lookup(cli.limits.KNOBS["KILL_GRACE"])[0]
+                left = seq[0] - now - sum(passed, timedelta())  # what was left at launch, not at admission
+                self.assertLessEqual(secs, int(left.total_seconds()) - grace, case)
+            else:
+                self.assertIn("declared usage reset it was admitted on", res["line"], case)
 
     def test_a_lapse_run_is_cut_before_the_window_reaches_the_owners_margin(self):
         t = "claude:personal2"

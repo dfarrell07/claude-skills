@@ -120,6 +120,11 @@ class Store(unittest.TestCase):
         both = near + [entry("weekly", exp=NOW + timedelta(hours=5))]
         self.assertEqual(r.lapse_until(T, NOW, both), NOW + timedelta(hours=5))
         self.assertEqual(r.CREDIT_LAST, timedelta(minutes=30))
+        for left, opens in ((r.CREDIT_LAST, False), (r.CREDIT_LAST + timedelta(seconds=1), True),
+                            (timedelta(hours=r.RESET_LAPSE_HOURS), True),
+                            (timedelta(hours=r.RESET_LAPSE_HOURS, seconds=1), False)):
+            with self.subTest(left=left):
+                self.assertEqual(r.lapse_until(T, NOW, [entry("weekly", exp=NOW + left)]) is not None, opens)
 
     def test_expired_entries_are_not_active_and_lapse_until_is_the_soonest(self):
         es = [entry("5h", exp=NOW - timedelta(hours=1)), entry("weekly", exp=NOW + timedelta(hours=30)),

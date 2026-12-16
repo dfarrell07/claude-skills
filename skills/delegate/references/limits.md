@@ -57,7 +57,7 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `RESET_FABLE_BELOW` | 10 | 1..50 | Fable reset: worth a click when the Fable share has this percent left or less |
 | `RESET_FABLE_CAP` | 50 | 10..100 | percent of a week the Fable share may spend (Anthropic: up to 50%) |
 | `RESET_KEEP_WEEK` | 40 | 20..100 | another person's account: a declared reset opens a lapse only above this percent of week left |
-| `RESET_LAPSE_HOURS` | 36 | 0..36 | another person's account: a reset expiring within this many hours is a lapse |
+| `RESET_LAPSE_HOURS` | 36 | 0..36 | another person's account: a reset expiring within this many hours (not in its last 30 min) is a lapse |
 | `RESET_LAST_H` | 1.5 | 0.25..12.0 | hours before a reset expires that it is used whatever else holds |
 | `RESET_MIN_GAIN_H` | 1.5 | 0.5..5.0 | 5h reset: not worth a click with less than this many hours left in the window |
 | `RESET_RAMP_DAYS` | 14 | 2..60 | your own account: a banked reset is mild urgency until this many days before it expires |

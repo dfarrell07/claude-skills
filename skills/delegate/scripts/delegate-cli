@@ -224,13 +224,15 @@ def lapse_minutes(why, committed=0.0):
     return None if left is None else (left - b.SHARED_LAPSE_KEEP_5H - committed) / LAPSE_BURN
 
 
-def reset_cut(why, cut, target, now):
+def reset_cut(why, cut, target, now, admitted=None, expiry=None):
     """-> `cut` seconds, or fewer when the run was admitted on a declared usage reset: it, and the kill grace after it,
-    end before that reset expires. 0 when the reset is gone or too near for a run (the account is checked again)."""
+    end before that reset expires. 0 when the reset is gone or too near for a run (the account is checked again).
+    `expiry` is the one seen at `admitted`: any other since means the declarations changed under the run."""
     if "a usage reset expires in" not in why:
         return cut
-    gone = b.reset_lapse(target, now)
-    if gone is None:
+    # As admission saw it: a reset that entered its last minutes since must not hand the run a later one's expiry.
+    gone = b.reset_lapse(target, admitted or now)
+    if gone is None or (expiry and gone != expiry):
         return 0
     grace = limits.lookup(limits.KNOBS["KILL_GRACE"])[0]
     if re.fullmatch(r"[1-9][0-9]*", os.environ.get("DELEGATE_KILL_GRACE") or ""):  # delegate.sh honors this override
@@ -1500,7 +1502,10 @@ def run_one(rundir, i, target, prompt_file, plan):
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
         mark_slot(lock, SLOT_MAX_RUN)  # at once: a run starting meanwhile must not count this one as spending nothing
-        good, why = owner_ok(target, datetime.now(timezone.utc))  # re-read now: a chain step may start late
+        admitted = datetime.now(timezone.utc)
+        b.JUDGED.reset_lapse = None
+        good, why = owner_ok(target, admitted)  # re-read now: a chain step may start late
+        expiry = b.JUDGED.reset_lapse  # what that check judged: a second read of the declarations could differ
         if not good:
             lock.close()
             return {"target": target, "ok": False, "line": f"FAIL {target}: not started: {why}", "secs": 0}
@@ -1526,7 +1531,8 @@ def run_one(rundir, i, target, prompt_file, plan):
                                 "line": f"FAIL {target}: not started: the 5h window has room for {max(mins, 0):.0f} min above the "
                                         f"owner's margin (runs already going may still spend {committed:.0f}% of it), "
                                         f"a run needs {LAPSE_MIN_RUN}"}
-                    cut = reset_cut(why, int(min(mins, LAPSE_RUN_MAX) * 60), target, datetime.now(timezone.utc))
+                    cut = reset_cut(why, int(min(mins, LAPSE_RUN_MAX) * 60), target, datetime.now(timezone.utc),
+                                    admitted, expiry)
                     if cut < LAPSE_MIN_RUN * 60:
                         lock.close()
                         return {"target": target, "ok": False, "secs": 0,
