@@ -749,6 +749,7 @@ def parse_agy(out, account="personal", now=None):
             left, window = float(f[2].rstrip("%")), H5 if five else WEEK
             if f[3].strip():
                 reset = datetime.fromisoformat(f[3].strip().replace("Z", "+00:00"))
+                reset = (reset if reset.tzinfo else reset.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
             elif left >= 100:  # agy leaves the time blank until the window's first use: a full, unstarted pool
                 reset = (now or datetime.now(timezone.utc)) + window
             elif left <= 0:
