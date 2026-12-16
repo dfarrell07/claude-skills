@@ -603,7 +603,7 @@ def parse_claude_probe(out, stats=None):
             return f"error: no valid utilization for {key}"
         name, window = CLAUDE_WINDOWS.get(key, (key.replace("seven_day_", "week "), WEEK))
         model = None if key in CLAUDE_WINDOWS else key.replace("seven_day_", "")
-        reset = w.get("resetsAt") and datetime.fromtimestamp(w["resetsAt"], timezone.utc)
+        reset = datetime.fromtimestamp(w["resetsAt"], timezone.utc) if w.get("resetsAt") else None  # 0 or null: no reset time
         left = 0.0 if w.get("status") == "rejected" else 100.0 * max(1 - float(u), 0)
         pools.append(Pool(name, left, window, reset, model))
     return pools or "error: no rate limits in claude reply"
@@ -670,7 +670,7 @@ def parse_codex(reply):
             if w:
                 mins = w["windowDurationMins"]
                 label = f"{mins // 1440}d" if mins >= 1440 else f"{mins // 60}h"
-                reset = w.get("resetsAt") and datetime.fromtimestamp(w["resetsAt"], timezone.utc)
+                reset = datetime.fromtimestamp(w["resetsAt"], timezone.utc) if w.get("resetsAt") else None  # 0 or null: no reset time
                 pools.append(Pool(f"{prefix}{label}", 100.0 - w["usedPercent"], timedelta(minutes=mins), reset, model))
     return pools or f"error: {err[:80] or 'no rate limits in codex reply'}"
 
