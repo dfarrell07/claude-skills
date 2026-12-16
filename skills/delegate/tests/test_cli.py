@@ -3038,6 +3038,13 @@ class Refusals(unittest.TestCase):
         self.assertEqual(p.returncode, 3, p.stderr)  # nothing set up here
         self.assertIn("--web off/--guard", p.stderr)
         self.assertNotIn("built-in subagent", p.stderr)
+        for cmd in (("run", "--web", "off", "--web", "on", "--kind", "review", "--prompt", "x"),
+                    ("run", "--web=off", "--web=on", "--kind", "review", "--prompt", "x"),
+                    ("run", "--guard", good, "--guard", good, "--kind", "review", "--prompt", "x"),
+                    ("pick", "--web", "off", "--web", "on", "--kind", "review")):
+            p = self.run_cli(*cmd, env=env)
+            self.assertEqual(p.returncode, 2, (cmd, p.stdout, p.stderr))
+            self.assertIn("given twice", p.stderr, cmd)
 
     def test_a_guards_hooks_run_for_its_project_and_block_on_any_failure(self):
         d = self.guard_project([{"type": "command", "command": 'test -d "${CLAUDE_PROJECT_DIR}/.claude" || exit 1',
@@ -3050,6 +3057,15 @@ class Refusals(unittest.TestCase):
         for failing in ("exit 1", "exit 2", "no-such-command-zz", "sh -c 'kill -TERM $$'"):
             self.assertEqual(run(fence.guarded(failing, d)), 2, failing)
         self.assertEqual(run(fence.guarded("true # a trailing comment", d)), 0)
+        self.assertEqual(run(fence.guarded("set -e\nfalse\ntrue", d)), 2, "the hook's own set -e still stops it")
+        with open(f"{d}/check.sh", "w") as f:
+            f.write("exit 0\n")
+        elsewhere = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, elsewhere)
+        with open(f"{elsewhere}/check.sh", "w") as f:
+            f.write("exit 2\n")
+        p = subprocess.run(["sh", "-c", fence.guarded("sh ./check.sh", d)], cwd=elsewhere)
+        self.assertEqual(p.returncode, 0, "a relative command runs the guard's file, not the checkout's")
         for bad in ('a b', "a'b", 'a$b', 'a;b'):
             os.makedirs(f"{d}/{bad}")
             with self.assertRaises(fence.FenceError, msg=bad):

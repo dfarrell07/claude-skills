@@ -151,7 +151,12 @@ run DELEGATE_SNAPSHOT="$repo" DELEGATE_WEB=off -- codex:work
 check "codex web off: no search" "$STUB_LOG.codex" '^web_search="disabled"$'
 check "codex web off: no network" "$STUB_LOG.codex" '^sandbox_workspace_write.network_access=false$'
 check "codex web off: none of the user's config" "$STUB_LOG.codex" '^--ignore-user-config$'
+check "codex web off: none of the user's rules" "$STUB_LOG.codex" '^--ignore-rules$'
 check "codex web off: no gh" "$STUB_LOG.codex.spool" '^nospool$'
+for t in claude:personal codex:work; do  # the caller's own GitHub broker does not come along
+  run DELEGATE_SNAPSHOT="$repo" DELEGATE_WEB=off DELEGATE_GH_SPOOL="$tmp/outer-spool" -- "$t"
+  check "$t web off: no inherited broker" "$STUB_LOG.${t%:*}.spool" '^nospool$'
+done
 for bad in "DELEGATE_WEB=off agy:personal" "DELEGATE_GUARD=$tmp/guard codex:personal" "DELEGATE_WEB=off DELEGATE_GUARD=$tmp/guard codex:work" "DELEGATE_GUARD=$tmp/none claude:personal" \
            "DELEGATE_WEB=on claude:personal" "DELEGATE_WEB=off DELEGATE_WRITE=1 claude:personal"; do
   read -r -a words <<<"$bad"

@@ -145,6 +145,7 @@ timeout_bin=$(command -v timeout || command -v gtimeout) ||
   install_fault "GNU timeout is not on PATH (on macOS: brew install coreutils, which provides gtimeout)"
 export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
 [[ -z $ghsock ]] || export DELEGATE_GH_SPOOL=$ghsock PATH=$here/ghshim:$PATH
+[[ -z $fenced ]] || unset DELEGATE_GH_SPOOL  # nor the caller's own broker
 unset DELEGATE_SHARED_OK DELEGATE_TIER
 # A CLI that is not installed is not a failed run of it: say so (delegate-cli then tries another target, and the
 # account is not held as logged out).
@@ -302,8 +303,9 @@ $prompt"
     # No connectors, plugins, browser, memory or analytics (web search stays on).
     opts=(--ephemeral --skip-git-repo-check -c analytics.enabled=false -c feedback.enabled=false)
     for f in apps plugins browser_use computer_use memories; do opts+=(--disable "$f"); done
-    # --web off: no web search, no network for the shell, and none of the user's config (its MCP servers, exporters).
-    [[ $web != off ]] || opts+=(--ignore-user-config -c 'web_search="disabled"' -c sandbox_workspace_write.network_access=false)
+    # --web off: no web search, no network for the shell, and none of the user's config (its MCP servers, exporters) or
+    # rules (an allow rule runs its command outside the sandbox).
+    [[ $web != off ]] || opts+=(--ignore-user-config --ignore-rules -c 'web_search="disabled"' -c sandbox_workspace_write.network_access=false)
     # Writes stay inside the working directory (Codex's own sandbox): a throwaway snapshot lets git, builds and tests
     # write there; an in-place run is read-only unless --write.
     [[ -n $write || -n $snap ]] && opts+=(--sandbox=workspace-write) || opts+=(--sandbox=read-only)
