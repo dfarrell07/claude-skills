@@ -172,6 +172,18 @@ class RoundTrip(unittest.TestCase):
         time.sleep(0.8)
         self.assertEqual(os.listdir(f"{self.tmp}/elsewhere"), ["req.dddddddd.json"], "nothing is done through the link")
 
+    def test_output_that_is_cut_says_so_and_does_not_exit_0(self):
+        with open(f"{self.tmp}/bin/gh", "w") as f:
+            f.write(f"#!/bin/sh\nhead -c {ghbroker.MAX_OUT + 5} /dev/zero | tr '\\0' a\n")
+        p = self.shim("pr", "diff", "1")
+        self.assertEqual((p.returncode, len(p.stdout)), (1, ghbroker.MAX_OUT))
+        self.assertIn("output cut", p.stderr)
+
+    def test_the_broker_ends_once_its_spool_is_removed(self):
+        self.assertEqual(self.shim("pr", "list").returncode, 0)  # the broker is up
+        shutil.rmtree(f"{self.tmp}/spool")
+        self.assertEqual(self.broker.wait(timeout=10), 0)
+
     def test_the_exit_status_comes_back(self):
         self.assertEqual(self.shim("api", "fail").returncode, 7)
 
