@@ -216,6 +216,9 @@ else
   check "codex confined: no gh" "$STUB_LOG.codex.spool" '^nospool$'
   check "codex confined: none of the caller's secrets in its environment" "$STUB_LOG.codex.env" '^CODEX_HOME=' 'canary-env'
 fi
+mkdir -p "$tmp/elsewhere"
+run "${c[@]}" stmp="$tmp/elsewhere" -- claude:personal
+check "claude confined: an inherited variable opens no folder" "$STUB_LOG.claude" '"allowWrite": ' "\"$tmp/elsewhere\""
 # the hidden home shows no link on the way to a folder (a linked ~/.cache or CLI home): a confined run names real paths
 mkdir -p "$tmp/home/store/run" "$tmp/home/.codex"; ln -s store "$tmp/home/linked"
 OUT=$tmp/home/linked/run/out run "${c[@]}" -- claude:personal
