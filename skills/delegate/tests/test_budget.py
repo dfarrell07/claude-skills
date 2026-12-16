@@ -862,6 +862,12 @@ class Parsers(unittest.TestCase):
         self.assertEqual([p.name for p in pools], ["Gemini week", "Gemini 5h", "Claude/GPT week", "Claude/GPT 5h"])
         self.assertEqual([p.window for p in pools], [b.WEEK, b.H5, b.WEEK, b.H5])
 
+    def test_agy_reset_times_are_read_as_utc(self):
+        for text in ("2026-12-20T14:00:00+02:00", "2026-12-20T12:00:00Z", "2026-12-20T12:00:00"):  # none: UTC
+            pool, = b.parse_agy(f"Gemini Models\tWeekly Limit Remaining\t40%\t{text}\n")
+            self.assertEqual(pool.reset, datetime(2026, 12, 20, 12, tzinfo=timezone.utc), text)
+            self.assertEqual(pool.reset.utcoffset(), timedelta(0), text)
+
     def test_agy_a_pool_line_of_an_unknown_shape_fails_the_whole_reading(self):
         # a 5-field "Five Hour" line must not drop that pool and leave the weekly one reading as room
         lines = fixture("agy-usage.tsv").splitlines()
