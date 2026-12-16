@@ -169,8 +169,14 @@ done
 mkdir -p "$tmp/job/art/new" "$tmp/empty"
 art=$tmp/job/art
 saved=$repo; repo=$tmp/empty
-printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"$STUB_LOG.bwrap"\nwhile [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done\n[ $# -gt 0 ] || exit 0\nshift; exec "$@"\n' >"$tmp/bin/bwrap"
-c=(DELEGATE_SNAPSHOT="$repo" DELEGATE_CONFINE=1 DELEGATE_ALLOW_READ="$art" DELEGATE_ALLOW_WRITE="$art/new")
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"%s.bwrap"\nwhile [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done\n[ $# -gt 0 ] || exit 0\nshift; exec "$@"\n' "$STUB_LOG" >"$tmp/bin/bwrap"
+# A confined run passes on only a few environment names, so these stubs have their log path written in.
+cp "$tmp/bin/claude" "$tmp/claude.stub"; cp "$tmp/bin/codex" "$tmp/codex.stub"
+for t in claude codex; do
+  printf '%s\n' '#!/usr/bin/env bash' "log='$STUB_LOG.$t'" 'printf "%s\n" "$@" >"$log"' \
+    'printf "%s\n" "${DELEGATE_GH_SPOOL-nospool}" >"$log.spool"' 'env >"$log.env"' 'echo "VERDICT: ok"' >"$tmp/bin/$t"
+done
+c=(AWS_SECRET_ACCESS_KEY=canary-env SOME_SERVICE_TOKEN=canary-env DELEGATE_SNAPSHOT="$repo" DELEGATE_CONFINE=1 DELEGATE_ALLOW_READ="$art" DELEGATE_ALLOW_WRITE="$art/new")
 # (the test home sits under a hidden tree: hiding any parent of it hides it)
 above=$(python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]).resolve(); print("|".join(map(str, [p, *p.parents][:-1])))' "$tmp/home")
 run "${c[@]}" -- claude:personal
@@ -179,11 +185,14 @@ tr '\n' '|' <"$log" >"$log.flat"
 check "claude confined: the shell is its only file tool" "$log.flat" '--tools\|Bash,WebFetch,WebSearch\|'
 check "claude confined: no Read, Grep or Glob" "$log" '^WebFetch WebSearch Bash$' '^Read Grep Glob'
 check "claude confined: the home is unreadable" "$log" "\"denyRead\": \\[[^]]*\"($above)\""
-check "claude confined: the temp dirs are unreadable" "$log" '"denyRead": \[.*"/tmp"'
+check "claude confined: the temp dirs are unreadable" "$log" '"denyRead": \[.*"(/private)?/tmp"'
 check "claude confined: the run and allowed folders are readable" "$log" "\"allowRead\": \\[\"$repo\", .*\"$art\""
 check "claude confined: only the run's folders and the allowed one are writable" "$log" "\"allowWrite\": \\[\"$repo\", \"[^\"]*tmp\", \"$repo/.git\", \"$art/new\"\\]"
 check "claude confined: no network for the shell" "$log" '"allowedDomains": \[\]'
 check "claude confined: no gh" "$STUB_LOG.claude.spool" '^nospool$'
+check "claude confined: none of the caller's secrets in its environment" "$STUB_LOG.claude.env" '^HOME=' 'canary-env'
+check "claude confined: a file named as @path in the prompt is not attached" "$STUB_LOG.claude.env" '^CLAUDE_CODE_DISABLE_FILE_MENTIONS=1$'
+check "claude confined: no attachments at all" "$STUB_LOG.claude.env" '^CLAUDE_CODE_DISABLE_ATTACHMENTS=1$'
 run "${c[@]}" -- codex:work
 if [[ $(uname -s) == Darwin ]]; then
   if [[ -e $STUB_LOG.codex ]]; then echo "FAIL codex confined (macOS): a child started"; fail=1
@@ -192,10 +201,13 @@ else
   log=$STUB_LOG.codex
   check "codex confined: a permission profile, not a sandbox mode" "$log" '^default_permissions="delegate_confined"$' '^--sandbox'
   check "codex confined: its login is unreadable to its shell" "$log" "^permissions.delegate_confined.filesystem=.*\"$tmp/home/.codex\"=\"deny\""
+  check "codex confined: it writes the answer in a folder of its own" "$log" '\.ans/answer$'
+  check "codex confined: that folder is closed to its shell" "$log" '^permissions.delegate_confined.filesystem=.*\.ans"="deny"'
   check "codex confined: none of the user's config" "$log" '^--ignore-user-config$'
   check "codex confined: none of the user's rules" "$log" '^--ignore-rules$'
   check "codex confined: inside bwrap with the home hidden" "$STUB_LOG.bwrap" "^($above)$"
   check "codex confined: no gh" "$STUB_LOG.codex.spool" '^nospool$'
+  check "codex confined: none of the caller's secrets in its environment" "$STUB_LOG.codex.env" '^CODEX_HOME=' 'canary-env'
 fi
 refused() {  # <what> <env assignments...> -- <target>
   local what=$1; shift
@@ -210,10 +222,17 @@ refused "an allowed folder inside a credential one" "${c[@]}" DELEGATE_ALLOW_REA
 refused "an allowed folder that holds the home" "${c[@]}" DELEGATE_ALLOW_READ="$tmp" -- claude:personal
 refused "an allowed folder that is not there" "${c[@]}" DELEGATE_ALLOW_WRITE="$tmp/none" -- claude:personal
 if [[ $(uname -s) != Darwin ]]; then
+  # a sandbox probe that answers once and then fails never leaves a confined run outside the sandbox
+  printf '#!/bin/sh\n[ -e "%s" ] && exit 1\n: >"%s"\n' "$tmp/probed" "$tmp/probed" >"$tmp/bin/bwrap"
+  run "${c[@]}" -- claude:personal
+  if [[ ! -e $STUB_LOG.claude ]] || command grep -q '"enabled": true' "$STUB_LOG.claude"; then
+    echo "ok   claude confined: a flaky sandbox probe never drops the sandbox"
+  else echo "FAIL claude confined: a flaky sandbox probe dropped the sandbox"; fail=1; fi
   printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/bwrap"
   refused "claude confined without a working sandbox" "${c[@]}" -- claude:personal
   refused "codex confined without a working sandbox" "${c[@]}" -- codex:work
 fi
+cp "$tmp/claude.stub" "$tmp/bin/claude"; cp "$tmp/codex.stub" "$tmp/bin/codex"
 repo=$saved
 # agy has no sandbox of its own: in a snapshot it runs inside bubblewrap, read-only but for the snapshot, scratch and its login
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"$STUB_LOG.bwrap"\nexit 0\n' >"$tmp/bin/bwrap"

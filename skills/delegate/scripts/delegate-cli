@@ -79,7 +79,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate run --kind lookup|review|audit [--content personal|internal|open] [--diverse N | --target T ...] [--chain]
                [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F | --prompt-file -)
                [--confine [--allow-read DIR]... [--allow-write DIR]...]
-      Starts in the background and prints the run directory at once. --confine: the run starts in an empty folder and its
+      Starts in the background and prints the run directory at once. --confine (not with --chain): the run starts in an empty folder and its
       tools read only that, the allowed folders and the system, never the home (claude; codex on Linux; not agy).
   delegate where                              (what this machine can use per group, from cached readings;
                                                unchecked: not read lately, a run checks it; not picked: never
@@ -426,7 +426,7 @@ def allowed_dirs(flag, paths):
     for x in paths or ():
         real = os.path.realpath(x) if x else ""
         try:
-            confine.check_allowed(os.path.expanduser("~"), [("r", real)])
+            confine.check_allowed(os.path.expanduser("~"), [("w" if flag == "--allow-write" else "r", real)])
         except confine.ConfineError as e:
             die(f"{flag} {x!r}: {e}")
         out.append(real)
@@ -935,6 +935,8 @@ def cmd_run(a):
     confined = bool(getattr(a, "confine", False))
     if confined and (a.in_place or a.write):
         die("--confine is for read-only runs in delegate's own folder: not with --in-place or --write")
+    if confined and a.chain:
+        die("--confine does not take --chain: a later step cannot read the earlier answers")
     if not confined and (getattr(a, "allow_read", None) or getattr(a, "allow_write", None)):
         die("--allow-read and --allow-write need --confine")
     allow_read = allowed_dirs("--allow-read", getattr(a, "allow_read", None))

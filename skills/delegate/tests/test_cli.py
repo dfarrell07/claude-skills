@@ -3056,11 +3056,16 @@ class Refusals(unittest.TestCase):
         self.addCleanup(shutil.rmtree, top)
         for d in ("usr/x", "etc", "var/tmp", "var/lib", "home/u", "data", "dev"):
             os.makedirs(f"{top}/{d}")
+        for f in ("swapfile", "var/loose"):  # a file outside the system trees is hidden too
+            open(f"{top}/{f}", "w").close()
         os.symlink(f"{top}/usr/x", f"{top}/link-into-usr")  # hiding it would take the system away
         os.symlink(f"{top}/home", f"{top}/link-to-home")    # one mount, not two
         os.symlink("/", f"{top}/link-to-root")
         got = cli.confine.hidden(f"{top}/home/u", "Linux", top)
-        self.assertEqual(got, [f"{top}/data", f"{top}/home", f"{top}/var/lib"])
+        self.assertEqual(got, [f"{top}/data", f"{top}/home", f"{top}/swapfile", f"{top}/var/lib", f"{top}/var/loose"])
+        os.symlink(f"{top}/data", f"{top}/swapped")  # an allowed folder that became a link since it was checked
+        with self.assertRaisesRegex(cli.confine.ConfineError, "changed"):
+            cli.confine.box(f"{top}/home/u", top, top, top, top, "sh", [("r", f"{top}/swapped")])
 
     def test_confine_refuses_what_cannot_be_confined(self):
         env = self.content_env()
@@ -3070,12 +3075,15 @@ class Refusals(unittest.TestCase):
                 (("--confine", "--target", "agy:personal"), 4, "agy's file tools"),
                 (("--confine", "--in-place"), 2, "--confine"),
                 (("--confine", "--in-place", "--write"), 2, "--confine"),
+                (("--confine", "--chain", "--diverse", "2"), 2, "--chain"),
                 (("--allow-read", d), 2, "need --confine"),
                 (("--allow-write", d), 2, "need --confine"),
                 (("--confine", "--allow-read", f"{d}/none"), 2, "not a directory"),
                 (("--confine", "--allow-read", ""), 2, "not a directory"),
                 (("--confine", "--allow-read", home), 2, "holds the home"),
-                (("--confine", "--allow-write", "/"), 2, "holds the home")):
+                (("--confine", "--allow-write", "/"), 2, "holds the home"),
+                (("--confine", "--allow-write", os.path.dirname(os.path.dirname(os.path.realpath(cli.confine.__file__)))),
+                 2, "delegate's own folder")):
             p = self.run_cli("run", *args, "--kind", "review", "--prompt", "x", env=env)
             self.assertEqual(p.returncode, code, (args, p.stderr))
             self.assertIn(say, p.stderr, args)

@@ -271,9 +271,10 @@ Three flags tighten a read-only run (not `--write`), for unattended runs and sen
   process group is killed when the hook ends, so a child it leaves running holds no pipe of the wrapper (one that starts its
   own session escapes this).
 - `--confine [--allow-read DIR]... [--allow-write DIR]...`: what the child's tools may read. The run starts in an empty
-  folder (no snapshot of yours; not with `--in-place`) and sees that, the allowed folders and the system (`/usr`, `/etc`,
-  `/opt`, `/var/tmp`): not the home, `/tmp`, `/run`, mounts or the rest of `/var`. It has no `gh` and its shell no
-  network. An allowed folder is a real directory that neither holds the home nor touches a credential path. Claude:
+  folder (no snapshot of yours; not with `--in-place` or `--chain`) and sees that, the allowed folders and the system (`/usr`, `/etc`,
+  `/opt`, `/var/tmp`): not the home, `/tmp`, `/run`, mounts or the rest of `/var`. It has no `gh`, its shell no
+  network and, from your environment, only what the CLI needs to start (paths, locale, proxy and certificate
+  settings). An allowed folder is a real directory that neither holds the home nor touches a credential path. Claude:
   its own sandbox, with the shell as its only file tool. Codex, Linux only: bubblewrap around the CLI, and a permission
   profile that hides its login from its shell. agy reads files inside its own process, so it is never picked (nor by
   `pick --confine`). Web tools still work unless `--web off`, so add that where the files read must not be sent anywhere.
