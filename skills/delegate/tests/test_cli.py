@@ -569,6 +569,12 @@ class Tokens(unittest.TestCase):
         self.assertNotIn("needs a login", out)
         self.assertIn("Usable now: 2 of 2", out)
 
+    def test_agy_personal_is_left_out_on_a_mac_only(self):  # its login is in the Keychain, which the macOS box hides
+        for plat, left in (("darwin", True), ("linux", False)):
+            with unittest.mock.patch.object(sys, "platform", plat):
+                self.assertEqual(bool(cli.left_out("agy:personal", None, False, False, ())), left, plat)
+                self.assertEqual(bool(cli.left_out("agy-claude:personal", None, False, False, ())), left, plat)
+
     def test_unmade_home_of_another_persons_account_is_left_out(self):
         self.profile = "personal"
         self.rs = [row("agy:personal2", "not set up (no agy login for this account)"),
@@ -611,6 +617,9 @@ class Pick(unittest.TestCase):
     def setUp(self):
         self.saved = b.rows, b.caller, cli.shared_ok, b.machine_profile, cli.slot_held, b.spare_possible
         self.addCleanup(setattr, b, "load_cache", b.load_cache)
+        patch = unittest.mock.patch.object(sys, "platform", "linux")  # the picks assume Linux (on a Mac agy:personal is left out)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.cache = {"claude:personal2": {"at": 0, "pools": []}}  # read before
         b.load_cache = lambda: self.cache
         b.machine_profile = lambda: "personal"
