@@ -192,12 +192,12 @@ check "claude confined: no Read, Grep or Glob" "$log" '^WebFetch WebSearch Bash$
 check "claude confined: the home is unreadable" "$log" "\"denyRead\": \\[[^]]*\"($above)\""
 check "claude confined: the temp dirs are unreadable" "$log" '"denyRead": \[.*"(/private)?/tmp"'
 check "claude confined: the run and allowed folders are readable" "$log" "\"allowRead\": \\[\"$repo\", .*\"$art\""
-check "claude confined: only the run's folders and the allowed one are writable" "$log" "\"allowWrite\": \\[\"$repo\", \"[^\"]*tmp\", \"$repo/.git\", \"$art/new\"\\]"
+check "claude confined: only the run's folders and the allowed one are writable" "$log" "\"allowWrite\": \\[\"$repo\", \"[^\"]*tmp\", \"$repo/.git\", \"$art/new\"(, \"/private/tmp/dl-[A-Za-z0-9]+\")?\\]"
 check "claude confined: no network for the shell" "$log" '"allowedDomains": \[\]'
 check "claude confined: no gh" "$STUB_LOG.claude.spool" '^nospool$'
 check "claude confined: none of the caller's secrets in its environment" "$STUB_LOG.claude.env" '^HOME=' 'canary-env'
 check "claude confined: a file named as @path in the prompt is not attached" "$STUB_LOG.claude.env" '^CLAUDE_CODE_DISABLE_FILE_MENTIONS=1$'
-check "claude confined: its command output files are in a folder the shell may read" "$STUB_LOG.claude.env" "^CLAUDE_CODE_TMPDIR=.*\.tmp\$"
+check "claude confined: its command output files are in a folder the shell may read" "$STUB_LOG.claude.env" "^CLAUDE_CODE_TMPDIR=(.*\.tmp|/private/tmp/dl-[A-Za-z0-9]+)\$"
 check "claude confined: no attachments at all" "$STUB_LOG.claude.env" '^CLAUDE_CODE_DISABLE_ATTACHMENTS=1$'
 run "${c[@]}" -- codex:work
 if [[ $(uname -s) == Darwin ]]; then

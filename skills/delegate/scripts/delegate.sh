@@ -431,6 +431,13 @@ $prompt"
         hid=$(python3 -I "$here/confine.py" hidden "$HOME") || install_fault "confine.py could not list what to hide"
         nowrite=$(python3 -I "$here/confine.py" shared "$HOME") || install_fault "confine.py could not list what to deny"
         more_read=$ctmp$'\n'$(realpath -- "$(command -v claude)")$'\n'$allow_read$'\n'$allow_write more_write=$allow_write
+        # On macOS the shell's $TMPDIR and the file claude tracks its directory in are under CLAUDE_CODE_TMPDIR only when
+        # that path is short enough for a socket (the run's folder is not), else under the shared folder denied below.
+        if [[ $(uname -s) == Darwin && -z ${stmp:-} ]]; then
+          stmp=$(mktemp -d /private/tmp/dl-XXXXXX) || install_fault "no short temp folder for a confined run"
+          trap 'rm -r -f "$stmp" || true' EXIT  # a confined run is fenced: no other EXIT trap is set
+        fi
+        [[ -z ${stmp:-} ]] || more_read+=$'\n'$stmp more_write+=$'\n'$stmp
       fi
       rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d)" "Read(/$d/**)"); done  # the Read tool too, not only the shell
       # Package registries and download hosts only (not github.com: it takes pushes), so builds and tests can fetch their
@@ -469,10 +476,9 @@ print(json.dumps({**(fence or {"disableAllHooks": True}), "sandbox": {"enabled":
       # claude itself reads a file named as @path in the prompt, outside the shell's sandbox, and hands the model its
       # text: a confined run's prompt names files only for the shell to open.
       # Its shell writes each command's output to a file under claude's temp folder, /tmp by default: hidden here, so on
-      # macOS even cat failed on its own stdout. The run's scratch folder is one the shell may read. CLAUDE_TMPDIR is the
-      # sandbox's $TMPDIR, the shared temp folder (denied there) unless told.
+      # macOS even cat failed on its own stdout. The run's scratch folder (the short one on macOS) is one the shell may read.
       [[ -z $confine ]] || cenv+=(CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_DISABLE_ATTACHMENTS=1
-                                  CLAUDE_CODE_TMPDIR="$ctmp" CLAUDE_TMPDIR="$ctmp")
+                                  CLAUDE_CODE_TMPDIR="${stmp:-$ctmp}")
       netnote="The shell reaches only package registries and download hosts (pypi, npm, Go, crates, Maven, GitHub's raw and archive hosts): any other host fails, so say so rather than skip it."
       [[ -z $fenced ]] || netnote="The shell has no network: a build that needs to download something fails, so say so rather than skip it."
       cprompt="$(snapnote "$ctmp" "$ghnote" "$netnote")
