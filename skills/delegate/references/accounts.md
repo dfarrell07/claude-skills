@@ -144,7 +144,8 @@ never renamed or dropped.
   accounts`, and `accounts` is the `advice` list below.
 - `advice --json`: `{now, accounts, resets, anchor}`; each account has `target verdict pace room_min pace_with_resets
   reset_extra_pct clicks pair reason runs_now urgency next_reset long_prompts prefer_kind week_days_left read_age_s`.
-- `pick` and `run` print their usage to stderr with exit 2 when `--kind` is missing or a flag is bad (also with
-  `--help`). The usage names `usage: delegate pick` and `--content`; a scheduler may match on those words.
+- `pick --help`, and `run --help`, print their usage to stderr with exit 2 (so does a bad flag). The usage names
+  `usage: delegate pick` (or `run`) and `--content`; a scheduler may match on those words. With `--kind` missing, only
+  `pick` prints usage; `run` prints `delegate: --kind is required`.
 - `pick` takes no `--target` or `--diverse`, and delegate reads no `DELEGATE_SCHEDULED`; the scheduler passes the
   account it picked to `agent-start` itself.

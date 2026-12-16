@@ -2223,8 +2223,8 @@ class Advice(unittest.TestCase):
         self.assertLessEqual(self.ADVICE_ACCOUNT, set(a))
 
     def test_pick_and_run_usage_names_what_delegate_cron_matches_on(self):
-        """delegate-cron matches these words in the usage text, which `pick`/`run` print to stderr with exit 2 when
-        --kind is missing (also for --help)."""
+        """delegate-cron matches these words in the usage text, which `pick` and `run` print to stderr with exit 2
+        for --help and for a bad flag."""
         for sub in ("pick", "run"):
             for args in ((sub, "--help"), (sub, "--bogus")):
                 p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
