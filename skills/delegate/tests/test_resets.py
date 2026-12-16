@@ -114,6 +114,13 @@ class Store(unittest.TestCase):
                            capture_output=True, text=True, env={**os.environ, "DELEGATE_DEPTH": "1"})
         self.assertNotEqual(p.returncode, 0)
 
+    def test_a_reset_in_its_last_minutes_opens_no_lapse_and_credits_nothing(self):
+        near = [entry("weekly", exp=NOW + timedelta(minutes=10))]
+        self.assertIsNone(r.lapse_until(T, NOW, near))  # a run could outlast it: the same cutoff reset_extra uses
+        both = near + [entry("weekly", exp=NOW + timedelta(hours=5))]
+        self.assertEqual(r.lapse_until(T, NOW, both), NOW + timedelta(hours=5))
+        self.assertEqual(r.CREDIT_LAST, timedelta(minutes=30))
+
     def test_expired_entries_are_not_active_and_lapse_until_is_the_soonest(self):
         es = [entry("5h", exp=NOW - timedelta(hours=1)), entry("weekly", exp=NOW + timedelta(hours=30)),
               entry("5h", exp=NOW + timedelta(hours=100))]

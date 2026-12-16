@@ -103,11 +103,14 @@ def expired_notes(target, now, entries=None, days=14):
     return out
 
 
+CREDIT_LAST = timedelta(minutes=30)  # a reset this close to its expiry adds no credit and opens no lapse: a run could outlast it
+
+
 def lapse_until(target, now, entries=None):
-    """The soonest expiry of a declared reset of this target within RESET_LAPSE_HOURS, else None: until then the
-    account's windows are worth using down to the margin (shared_assess)."""
+    """The soonest expiry of a declared reset of this target within RESET_LAPSE_HOURS (and not in its last
+    CREDIT_LAST), else None: until then the account's windows are worth using down to the margin (shared_assess)."""
     for e in active(load() if entries is None else entries, target, now):
-        if e["expires"] - now <= timedelta(hours=RESET_LAPSE_HOURS):
+        if CREDIT_LAST < e["expires"] - now <= timedelta(hours=RESET_LAPSE_HOURS):
             return e["expires"]
     return None
 
