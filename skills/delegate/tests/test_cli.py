@@ -2199,6 +2199,40 @@ class Advice(unittest.TestCase):
             cli.cmd_pick(["--content", group, "--kind", "review", "--json", *args])
         return json.loads(out.getvalue())
 
+    # The schema delegate-cron and other schedulers read (docs: references/accounts.md, "JSON for schedulers"):
+    # keys may be added, never renamed or dropped.
+    PICK_RUN = {"action", "group", "kind", "target", "pair", "urgency", "long_prompts", "prefer_kind", "runs_now",
+                "reason", "tier", "room_min", "read_age_s", "baseline", "click", "content", "note", "accounts"}
+    PICK_SKIP = {"action", "group", "kind", "reason", "next_reset", "click", "content", "note", "accounts"}
+    ADVICE_ACCOUNT = {"target", "verdict", "pace", "room_min", "pace_with_resets", "reset_extra_pct", "clicks", "pair",
+                      "reason", "runs_now", "urgency", "next_reset", "long_prompts", "prefer_kind", "week_days_left",
+                      "read_age_s"}
+
+    def test_pick_json_keeps_the_keys_a_scheduler_reads(self):
+        rows = [self.week_row("codex:personal", "surge", 20, 2)]
+        run = self.pick_json(rows, [b.group_targets("personal")], group="personal")
+        self.assertEqual(run["action"], "run")
+        self.assertLessEqual(self.PICK_RUN, set(run))
+        skip = self.pick_json([], [b.group_targets("personal")], group="personal")
+        self.assertEqual(skip["action"], "skip")
+        self.assertLessEqual(self.PICK_SKIP, set(skip))
+        self.assertLessEqual(self.ADVICE_ACCOUNT, set(run["accounts"][0]))
+
+    def test_advice_account_keeps_the_keys_a_scheduler_reads(self):
+        a = cli.account_advice(self.week_row("codex:personal", "surge", 20, 2, "surge"), NOW)
+        self.assertLessEqual(self.ADVICE_ACCOUNT, set(a))
+
+    def test_pick_and_run_usage_names_what_delegate_cron_matches_on(self):
+        """delegate-cron matches these words in the usage text, which `pick`/`run` print to stderr with exit 2 when
+        --kind is missing (also for --help)."""
+        for sub in ("pick", "run"):
+            for args in ((sub, "--help"), (sub, "--bogus")):
+                p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
+                                   capture_output=True, text=True, cwd=tempfile.gettempdir())
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn(f"usage: delegate {sub}", p.stderr)
+                self.assertIn("--content", p.stderr)
+
     def test_pick_with_content_never_names_an_account_the_class_forbids(self):
         rows = [self.week_row("codex:personal", "surge", 20, 2), self.week_row("codex:work", "surge", 20, 2)]
         got = self.pick_json(rows, [b.group_targets("personal")], group="personal")
