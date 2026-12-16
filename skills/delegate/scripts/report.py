@@ -86,7 +86,12 @@ def collect(home, since):
          "growth": Counter(), "growth_tool": Counter(), "sub_models": Counter(), "sub_types": Counter(),
          "steered": 0, "refused": 0, "over200": 0.0, "sessions": [], "compact_unused": 0, "fork_large": 0,
          "idle": {n: {"turns": 0, "tokens": 0} for n, _ in IDLE}}
-    for path in glob.glob(os.path.join(home, "projects", "*", "**", "*.jsonl"), recursive=True):
+    counted = {}  # {id of a message whose usage is in the sums: the transcript it was counted from}
+    boundaries, unused = set(), set()  # compactions (a resumed transcript copies them): all, and those no turn used
+    # oldest first: a resumed or forked transcript copies messages and goes on being written, so the original,
+    # credited with them, is the one that stopped earlier
+    found = glob.glob(os.path.join(home, "projects", "*", "**", "*.jsonl"), recursive=True)
+    for _, path in sorted((os.stat(p).st_mtime_ns, p) for p in found):
         if os.path.getmtime(path) < since.timestamp():
             continue
         kind = "subagent" if f"{os.sep}subagents{os.sep}" in path else "main"
@@ -101,7 +106,7 @@ def collect(home, since):
                 s["sub_types"][m.get("agentType") or "?"] += 1
             except (OSError, ValueError):
                 pass
-        names, pending, compacted = {}, False, 0  # compacted: compactions no turn has used yet
+        names, pending, compacted = {}, False, None  # compacted: the compaction the next turn would use
         sess, last = {"session": os.path.basename(path)[:-len(".jsonl")], "start": None, "peak": 0, "turns": 0}, None
         had = False  # a turn with context so far, before the window too: a large first turn is a fork or resume
         for e, earlier in records(path, since, before=True):
@@ -123,12 +128,37 @@ def collect(home, since):
                 elif str(out.get("additionalContext", "")).startswith(STEERED) and out.get("updatedInput"):
                     s["steered"] += 1
             if e.get("type") == "system" and e.get("subtype") == "compact_boundary" and kind == "main":
-                s["compactions"] += 1
-                compacted += 1
+                key = e.get("uuid") or object()
+                if key not in boundaries:
+                    boundaries.add(key)
+                    unused.add(key)
+                    s["compactions"] += 1
+                # a copy's next turn may be the first to use it (the original stopped there); a used one supersedes
+                # whatever was pending
+                compacted = key if key in unused else None
             msg = e.get("message") or {}
             content = msg.get("content")
             if e.get("type") == "assistant":
-                u = msg.get("usage") or {}
+                if kind == "main":
+                    for b in content or []:
+                        if isinstance(b, dict) and b.get("type") == "tool_use":
+                            names[b.get("id")] = b.get("name")
+                            s["growth"]["model tool calls"] += len(json.dumps(b.get("input"))) / 4
+                        elif isinstance(b, dict) and b.get("type") in ("text", "thinking"):
+                            s["growth"]["model text"] += len(b.get("text") or b.get("thinking") or "") / 4
+                # one message is a record per content block, and is copied when a session resumes: count its use once
+                u, mid = msg.get("usage") or {}, msg.get("id")
+                if mid in counted:
+                    if kind == "main":  # this session still saw the turn: its peak, and what an idle gap starts from
+                        x = context(u)
+                        sess["peak"] = max(sess["peak"], x)
+                        if x:
+                            had, last = True, when(e) or last
+                        if x and counted[mid] != path:  # copied history: what led up to it was counted with the original
+                            pending, compacted = False, None
+                    continue
+                if mid:
+                    counted[mid] = path
                 c = cost(msg.get("model"), u)
                 s["spend"][kind] += c
                 s["turns"][kind] += 1
@@ -161,14 +191,8 @@ def collect(home, since):
                     pending = False
                 if compacted and x:
                     s["after_compact"].append(x)
-                    s["compact_unused"] += compacted - 1  # compacted again before any turn
-                    compacted = 0
-                for b in content or []:
-                    if isinstance(b, dict) and b.get("type") == "tool_use":
-                        names[b.get("id")] = b.get("name")
-                        s["growth"]["model tool calls"] += len(json.dumps(b.get("input"))) / 4
-                    elif isinstance(b, dict) and b.get("type") in ("text", "thinking"):
-                        s["growth"]["model text"] += len(b.get("text") or b.get("thinking") or "") / 4
+                    unused.discard(compacted)  # earlier ones, compacted over before any turn, stay unused
+                    compacted = None
             elif e.get("type") == "user" and kind == "main":
                 if isinstance(content, str):
                     s["growth"]["person, peer and hook text"] += len(content) / 4
@@ -188,9 +212,9 @@ def collect(home, since):
                         if not e.get("isMeta"):
                             pending = True
         if kind == "main":
-            s["compact_unused"] += compacted  # compacted, then never used again
             if sess["turns"]:
                 s["sessions"].append(sess)
+    s["compact_unused"] = len(unused)  # compacted, then never used
     return s
 
 
