@@ -2332,6 +2332,12 @@ class Advice(unittest.TestCase):
         self.assertEqual(self.pick_json(rows, [b.group_targets("internal")], group="internal")["target"], "codex:work")
         self.assertEqual(self.pick_json(rows[:1], [b.group_targets("internal")], group="internal")["action"], "skip")
 
+    def test_pick_with_web_off_never_names_an_account_that_cannot_switch_it_off(self):
+        rows = [self.week_row("agy:personal", "surge", 20, 2), self.week_row("codex:personal", "surge", 90, 2)]
+        self.assertEqual(self.pick_json(rows, [b.group_targets("open")])["target"], "agy:personal")
+        self.assertEqual(self.pick_json(rows, [b.group_targets("open")], "--web", "off")["target"], "codex:personal")
+        self.assertEqual(self.pick_json(rows[:1], [b.group_targets("open")], "--web", "off")["action"], "skip")
+
     def test_pick_baseline_takes_the_least_bad_account_and_skips_only_when_all_are_blocked(self):
         rows = [self.week_row("codex:personal", "hold", 80, 5), {**row("claude:work", "metered"), "pools": "no usage source"}]
         tiers = [["claude:work"], ["codex:personal"]]

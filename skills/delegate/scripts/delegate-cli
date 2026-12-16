@@ -2107,6 +2107,7 @@ def cmd_pick(argv):
     p.add_argument("--probe-shared", action="store_true")
     p.add_argument("--family")
     p.add_argument("--in-flight", action="append", default=[], metavar="TARGET=N")
+    p.add_argument("--web", choices=["on", "off"], help="off: only an account whose run can take `run --web off`")
     a = p.parse_args(argv)
     flying = {}
     for spec in a.in_flight:
@@ -2120,7 +2121,8 @@ def cmd_pick(argv):
     group = resolve_content(a.content)
     now = datetime.now(timezone.utc)
     skip_other = a.own_only
-    tiers = [[x for x in b.here(t) if x and not left_out(x, None, False, skip_other, ())
+    unfit = unfit_targets(a.web == "off", None)
+    tiers = [[x for x in b.here(t) if x and x not in unfit and not left_out(x, None, False, skip_other, ())
               and (not a.family or a.family in (b.TARGETS[x].tool, pair_of(x)))] for t in b.group_tiers(group)]
     anchor_here = any(b.ANCHOR in t for t in tiers)  # never asked for filler, and not even read unless a baseline needs it
     tiers = [[x for x in t if x != b.ANCHOR] for t in tiers]
