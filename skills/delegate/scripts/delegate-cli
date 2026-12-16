@@ -941,6 +941,10 @@ def cmd_run(a):
         die("--allow-read and --allow-write need --confine")
     allow_read = allowed_dirs("--allow-read", getattr(a, "allow_read", None))
     allow_write = allowed_dirs("--allow-write", getattr(a, "allow_write", None))
+    try:  # and together: none may sit inside a writable one
+        confine.check_allowed(os.path.expanduser("~"), [("r", x) for x in allow_read] + [("w", x) for x in allow_write])
+    except confine.ConfineError as e:
+        die(f"--confine: {e}")
     if asked_guard is not None:
         try:
             guard = fence.guard_dir(asked_guard)

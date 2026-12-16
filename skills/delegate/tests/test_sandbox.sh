@@ -34,6 +34,7 @@ run() {  # <env assignments...> -- <target>; runs delegate.sh inside the repo, a
   local -a e=(); while [[ $1 != -- ]]; do e+=("$1"); shift; done; shift
   rm -f "$STUB_LOG".*
   (cd "$repo" && env DELEGATE_TIMEOUT=30 ${e[@]+"${e[@]}"} bash "$root/skills/delegate/scripts/delegate.sh" "$1" "$tmp/prompt" "$tmp/out-$$" >/dev/null 2>&1) || true
+  cp "$tmp/out-$$" "$tmp/answered" 2>/dev/null || : >"$tmp/answered"
   rm -f "$tmp/out-$$" "$tmp/out-$$.err"; rm -r -f "$tmp/out-$$.tmp"
 }
 
@@ -174,9 +175,11 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"%s.bwrap"\nwhile [ $# -gt 0 ] && [ "$
 cp "$tmp/bin/claude" "$tmp/claude.stub"; cp "$tmp/bin/codex" "$tmp/codex.stub"
 for t in claude codex; do
   printf '%s\n' '#!/usr/bin/env bash' "log='$STUB_LOG.$t'" 'printf "%s\n" "$@" >"$log"' \
-    'printf "%s\n" "${DELEGATE_GH_SPOOL-nospool}" >"$log.spool"' 'env >"$log.env"' 'echo "VERDICT: ok"' >"$tmp/bin/$t"
+    'printf "%s\n" "${DELEGATE_GH_SPOOL-nospool}" >"$log.spool"' 'env >"$log.env"' 'echo "VERDICT: ok"' \
+    'while [ $# -gt 0 ]; do [ "$1" = -o ] && echo "VERDICT: ok" >"$2"; shift; done' >"$tmp/bin/$t"
 done
-c=(AWS_SECRET_ACCESS_KEY=canary-env SOME_SERVICE_TOKEN=canary-env DELEGATE_SNAPSHOT="$repo" DELEGATE_CONFINE=1 DELEGATE_ALLOW_READ="$art" DELEGATE_ALLOW_WRITE="$art/new")
+c=(AWS_SECRET_ACCESS_KEY=canary-env SOME_SERVICE_TOKEN=canary-env 'odd-name=canary-env' 'BASH_FUNC_odd%%=() { : canary-env; }'
+  DELEGATE_SNAPSHOT="$repo" DELEGATE_CONFINE=1 DELEGATE_ALLOW_READ="$art" DELEGATE_ALLOW_WRITE="$art/new")
 # (the test home sits under a hidden tree: hiding any parent of it hides it)
 above=$(python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]).resolve(); print("|".join(map(str, [p, *p.parents][:-1])))' "$tmp/home")
 run "${c[@]}" -- claude:personal
@@ -192,6 +195,7 @@ check "claude confined: no network for the shell" "$log" '"allowedDomains": \[\]
 check "claude confined: no gh" "$STUB_LOG.claude.spool" '^nospool$'
 check "claude confined: none of the caller's secrets in its environment" "$STUB_LOG.claude.env" '^HOME=' 'canary-env'
 check "claude confined: a file named as @path in the prompt is not attached" "$STUB_LOG.claude.env" '^CLAUDE_CODE_DISABLE_FILE_MENTIONS=1$'
+check "claude confined: its command output files are in a folder the shell may read" "$STUB_LOG.claude.env" "^CLAUDE_CODE_TMPDIR=.*\.tmp\$"
 check "claude confined: no attachments at all" "$STUB_LOG.claude.env" '^CLAUDE_CODE_DISABLE_ATTACHMENTS=1$'
 run "${c[@]}" -- codex:work
 if [[ $(uname -s) == Darwin ]]; then
@@ -202,6 +206,7 @@ else
   check "codex confined: a permission profile, not a sandbox mode" "$log" '^default_permissions="delegate_confined"$' '^--sandbox'
   check "codex confined: its login is unreadable to its shell" "$log" "^permissions.delegate_confined.filesystem=.*\"$tmp/home/.codex\"=\"deny\""
   check "codex confined: it writes the answer in a folder of its own" "$log" '\.ans/answer$'
+  check "codex confined: the answer reaches the caller" "$tmp/answered" '^VERDICT: ok$'
   check "codex confined: that folder is closed to its shell" "$log" '^permissions.delegate_confined.filesystem=.*\.ans"="deny"'
   check "codex confined: none of the user's config" "$log" '^--ignore-user-config$'
   check "codex confined: none of the user's rules" "$log" '^--ignore-rules$'
