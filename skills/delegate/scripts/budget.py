@@ -1091,13 +1091,19 @@ def money(x):
     return f"${x:,.0f}" if abs(x - round(x)) < 0.005 else f"${x:,.2f}"
 
 
-def recorded(target, now):
+def recorded_entry(target, now):
+    """The stored figure recorded() judges, or None."""
+    return (pool_entry(now) if target in WORK_TARGETS else None) or load_used().get(target)
+
+
+def recorded(target, now, entry=None):
     """(verdict, R or None, reason) from the owner's figure, or None without one for the running month. Judged as of
     when it was taken: time passing must not clear an account other sessions may still be spending. A figure only
     holds an account back: on pace, it ranks like no figure at all, so an old one can't promote the account. A fresh
-    weekly or monthly figure showing the period well under-used promotes it ("ok", RECORDED_FRESH_H)."""
+    weekly or monthly figure showing the period well under-used promotes it ("ok", RECORDED_FRESH_H). `entry`: a
+    caller's own recorded_entry(), so that what it says about the figure is about the one judged."""
     try:
-        e = (pool_entry(now) if target in WORK_TARGETS else None) or load_used()[target]
+        e = entry or recorded_entry(target, now)
         used = int(e["used"])
         at = datetime.fromtimestamp(e["at"], timezone.utc)
         reset = datetime.fromtimestamp(e["reset"], timezone.utc)
@@ -1113,8 +1119,9 @@ def recorded(target, now):
     how = f"read by {src}" if src else "recorded figure"
     fix = "its last successful read was that long ago" if src else "refresh it with `delegate used`"
     dollars = ""
-    if target in WORK_TARGETS and isinstance(e.get("spent"), (int, float)) and isinstance(e.get("budget"), (int, float)):
-        split = ", ".join(f"{k} {money(e[k])}" for k in ("claude", "codex") if isinstance(e.get(k), (int, float)))
+    finite = lambda k: isinstance(e.get(k), (int, float)) and math.isfinite(e[k])  # noqa: E731 - a hand-edited file
+    if target in WORK_TARGETS and finite("spent") and finite("budget"):
+        split = ", ".join(f"{k} {money(e[k])}" for k in ("claude", "codex") if finite(k))
         dollars = f" ({money(e['spent'])} of {money(e['budget'])}{f'; {split}' if split else ''})"
     why = (f"{what} {used}% used{dollars} as of {at.astimezone():%m-%d}, resets in {until(reset, now)} ({how}"
            f"{f', {age.days}d old: {fix}' if old else ''})")
