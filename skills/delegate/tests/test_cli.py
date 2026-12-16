@@ -581,11 +581,11 @@ class Tokens(unittest.TestCase):
         accounts = [dict(row("claude:personal"), pools=[week])]
         weekly = {"tier": "plan-x", "first": t0 - 5 * 86400, "last_5h": None, "obs": 9}
         out = render.render(accounts, [], now, "test", "claude:personal", b, facts={"claude:personal": weekly})
-        self.assertIn("none seen in 9 readings over 5 days: weekly limit only (plan: plan-x)", out)
+        self.assertIn("none seen in 9 readings of use over 5 days: weekly limit only (plan: plan-x)", out)
         for name in ("Ultra", "Max 20x", "Pro"):  # no table of plan names to go stale
             self.assertNotIn(name, out)
         few = dict(weekly, obs=2)  # time alone proves nothing: a window that is not open is not reported
-        self.assertIn("none seen in 2 readings so far", render.five_hour_note(few, now))
+        self.assertIn("none seen in 2 readings of use so far", render.five_hour_note(few, now))
         young = dict(weekly, first=t0 - 3600)
         self.assertIn("so far", render.five_hour_note(young, now))
         seen = dict(weekly, last_5h=t0 - 86400, obs=0)
@@ -603,6 +603,7 @@ class Tokens(unittest.TestCase):
         now = datetime.now(timezone.utc)
         week = b.Pool("week", 90, b.WEEK, now + timedelta(days=3))
         h5 = b.Pool("session 5h", 90, b.H5, now + timedelta(hours=2))
+        used_more = b.Pool("week", 85, b.WEEK, now + timedelta(days=3))  # the week moved: the account was used
         asked = []
         def status(t):
             asked.append(t)
@@ -613,17 +614,20 @@ class Tokens(unittest.TestCase):
         got = real_plan_facts(acc(0, h5, week), path, status, t0, b=b)
         self.assertEqual(got["claude:personal"]["tier"], "id-l")
         self.assertEqual(got["claude:personal"]["first"], t0)  # watched from now: nothing is invented from the past
-        self.assertEqual(got["claude:personal"]["obs"], 1)
+        self.assertEqual(got["claude:personal"]["obs"], 0)  # the first reading is only a baseline
         self.assertEqual(got["claude:personal2"]["last_5h"], t0)
         again = real_plan_facts(acc(0, h5, week), path, status, t0 + 60, b=b)  # the same reading is not counted twice
-        self.assertEqual(again["claude:personal"]["obs"], 1)
+        self.assertEqual(again["claude:personal"]["obs"], 0)
         self.assertEqual(len(asked), 2)  # a weekly read, not one per run
-        more = real_plan_facts(acc(0, h5, week), path, status, t0 + 3600, b=b)
-        self.assertEqual(more["claude:personal"]["obs"], 2)
+        idle = real_plan_facts(acc(0, h5, week), path, status, t0 + 3600, b=b)
+        self.assertEqual(idle["claude:personal"]["obs"], 0)  # an unused account proves nothing about its limits
+        rows = [dict(row("claude:personal"), pools=[used_more], age=0), dict(row("claude:personal2"), pools=[h5, week], age=0)]
+        more = real_plan_facts(rows, path, status, t0 + 7200, b=b)
+        self.assertEqual(more["claude:personal"]["obs"], 1)
         later = real_plan_facts(acc(0, h5, week), path, status, t0 + 8 * 86400, b=b)
         self.assertEqual(len(asked), 4)  # a week-old read is taken again
         self.assertEqual(later["claude:personal2"]["last_5h"], t0 + 8 * 86400)
-        keep = real_plan_facts(acc(0, week), path, lambda t: None, t0 + 16 * 86400, b=b)  # a failed read keeps the id
+        keep = real_plan_facts(acc(0, used_more), path, lambda t: None, t0 + 16 * 86400, b=b)  # a failed read keeps the id
         self.assertEqual(keep["claude:personal"]["tier"], "id-l")
         self.assertEqual(keep["claude:personal2"]["obs"], 1)  # and a missing window counts only after the last one
         fresh = os.path.join(d, "new.json")
@@ -635,6 +639,12 @@ class Tokens(unittest.TestCase):
             with open(path, "w") as f:
                 f.write(text)
             self.assertIn("claude:personal", real_plan_facts(acc(0, week), path, status, t0, b=b))
+        for junk in ("Infinity", "NaN", "1e400", "-5"):  # json.load accepts these: none may crash or print a negative count
+            with open(path, "w") as f:
+                f.write('{"claude:personal": {"obs": %s, "first": %s, "last_5h": %s, "used": %s}}' % (junk, junk, junk, junk))
+            got = real_plan_facts(acc(0, week), path, status, t0, b=b)["claude:personal"]
+            self.assertGreaterEqual(got["obs"], 0)
+        self.assertIn("1 reading of use so far", render.five_hour_note({"first": t0, "obs": 1}, now))
 
     def test_missing_work_login_on_a_personal_machine_is_not_listed(self):
         self.rs = [row("claude:personal"), row("codex:work", "logged out: run login"),
