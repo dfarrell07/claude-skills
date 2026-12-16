@@ -343,6 +343,8 @@ def assess(pools, now, orchestrator=False, floor=None, surging=False):
     blocked, near, worst = [], [], None
     for p in map(lambda p: fresh(p, now), pools):
         if p.reset is None:
+            if p.left <= 0:  # empty with no time to wait for: it outlasts every pool that has one
+                blocked.append((datetime.max.replace(tzinfo=timezone.utc), f"{p.name} empty, no reset time reported"))
             continue
         if is_short(p, pools):
             low = max(floor, FLOOR_5H) if p.window > H5 else floor  # a surge lowers only 5h: one run is much of a day
@@ -392,6 +394,8 @@ def shared_assess(pools, now, reset_lapse=None, reset_extra=0.0):
             if is_short(p, pools) and (p.reset is None or p.left < SHARED_LAPSE_KEEP_5H):
                 return "blocked", None, f"shared lapse: {p.name} {100 - p.left:.0f}% used, keeping {SHARED_LAPSE_KEEP_5H}% left"
         for w in [*opus, *(w for w in weeks if w.model is not None)]:  # a model's own week that does not lapse keeps its caps
+            if w.reset is None and w.left <= 0:
+                return "blocked", None, f"shared lapse: {w.name} empty, no reset time reported"
             if w.reset is not None and w.reset - now > timedelta(hours=SHARED_LAPSE_HOURS) and (
                     (w.model == "opus" and week_lapses) or 100 - w.left > min(max(total_line(week_x(w, now), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)):
                 return "blocked", None, f"shared lapse: {w.name} does not lapse and is {100 - w.left:.0f}% used"
@@ -487,7 +491,9 @@ def routed(tool, pool, family="gemini"):
 def kicks(tool, pools, now, shared=False, family="gemini"):
     """agy weekly pools that delegate uses and whose first-use clock hasn't started. Never another person's: when
     their week starts is theirs."""
-    return tool == "agy" and not shared and any(p.window > H5 and routed(tool, p, family) and unstarted(p, now) for p in pools)
+    mine = [fresh(p, now) for p in pools if routed(tool, p, family)]
+    return (tool == "agy" and not shared and not any(p.left <= 0 for p in mine)  # spent: the request would fail
+            and any(p.window > H5 and unstarted(p, now) for p in mine))
 
 
 # ---- collectors (one per CLI; return [Pool] or a status string) ----
@@ -744,6 +750,8 @@ def parse_agy(out, account="personal", now=None):
                 reset = datetime.fromisoformat(f[3].strip().replace("Z", "+00:00"))
             elif left >= 100:  # agy leaves the time blank until the window's first use: a full, unstarted pool
                 reset = (now or datetime.now(timezone.utc)) + window
+            elif left <= 0:
+                reset = None  # spent, with no time to wait for: assess() blocks on it
             else:
                 continue  # no reset time and not full: nothing to pace on, and an unknown pool must not read as room
             pools.append(Pool(f"{group} {label}", left, window, reset))
@@ -1309,8 +1317,8 @@ def judge_reading(target, pools, now, own=None, learned=None):
             return pools, None, ""
         return recorded(target, now) or ("metered", None, pools)
     mine = [p for p in pools if routed(t.tool, p, t.family)]
-    if not mine and t.tool == "agy" and t.family != "gemini":  # judged only by those pools: none read, no run
-        return "no Claude/GPT pool reported", None, ""
+    if not mine and t.tool == "agy":  # judged only by those pools: none read, no run
+        return f"no {'Claude/GPT' if t.family == 'claude' else 'Gemini'} pool reported", None, ""
     if t.shared or t.other:  # another person's account: owner first, whatever the tool; it never surges
         JUDGED.reset_lapse = reset_lapse(target, now)
         verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, JUDGED.reset_lapse, reset_extra(target, now))

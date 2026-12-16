@@ -189,6 +189,7 @@ class Tokens(unittest.TestCase):
         gem5 = b.Pool("Gemini 5h", 0, b.H5, now + timedelta(hours=4))
         self.assertFalse(render.spend_blocked(gw, [cg, gw], now, b))
         self.assertTrue(render.spend_blocked(gw, [gem5, gw], now, b))
+        self.assertTrue(render.spend_blocked(gw, [b.Pool("Gemini 5h", 0, b.H5, None), gw], now, b))  # spent, no time given
         # Claude's own names differ ("session 5h", "week"): the 5h at its floor still caps the week
         cw, c5 = b.Pool("week", 42, b.WEEK, now + timedelta(hours=1)), b.Pool("session 5h", 0, b.H5, now + timedelta(hours=4))
         self.assertTrue(render.spend_blocked(cw, [c5, cw], now, b))

@@ -239,9 +239,9 @@ def spend_blocked(p, pools, now, b):
         q = b.fresh(q, now)
         if p.model is None and q.model is None and group(q) != group(p):
             continue  # another family's pool (agy draws on each separately)
-        if (q.model in (None, p.model) and q.window < p.window and q.reset is not None and b.is_short(q, pools)
+        if (q.model in (None, p.model) and q.window < p.window and b.is_short(q, pools)
                 and q.left <= min(b.FLOOR_5H, b.SURGE_KEEP_5H, b.SHARED_LAPSE_KEEP_5H)  # the lowest floor any policy uses
-                and q.reset >= p.reset):
+                and (q.left <= 0 if q.reset is None else q.reset >= p.reset)):
             return True
     return False
 

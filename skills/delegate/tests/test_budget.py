@@ -135,6 +135,14 @@ class Assess(unittest.TestCase):
         self.assertEqual(b.assess([week(30, b.WEEK / 2)], NOW, orchestrator=True)[0], "hold")  # R 0.95
         self.assertEqual(b.assess([week(10, 2 * H)], NOW, orchestrator=True)[0], "ok")  # ends near zero
 
+    def test_an_empty_pool_with_no_reset_time_blocks(self):
+        for spent in (b.Pool("week", 0, b.WEEK, None), b.Pool("5h", 0, b.H5, None)):
+            verdict, r, why = b.assess([week(90, b.WEEK), spent], NOW)
+            self.assertEqual((verdict, r), ("blocked", None), spent.name)
+            self.assertIn("no reset time", why)
+        # a later reset is the pool that frees up last; an unknown one outlasts it
+        self.assertIn("no reset time", b.assess([week(0, 2 * H), b.Pool("other", 0, b.WEEK, None)], NOW)[2])
+
 
 class Shared(unittest.TestCase):
     """Another person's account: totals only, owner idle, inside a share of the week that opens early."""
@@ -175,6 +183,16 @@ class Shared(unittest.TestCase):
     def test_a_model_only_window_is_not_the_account(self):
         opus = b.Pool("week opus", 5, b.WEEK, NOW + b.WEEK - H, "opus")
         self.assertEqual(b.shared_assess([week(99.8, b.WEEK - H), opus], NOW)[0], "spare")
+
+    def test_a_reading_without_the_targets_own_pools_is_not_room(self):
+        other = [b.Pool("Claude/GPT week", 0, b.WEEK, None)]
+        self.assertEqual(b.judge("agy:personal", other, NOW)[0], "no Gemini pool reported")
+
+    def test_a_spent_opus_window_with_no_reset_time_blocks_a_lapse(self):
+        opus = b.Pool("week opus", 0, b.WEEK, None, "opus")
+        verdict, _, why = b.shared_assess([week(80, 24 * H), opus], NOW)
+        self.assertEqual(verdict, "blocked")
+        self.assertIn("week opus", why)
 
     def test_the_sonnet_window_counts_since_shared_runs_use_sonnet(self):
         sonnet = b.Pool("week sonnet", 50, b.WEEK, NOW + b.WEEK - H, "sonnet")
@@ -872,6 +890,7 @@ class Parsers(unittest.TestCase):
         self.assertTrue(b.kicks("agy", [gem], NOW))
         self.assertFalse(b.kicks("codex", [gem], NOW))
         self.assertFalse(b.kicks("agy", [b.Pool("Gemini 5h", 100, b.H5, NOW + b.H5)], NOW))  # weekly only
+        self.assertFalse(b.kicks("agy", [gem, b.Pool("Gemini 5h", 0, b.H5, None)], NOW))  # spent: the request would fail
 
     def test_agy_blank_reset_is_an_unstarted_pool(self):
         pools = b.parse_agy(fixture("agy-usage-blank.tsv"), now=NOW)  # agy prints no time until a window's first use
@@ -882,6 +901,8 @@ class Parsers(unittest.TestCase):
         self.assertEqual(full.reset, NOW + b.WEEK)
         mixed = b.parse_agy("A\tWeekly Limit Remaining\t40%\t\nB\tWeekly Limit Remaining\t100%\t\n", now=NOW)
         self.assertEqual([p.name for p in mixed], ["B week"])  # partly used with no time: skipped, never read as room
+        spent = b.parse_agy("A\tFive Hour Limit Remaining\t0%\t\nB\tWeekly Limit Remaining\t100%\t\n", now=NOW)
+        self.assertEqual(b.assess(spent, NOW)[0], "blocked")  # nothing left with no time is still nothing left
 
     def test_agy_logged_out(self):
         with unittest.mock.patch.object(b.sys, "platform", "linux"):  # a Mac adds the file token store (tested below)
