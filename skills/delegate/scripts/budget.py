@@ -1144,16 +1144,13 @@ def reset_lapse(target, now):
         return None
 
 
-RESET_CREDIT_LAST = timedelta(minutes=30)  # a reset this close to its expiry adds no credit: a run could outlast it
-
-
 def reset_extra(target, now):
     """Percent of a week the declared resets of another person's account that expire inside the lapse term (and not in
     its last minutes) refill, 0 with none or on a failure. Resets beyond the term are not the owner's agreed lapse."""
     try:
         import resets
         near = [e for e in resets.active(resets.load(), target, now)
-                if RESET_CREDIT_LAST < e["expires"] - now <= timedelta(hours=resets.RESET_LAPSE_HOURS)]
+                if resets.CREDIT_LAST < e["expires"] - now <= timedelta(hours=resets.RESET_LAPSE_HOURS)]
         return resets.extra_pct(target, now, near) if near else 0.0
     except Exception:  # noqa: BLE001 - resets are optional
         return 0.0
