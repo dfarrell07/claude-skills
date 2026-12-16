@@ -348,6 +348,18 @@ class WorkTierLimit(unittest.TestCase):
         self.assertEqual(run("--work-allow", "claude:work", "sonnet", "haiku"), "haiku")
         self.assertEqual(run("--work-allow", "codex:work", "gpt-6.2-astra"), "")
 
+    def test_a_limit_that_cannot_be_read_is_a_failure_not_no_limit(self):
+        # delegate.sh takes exit 0 with nothing printed to mean "no limit"
+        code = ("import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); import budget\n"
+                "def boom(*a): raise ValueError('unreadable')\n"
+                "budget.work_tier_cap = boom\n"
+                "runpy.run_path(sys.path[0] + '/models.py', run_name='__main__')\n")
+        for argv in (["--work-cap", "claude:work"], ["--work-allow", "claude:work", "haiku"]):
+            p = subprocess.run([sys.executable, "-c", code, SCRIPTS, *argv], capture_output=True, text=True,
+                               env={**os.environ, "HOME": self.d})
+            self.assertNotEqual(p.returncode, 0, argv)
+            self.assertIn("unreadable", p.stderr)
+
 
 class OneAgyListing(unittest.TestCase):
     def test_agy_and_agy_claude_share_one_listing_per_process_even_a_failed_one(self):

@@ -44,9 +44,56 @@ REPO_FLAGS = {"-R", "--repo"}
 # Flags that open a browser or edit: `-w`, alone or inside a cluster such as `-cw`.
 REFUSED_FLAGS = {"--web", "--comment", "--edit", "--editor"}
 CLUSTER_W = re.compile(r"-[A-Za-z]*w[A-Za-z]*(=.*)?")
-# jq (`--jq`, `-q`, alone or in a cluster) can read the broker's environment (`$ENV`, `env`) and its input files.
-JQ_FLAG = re.compile(r"--jq(=.*)?|-[A-Za-z]*q.*")
-JQ_ENV = re.compile(r"\$ENV|(?<![\w-])(env|inputs?|input_filename|\$__prog_args)(?![\w-])")
+# A jq program can read the broker's environment (`$ENV`, `env`) and its input files. A minus beside the word is jq's
+# own (`-env`, `env-1`), and jq's error message then quotes the object.
+JQ_ENV = re.compile(r"\$ENV|(?<!\w)(env|inputs?|input_filename|\$__prog_args)(?!\w)")
+
+
+def jq_programs(argv):
+    """The jq programs a call carries: `--jq X`, `--jq=X`, and `-q` in any spelling pflag takes (`-q X`, `-qX`, `-q=X`,
+    last or first in a cluster)."""
+    for i, a in enumerate(argv[1:], 1):
+        after = argv[i + 1] if i + 1 < len(argv) else ""
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name == "--jq":
+                yield val if eq else after
+        elif a.startswith("-"):
+            for j in range(1, len(a)):
+                if a[j] == "q":
+                    yield a[j + 1:].removeprefix("=") or after
+
+
+def jq_code(program):
+    """`program` without the text of its string literals; interpolations `\\(...)` stay, as they are code. The whole
+    program when a comment or an unfinished string makes that unsure."""
+    out, depths, i, text = [], [], 0, False  # depths: open parentheses in each interpolation we are inside
+    while i < len(program):
+        c = program[i]
+        if text:
+            if c == "\\":
+                if program[i + 1:i + 2] == "(":
+                    depths.append(0)
+                    out.append("(")
+                    text = False
+                i += 2
+                continue
+            text = c != '"'
+        elif c == "#":
+            return program
+        elif c == '"':
+            out.append(" ")  # the words either side of a string stay two words
+            text = True
+        elif c == ")" and depths and not depths[-1]:
+            depths.pop()
+            out.append(")")
+            text = True
+        else:
+            if c in "()" and depths:
+                depths[-1] += 1 if c == "(" else -1
+            out.append(c)
+        i += 1
+    return program if text or depths else "".join(out)
 
 
 def check_api(argv):
@@ -94,7 +141,7 @@ def check(argv):
     cmd = argv[0]
     if cmd.startswith("-"):
         return "start with the gh command (pr, issue, run, api, ...), then its flags"
-    if any(JQ_FLAG.fullmatch(a) for a in argv[1:] if a.startswith("-")) and any(JQ_ENV.search(a) for a in argv[1:]):
+    if any(JQ_ENV.search(jq_code(p)) for p in jq_programs(argv)):
         return "jq's env and input functions are not available here"
     if cmd == "api":
         return check_api(argv)

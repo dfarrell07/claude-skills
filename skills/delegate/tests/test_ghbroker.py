@@ -44,12 +44,30 @@ class Check(unittest.TestCase):
                      ["api", "https://evil.example/x"], ["api", "x", "--unknown"], ["api", "x", "-fa=b"]):
             self.assertIsNotNone(ghbroker.check(argv), argv)
 
+    def test_jq_words_inside_a_string_are_text_but_an_interpolation_is_code(self):
+        view = ["pr", "view", "1", "--json", "title", "--jq"]
+        for program in ('.title | contains("user-input")', '.title == "env"', '{"inputs": .title}', '."env"',
+                        r'"\"env\" \\(env) \(.title)"', 'split("$ENV")'):
+            self.assertIsNone(ghbroker.check([*view, program]), program)
+        for program in (r'"\(env)"', r'"a\("b\(env.X)")"', r'"\((env))"', r'@sh "\(env)"', r'"\(")")\(env)"',
+                        r'"\\\(env)"', '"x" + env.X', '.a#"\nenv', '.a # "\n, env # "', '"open env', r'"\(env',
+                        '.["a"]|env', 'env"x"', '"x"env'):
+            self.assertIsNotNone(ghbroker.check([*view, program]), program)
+
     def test_jq_cannot_print_the_environment_or_read_files(self):
         for argv in (["api", "-q", "$ENV.GH_TOKEN", "rate_limit"], ["pr", "view", "1", "--json", "title", "--jq", "$ENV"],
                      ["api", "x", "--jq", "env"], ["api", "x", "--jq=inputs"], ["issue", "view", "1", "-q", "input_filename"]):
             self.assertIsNotNone(ghbroker.check(argv), argv)
         self.assertIsNone(ghbroker.check(["api", "x", "--jq", ".environment.name"]))
         self.assertIsNone(ghbroker.check(["search", "prs", "env"]))  # only a jq flag makes the word matter
+        view = ["pr", "view", "1", "--json", "number"]
+        # pflag takes the program glued to -q, alone or in a cluster; a minus before `env` is jq's, not part of a name
+        for flags in (["-qenv"], ["-qinputs"], ["-qinput"], ["-qinput_filename"], ["-q=env"], ["-cqenv"], ["-cq", "env"],
+                      ["--jq", "-env"], ["--jq=0-env"], ["-q", "env-1"], ["-q-env"]):
+            self.assertIsNotNone(ghbroker.check(view + flags), flags)
+        self.assertIsNotNone(ghbroker.check(["api", "x", "--jq", "-env"]))
+        for flags in (["-q.number"], ["-q", ".title"], ["--jq=.number"]):  # a name with env in it is not a program
+            self.assertIsNone(ghbroker.check(view + ["-R", "owner/dev-env"] + flags), flags)
 
     def test_a_flag_before_the_subcommand_cannot_hide_it(self):
         for argv in (["pr", "-b", "view", "comment", "5"], ["pr", "-t", "view", "merge", "1", "--squash"],
