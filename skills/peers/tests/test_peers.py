@@ -11,7 +11,12 @@ SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "script
 SCRIPT = os.path.join(SCRIPTS, "peers.py")
 
 
+HAS_PROC = os.path.isdir("/proc")  # without it (macOS) peers.py checks only that the pid runs, not when it started
+
+
 def start_of(pid):
+    if not HAS_PROC:
+        return "0"
     with open(f"/proc/{pid}/stat") as f:
         data = f.read()
     return data[data.rindex(")") + 2:].split()[19]
@@ -62,17 +67,19 @@ def main():
         out = run(home)
         assert out.returncode == 0, out.stderr
         names = sorted(line.split("\t")[0] for line in out.stdout.splitlines())
-        assert names == ["dup", "dup", "per2-live"], names
+        assert names == ["dup", "dup", "per2-live"] + ([] if HAS_PROC else ["reused"]), names
         assert "per2-live\t.claude-per2\t" in out.stdout, out.stdout
 
         assert "uds:" + sock + "\t/w" in out.stdout, out.stdout
         for name in ("reused", "nostart", "nosock", "nullsock", "boolpid", "dead"):
+            if name == "reused" and not HAS_PROC:
+                continue  # a recycled pid is told apart only by its /proc start time
             assert name not in out.stdout, name
         assert run(home, "bogus").returncode == 2
 
         out = run(home, config_dir=os.path.join(home, "custom"))
         rows = out.stdout.splitlines()
-        assert len(rows) == 4 and rows[0].split("\t")[:3] == ["custom", "custom", "x?y"], rows
+        assert len(rows) == (4 if HAS_PROC else 5) and rows[0].split("\t")[:3] == ["custom", "custom", "x?y"], rows
         srv.close()
     print("peers tests passed")
 
