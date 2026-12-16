@@ -141,7 +141,8 @@ never renamed or dropped.
 
 - `pick --json`, action `run`: `action group kind target pair urgency long_prompts prefer_kind runs_now reason tier
   room_min read_age_s baseline`. Action `skip`: `action group kind reason next_reset`. Both add `click content note
-  accounts`, and `accounts` is the `advice` list below.
+  accounts`. Each of its `accounts` has the `advice` account keys below plus `tier` and `in_flight`, and its
+  `runs_now` is net of the sessions in flight.
 - `advice --json`: `{now, accounts, resets, anchor, notes}`; each account has `target verdict pace room_min
   pace_with_resets reset_extra_pct clicks pair reason runs_now urgency next_reset long_prompts prefer_kind
   week_days_left read_age_s`. `notes` holds lines for the owner: work accounts held on a figure older than

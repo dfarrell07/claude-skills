@@ -41,7 +41,7 @@ RESET_LAST_H = knob("RESET_LAST_H", 1.5, 0.25, 12.0, "hours before a reset expir
 RESET_RAMP_DAYS = knob("RESET_RAMP_DAYS", 14, 2, 60,
     "your own account: a banked reset is mild urgency until this many days before it expires")
 RESET_LAPSE_HOURS = knob("RESET_LAPSE_HOURS", 36, 0, 36,
-    "another person's account: a reset expiring within this many hours is a lapse")
+    "another person's account: a reset expiring within this many hours (not in its last 30 min) is a lapse")
 
 
 def path():

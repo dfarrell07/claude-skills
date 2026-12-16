@@ -857,7 +857,7 @@ def from_json(v):
     if isinstance(v, str):
         return v
     return [Pool(p["name"], p["left"], timedelta(seconds=p["window"]),
-                 None if p["reset"] is None else datetime.fromtimestamp(p["reset"], timezone.utc), p["model"])
+                 None if not p.get("reset") else datetime.fromtimestamp(p["reset"], timezone.utc), p["model"])
             for p in v]
 
 
@@ -1238,6 +1238,9 @@ def read_feed(path, now):
     return {"spent": spent, "budget": budget, "split": split, "at": at, "reset": reset}
 
 
+JUDGED = threading.local()  # .reset_lapse: the declared reset's expiry this thread's last judge() of such an account used
+
+
 def reset_lapse(target, now):
     """When a declared usage reset of another person's account expires soon (resets.py), else None; never fails."""
     try:
@@ -1276,7 +1279,8 @@ def judge(target, pools, now, own=None, learned=None):
     if not mine and t.tool == "agy" and t.family != "gemini":  # judged only by those pools: none read, no run
         return "no Claude/GPT pool reported", None, ""
     if t.shared or t.other:  # another person's account: owner first, whatever the tool; it never surges
-        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, reset_lapse(target, now), reset_extra(target, now))
+        JUDGED.reset_lapse = reset_lapse(target, now)
+        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, JUDGED.reset_lapse, reset_extra(target, now))
         if verdict != "blocked" and target == own:  # the caller runs on the shared account: stricter rule wins
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why
