@@ -31,6 +31,7 @@ cli = importlib.util.module_from_spec(_spec)
 _loader.exec_module(cli)
 b = cli.b
 render = cli.render
+fence = cli.fence
 real_plan_facts = render.plan_facts
 
 
@@ -2983,11 +2984,69 @@ class Refusals(unittest.TestCase):
         self.assertEqual(p.returncode, 4, "the environment sets the class when no flag does")
         p = self.run_cli("run", "--content", "open", "--target", "codex:work", "--kind", "review", "--prompt", "x",
                          env={**env, "DELEGATE_CONTENT": "personal"})
-        self.assertNotEqual(p.returncode, 4, "the flag wins")
+        self.assertEqual(p.returncode, 4, "--content open does not loosen the session's class")
         p = self.run_cli("run", "--target", "codex:work", "--kind", "review", "--prompt", "x", env={**env, "DELEGATE_CONTENT": "persnal"})
         self.assertEqual(p.returncode, 2, "an unknown class is refused, not read as open")
         p = self.run_cli("run", "--content", "persnal", "--kind", "review", "--prompt", "x", env=env)
         self.assertEqual(p.returncode, 2)
+
+    def test_a_flag_cannot_replace_the_environments_class(self):
+        env = self.content_env()
+        for own, asked in (("personal", "internal"), ("internal", "personal")):
+            for args in (("run", "--content", asked, "--kind", "review", "--prompt", "x"),
+                         ("pick", "--content", asked, "--kind", "review")):
+                p = self.run_cli(*args, env={**env, "DELEGATE_CONTENT": own})
+                self.assertEqual(p.returncode, 4, (own, args, p.stderr))
+                self.assertIn(f"DELEGATE_CONTENT={own}", p.stderr)
+        p = self.run_cli("run", "--content", "personal", "--kind", "review", "--prompt", "x",
+                         env={**env, "DELEGATE_CONTENT": "personal"})
+        self.assertEqual(p.returncode, 3, p.stderr)  # the same class: routed as usual
+
+    def guard_project(self, hooks=None, deny=("Read(~/x)",)):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        os.makedirs(f"{d}/.claude")
+        entry = {"matcher": "Bash", "hooks": hooks or [{"type": "command", "command": "true"}]}
+        with open(f"{d}/.claude/settings.json", "w") as f:
+            json.dump({"hooks": {"PreToolUse": [entry]}, "permissions": {"deny": list(deny)}}, f)
+        return os.path.realpath(d)
+
+    def test_web_off_and_guard_refuse_what_cannot_be_confined(self):
+        env = self.content_env()
+        good = self.guard_project()
+        for args, code, say in (
+                (("--web", "off", "--target", "agy:personal"), 4, "agy has no hooks"),
+                (("--guard", good, "--target", "agy:personal2"), 4, "agy has no hooks"),
+                (("--guard", good, "--target", "codex:personal"), 4, "add --web off"),
+                (("--web", "off", "--in-place", "--write"), 2, "read-only runs"),
+                (("--guard", good, "--in-place", "--write"), 2, "read-only runs"),
+                (("--guard", "/nonexistent"), 2, "not a directory"),
+                (("--guard", ""), 2, "needs a directory"),
+                (("--guard", tempfile.gettempdir()), 2, "no readable PreToolUse hooks"),
+                (("--guard", self.guard_project([{"type": "prompt", "prompt": "x"}])), 2, "not a plain command")):
+            p = self.run_cli("run", *args, "--kind", "review", "--prompt", "x", env=env)
+            self.assertEqual(p.returncode, code, (args, p.stderr))
+            self.assertIn(say, p.stderr, args)
+        p = self.run_cli("run", "--guard", good, "--web", "off", "--kind", "review", "--prompt", "x", env=env)
+        self.assertEqual(p.returncode, 3, p.stderr)  # nothing set up here
+        self.assertIn("--web off/--guard", p.stderr)
+        self.assertNotIn("built-in subagent", p.stderr)
+
+    def test_a_guards_hooks_run_for_its_project_and_block_on_any_failure(self):
+        d = self.guard_project([{"type": "command", "command": 'test -d "${CLAUDE_PROJECT_DIR}/.claude" || exit 1',
+                                 "timeout": 7}])
+        out = fence.settings(d)
+        hook = out["hooks"]["PreToolUse"][0]["hooks"][0]
+        self.assertEqual((hook["timeout"], out["permissions"]), (7, {"deny": ["Read(~/x)"]}))
+        run = lambda c: subprocess.run(["sh", "-c", c], env={**os.environ, "CLAUDE_PROJECT_DIR": "/nonexistent"}).returncode
+        self.assertEqual(run(hook["command"]), 0, "the guard's project, not the child's")
+        for failing in ("exit 1", "exit 2", "no-such-command-zz", "sh -c 'kill -TERM $$'"):
+            self.assertEqual(run(fence.guarded(failing, d)), 2, failing)
+        self.assertEqual(run(fence.guarded("true # a trailing comment", d)), 0)
+        for bad in ('a b', "a'b", 'a$b', 'a;b'):
+            os.makedirs(f"{d}/{bad}")
+            with self.assertRaises(fence.FenceError, msg=bad):
+                fence.guard_dir(f"{d}/{bad}")
 
     def test_an_explicit_empty_class_is_unknown_not_open(self):
         env = self.content_env()
@@ -3421,6 +3480,17 @@ esac
         self.plan = {"chain": False, "targets": ["claude:personal"], "write": False, "workdir": self.tmp,
                      "keep_model": True, "group": "open"}
         self.slot = None
+
+    def test_web_off_and_the_guard_reach_delegate_sh_from_the_plan_alone(self):
+        with open(f"{self.tmp}/delegate.sh", "w") as f:
+            f.write('#!/bin/bash\nprintf "VERDICT: web=${DELEGATE_WEB-unset} guard=${DELEGATE_GUARD-unset}\\n" >"$3"\n')
+        inherited = {"DELEGATE_WEB": "off", "DELEGATE_GUARD": "/inherited"}
+        for plan, want in (({}, "web=unset guard=unset"), ({"web_off": True, "guard": "/g"}, "web=off guard=/g")):
+            self.plan.update(plan)
+            with unittest.mock.patch.dict(os.environ, inherited):
+                res = self.run_one("ok")
+            self.assertTrue(res["ok"], res)
+            self.assertIn(want, res["line"])
 
     def run_one(self, mode, target="claude:personal"):
         with unittest.mock.patch.dict(os.environ, {"FAKE_MODE": mode}):

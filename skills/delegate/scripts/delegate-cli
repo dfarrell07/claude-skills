@@ -22,6 +22,7 @@ if sys.version_info < (3, 10):  # before the modules below, which use 3.10 synta
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import budget as b  # noqa: E402
+import fence  # noqa: E402
 import models as mdl  # noqa: E402
 import limits  # noqa: E402
 import render  # noqa: E402
@@ -395,12 +396,23 @@ def spill_pick(group, now, exclude_agy, guessed, effort, kind, refused):
 
 
 def resolve_content(asked):
-    """-> the content class of a run: --content, else $DELEGATE_CONTENT, else open. It is the one routing rule left:
-    personal content never runs on a work account, internal content only on one (b.content_ok)."""
-    got = asked if asked is not None else (os.environ.get("DELEGATE_CONTENT") or "open")  # an explicit empty value is unknown
-    if got not in b.CONTENTS:
-        die(f"--content is one of {', '.join(b.CONTENTS)} (got {got!r})")
-    return got
+    """-> the content class of a run: $DELEGATE_CONTENT, else --content, else open. It is the one routing rule left:
+    personal content never runs on a work account, internal content only on one (b.content_ok). $DELEGATE_CONTENT is the
+    session's or agent's own setting, so a --content cannot weaken or change it (`open` leaves it standing)."""
+    own = os.environ.get("DELEGATE_CONTENT") or "open"
+    for got in (own, asked):  # an explicit empty --content is unknown
+        if got is not None and got not in b.CONTENTS:
+            die(f"--content is one of {', '.join(b.CONTENTS)} (got {got!r})")
+    if own == "open":
+        return asked or "open"
+    if asked not in (None, "open", own):
+        die(f"--content {asked} cannot replace this session's DELEGATE_CONTENT={own}", 4)
+    return own
+
+
+def unfit_targets(web_off, guard):
+    """-> the targets whose CLI cannot take a --web off or --guard run."""
+    return {t for t in b.TARGETS if fence.unfit(b.TARGETS[t].tool, web_off, guard)}
 
 
 def refuse_content(targets, content):
@@ -878,6 +890,18 @@ def cmd_run(a):
         die("--write needs --in-place: a snapshot is thrown away")
     a.tier, a.effort = kind_settings(a.kind, a.effort)
     a.group, auto = resolve_content(a.content), None  # a.group carries the content class from here on
+    if a.content == "open" and a.group != "open":
+        auto = f"DELEGATE_CONTENT={a.group} stands: --content open does not loosen it"
+    web_off, guard, asked_guard = getattr(a, "web", None) == "off", None, getattr(a, "guard", None)
+    if (web_off or asked_guard is not None) and a.write:
+        die("--web off and --guard are for read-only runs: a --write shell is not confined")
+    if asked_guard is not None:
+        try:
+            guard = fence.guard_dir(asked_guard)
+            fence.settings(guard)  # a guard that cannot be carried over refuses the run before anything starts
+        except fence.FenceError as e:
+            die(str(e))
+    unfit = unfit_targets(web_off, guard)
     guessed = False  # kept for the plan's repick/spill records
     if a.chain and not (a.diverse or len(a.target or []) > 1):
         die("--chain needs --diverse N or several --target")
@@ -904,6 +928,8 @@ def cmd_run(a):
                 die(f"unknown target {t}; use one of {', '.join(b.TARGETS)}")
             if not b.available(t):  # before anything is read: a reading is a request on the account
                 die(f"{t} is another person's account: a scheduled run never uses one", 1)
+            if t in unfit:
+                die(f"{t} not started: {fence.unfit(b.TARGETS[t].tool, web_off, guard)}", 4)
             if exclude_agy and b.TARGETS[t].tool == "agy":
                 die("agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here; name another target" if no_box
                     else "agy cannot run read-only; drop --in-place, or add --write")
@@ -938,7 +964,7 @@ def cmd_run(a):
         targets = [t for t in a.target if t not in spilled]
         if not targets:  # every named account is refused: another person's account with room serves instead
             first = next(iter(spilled))
-            more = spill_pick(a.group, now, exclude_agy, guessed, a.effort, a.kind, spilled)
+            more = spill_pick(a.group, now, exclude_agy, guessed, a.effort, a.kind, set(spilled) | unfit)
             if not more:
                 die(f"{first} not started: {spilled[first]}; spill: no other personal account has room either", 1)
             targets = [more]
@@ -951,14 +977,17 @@ def cmd_run(a):
         if sum(1 for t in targets if t in METERED_TARGETS) > METERED_MAX:
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
-        targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, kind=a.kind)
+        targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, skip=unfit,
+                                      kind=a.kind)
+        if not targets and unfit:  # a built-in subagent is no stand-in: it has neither the guard nor the web switch
+            die(f"no account can take this --web off/--guard run now ({why_none(a.group, now, exclude_agy, guessed, no_box)})", 3)
         if not targets:
             why = why_none(a.group, now, exclude_agy, a.write or guessed, no_box)
             die(no_target(a.group, "; ".join([why] + [n for n in notes if n.startswith("skipped")])), 3)
     if len(set(targets)) == 1 and (a.diverse or 0) < 2:
         instead = own_instead(targets[0], now, a.group)
         if instead and not a.target:  # a picked org-billed account steered away: any other account with room serves first
-            skipping, other, more = set(METERED_TARGETS) | {targets[0]}, [], []
+            skipping, other, more = set(METERED_TARGETS) | {targets[0]} | unfit, [], []
             for _ in range(len(b.TARGETS)):  # the best pick may be a held account: look past it for one with room
                 other, more = pick_for_run(a.group, 0, now, exclude_agy, a.write, guessed, a.effort, skip=skipping, kind=a.kind)
                 if not other or all(r["verdict"] in ("ok", "spare", "surge") for r in b.rows(other, now)):
@@ -999,6 +1028,7 @@ def cmd_run(a):
                 "caller": b.caller()[0], "started": now.timestamp(), "from": os.getcwd(), "session": caller_session(),
                 "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort,
                 "kind": a.kind, "tier": a.tier, "lapse_only": a.lapse_only, "named": bool(a.target),
+                **({"web_off": True} if web_off else {}), **({"guard": guard} if guard else {}),
                 # a lone picked, read-only run may move once to the next candidate when its account has no room
                 **({"repick": {"exclude_agy": exclude_agy, "guessed": guessed}}
                    if not a.target and not a.write and not a.chain and len(targets) == 1 else {}),
@@ -1471,10 +1501,14 @@ MODEL_MARK = "delegate-model: "  # delegate.sh's line naming the model that answ
 def run_one(rundir, i, target, prompt_file, plan):
     env = {k: v for k, v in os.environ.items()
            if k not in ("DELEGATE_SHARED_OK", "DELEGATE_SHARED_LAPSE", "DELEGATE_WRITE", "DELEGATE_SNAPSHOT",
-                        "DELEGATE_GH_CWD", "DELEGATE_EFFORT")
+                        "DELEGATE_GH_CWD", "DELEGATE_EFFORT", "DELEGATE_WEB", "DELEGATE_GUARD")
            and not (k == "DELEGATE_MODEL" and not plan.get("keep_model"))}
     if plan["write"]:
         env["DELEGATE_WRITE"] = "1"
+    if plan.get("web_off"):
+        env["DELEGATE_WEB"] = "off"
+    if plan.get("guard"):
+        env["DELEGATE_GUARD"] = plan["guard"]
     if plan["workdir"].startswith(rundir + "/"):  # a throwaway snapshot: the child may write there (delegate.sh)
         # its root (the snapshot itself, or the empty directory outside a repository), which delegate.sh checks; gh reads
         # run in the caller's own directory
@@ -1593,9 +1627,9 @@ def run_retrying(rundir, i, target, plan):
         b.invalidate(target)  # the next read of this account is a new one
     elif cls not in ("busy", "shared"):
         record_unusable([res], now)  # the first result is replaced below: the supervisor never sees it
-    skip = {target}
+    skip = {target} | unfit_targets(plan.get("web_off"), plan.get("guard"))
     if cls == "missing":  # every account of that CLI fails the same way
-        skip = {x for x in b.TARGETS if b.TARGETS[x].tool == b.TARGETS[target].tool}
+        skip |= {x for x in b.TARGETS if b.TARGETS[x].tool == b.TARGETS[target].tool}
     if spill:  # only another person's accounts: a spill never reaches the caller's own, nor an account already refused
         skip |= {x for x in b.TARGETS if not b.TARGETS[x].other} | set(spill.get("refused", []))
     try:
@@ -2488,6 +2522,8 @@ def main():
         p.add_argument("--group", default="auto", choices=["work", "personal", "auto"], help="accepted and ignored: every account here may serve any work")
         p.add_argument("--content", choices=list(b.CONTENTS), help="personal: never a work account; internal: only a work account; open (default)")
         p.add_argument("--diverse", type=int, default=0)
+        p.add_argument("--web", choices=["on", "off"])
+        p.add_argument("--guard", metavar="DIR")
         p.add_argument("--target", action="append")
         p.add_argument("--chain", action="store_true")
         p.add_argument("--kind", choices=list(KINDS), metavar="{lookup,review,audit}")
