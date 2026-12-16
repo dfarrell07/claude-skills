@@ -979,6 +979,17 @@ def save_used_many(changes):
     edit_used(change)
 
 
+def save_week(target, entry):
+    """Record one account's weekly allowance. A monthly figure filed under that account, from before the two shared one
+    budget, is the pool's: it moves there, not out."""
+    def change(data):
+        month = pool_entry(datetime.fromtimestamp(entry["at"], timezone.utc), data)
+        if month:
+            data["work"] = month
+        data[target] = entry
+    edit_used(change)
+
+
 def save_month(entry, unless_newer=False):
     """Record the shared monthly figure. An older per-account one must not outlive it; a weekly allowance is another limit
     and stays. -> False when `unless_newer` and the figure there was taken no earlier: nothing is written."""
@@ -1080,12 +1091,12 @@ def pool_entry(now=None, data=None):
     return max(live, key=lambda x: x["at"]) if live else None
 
 
-def work_phase(now=None):
+def work_phase(now=None, entry=None):
     """1 until the shared work budget is spent (`switch_at_pct`), then 2. No figure, or one past its reset, is phase 1:
-    the budget is not known to be spent."""
+    the budget is not known to be spent. `entry`: the monthly figure a caller has already read."""
     now = now or datetime.now(timezone.utc)
     try:
-        e = pool_entry(now)
+        e = entry or pool_entry(now)
         if not e:
             return 1
         if isinstance(e.get("spent"), (int, float)) and isinstance(e.get("budget"), (int, float)) and e["budget"] > 0:
@@ -1115,8 +1126,23 @@ def money(x):
 
 
 def recorded_entry(target, now):
-    """The stored figure recorded() judges, or None."""
-    return (pool_entry(now) if target in WORK_TARGETS else None) or load_used().get(target)
+    """The stored figure recorded() judges, or None. A work account can have two, the shared monthly budget and its own
+    weekly allowance: the week's when it holds the account back harder (blocked, else the slower pace), or says to spend
+    and the month neither holds nor lapses sooner; else the month's."""
+    data = load_used()  # once: another session may record between two reads
+    month = pool_entry(now, data) if target in WORK_TARGETS else None
+    own = data.get(target)
+    if not month:
+        return own
+    if not (isinstance(own, dict) and own.get("period") == "week"):
+        return month
+    weekly, monthly = (recorded(target, now, e) or ("metered", None) for e in (own, month))  # past its reset: none
+
+    def held(got):  # the smaller holds harder
+        return (0, 0) if got[0] == "blocked" else (1, got[1]) if got[0] == "hold" else (2, 0)
+
+    spend = weekly[0] == "ok" and (monthly[0] == "metered" or monthly[0] == "ok" and own["reset"] < month["reset"])
+    return own if spend or held(weekly) < held(monthly) else month
 
 
 def recorded(target, now, entry=None):
@@ -1148,7 +1174,7 @@ def recorded(target, now, entry=None):
         dollars = f" ({money(e['spent'])} of {money(e['budget'])}{f'; {split}' if split else ''})"
     why = (f"{what} {used}% used{dollars} as of {at.astimezone():%m-%d}, resets in {until(reset, now)} ({how}"
            f"{f', {age.days}d old: {fix}' if old else ''})")
-    if target in WORK_TARGETS and not week and work_phase(now) == 2:
+    if target in WORK_TARGETS and not week and work_phase(now, e) == 2:
         return "metered", None, f"{why}: past the budget, lowest models only"  # both accounts run freely, lowest tier only
     if used >= 100:
         return "blocked", None, why
@@ -1263,11 +1289,18 @@ def judge(target, pools, now, own=None, learned=None):
     """-> (verdict, R, reason). `own`: the claude target the caller itself spends (its subagents too). `learned`: the
     target's window/week sums (learn_ratio) and whether its last reading surged ("on"), for the surge test. "surge" is
     "ok" with a week that lapses unless used hard: picked first, each 5h window down to SURGE_KEEP_5H. "spare": shared_assess."""
-    t = TARGETS[target]
     if target in WORK_TARGETS and not isinstance(pools, str):  # one budget: a read quota does not lift the pool's hold
         got = recorded(target, now)
         if got and got[0] in ("hold", "blocked"):
+            if got[0] == "hold" and (live := judge_reading(target, pools, now, own, learned))[0] == "blocked":
+                return live  # a limit already reached is worse than a hold
             return got
+    return judge_reading(target, pools, now, own, learned)
+
+
+def judge_reading(target, pools, now, own=None, learned=None):
+    """judge() without a work account's recorded figure holding it."""
+    t = TARGETS[target]
     if isinstance(pools, str):
         if not pools.startswith(METERED):
             return pools, None, ""
