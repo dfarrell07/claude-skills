@@ -436,7 +436,7 @@ def left_out(target, own, exclude_agy, exclude_shared, skip):
     reading: a reading is a probe on the account."""
     t = b.TARGETS[target]
     return (target == own or target in skip or (exclude_agy and t.tool == "agy") or (exclude_shared and t.other)
-            or b.unmade(target) or (sys.platform == "darwin" and target == "agy:personal"))  # its login is in the Keychain, the macOS box hides it
+            or b.unmade(target) or (sys.platform == "darwin" and b.TARGETS[target].tool == "agy" and b.TARGETS[target].account == "personal"))  # its login is in the Keychain, the macOS box hides it
 
 
 def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=False, skip=(), cheap_first=()):

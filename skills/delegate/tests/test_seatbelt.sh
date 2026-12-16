@@ -32,6 +32,13 @@ touch "$fh/control" && /usr/bin/touch "$fh/other/control" && echo "ok   (control
   { echo "FAIL control writes fail outside the box"; fail=1; }
 expect "the system is read-only" no /usr/bin/touch /usr/local/escape
 expect "launchctl (a way to start a job outside the box) does not run" no /bin/launchctl list
+# a copy of launchctl is not on the exec deny list: it must not start a job (which launchd runs outside the box) either
+cp /bin/launchctl "$scratch/lc"; label=sbxtest.$$
+inbox "$scratch/lc" submit -l "$label" -- /usr/bin/touch "$fh/escaped" >/dev/null 2>&1 || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -e $fh/escaped ]] && break; sleep 0.5; done
+launchctl remove "$label" >/dev/null 2>&1 || true
+if [[ -e $fh/escaped ]]; then echo "FAIL a copied launchctl started a job outside the box"; fail=1
+else echo "ok   a copied launchctl starts no job outside the box"; fi
 expect "open (LaunchServices) does not run" no /usr/bin/open -a Finder
 expect "osascript (Apple Events) does not run" no /usr/bin/osascript -e 'return 1'
 expect "an https request works inside the box (TLS and DNS)" ok /usr/bin/curl -sS -m 20 -o /dev/null https://github.com
