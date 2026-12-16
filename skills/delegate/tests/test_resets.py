@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Usage-limit resets: the declared file, the advice, and the lapse they cause on another person's account."""
+import json
 import os
 import subprocess
 import sys
@@ -108,6 +109,47 @@ class Store(unittest.TestCase):
         with open(self.file, "w") as f:
             f.write("{not json")
         self.assertEqual(r.load(), [])
+
+    def test_a_write_does_not_replace_a_file_it_cannot_read_in_full(self):
+        good = json.dumps({"target": T, "kind": "5h", "expires": LATER + "Z", "count": 1})
+        texts = ("{not json", '{"a": 1}', f'[{good}, {{"target": "x"}}]', f"[{good.replace(': 1', ': Infinity')}]")
+        for text in texts:
+            for args in (("add", T, "weekly", LATER + "Z"), ("set", T, "weekly", "1", LATER + "Z"), ("used", T, "5h"),
+                         ("remove", T)):
+                with open(self.file, "w") as f:
+                    f.write(text)
+                p = self.run_cli(*args)
+                self.assertNotEqual(p.returncode, 0, (text, args))
+                self.assertIn(f"{self.file} is left as it is", p.stderr, (text, args))
+                self.assertNotIn("Traceback", p.stderr)
+                with open(self.file) as f:
+                    self.assertEqual(f.read(), text)
+
+    def test_a_rewrite_keeps_what_the_other_entries_held(self):
+        kept = {"target": T, "kind": "5h", "expires": "2099-01-01T00:00:00.500000Z", "count": 1, "note": "keep"}
+        with open(self.file, "w") as f:
+            json.dump([kept], f)
+        self.assertEqual(self.run_cli("add", T, "weekly", LATER + "Z").returncode, 0)
+        with open(self.file) as f:
+            self.assertIn(kept, json.load(f))
+
+    def test_an_entry_json_cannot_write_back_leaves_the_file_alone(self):
+        good = json.dumps({"target": T, "kind": "5h", "expires": LATER + "Z", "count": 1})
+        # how deep is too deep differs between Pythons: refused and untouched, or written back, never a traceback
+        for extra in ("1e400", "[" * 100000 + "]" * 100000):
+            text = f'[{good[:-1]}, "extra": {extra}}}]'
+            with open(self.file, "w") as f:
+                f.write(text)
+            p = self.run_cli("add", T, "weekly", LATER + "Z")
+            self.assertNotIn("Traceback", p.stderr)
+            if p.returncode or extra == "1e400":
+                self.assertIn(f"{self.file} is left as it is", p.stderr)
+                with open(self.file) as f:
+                    self.assertEqual(f.read(), text)
+            self.assertEqual([n for n in os.listdir(os.path.dirname(self.file)) if n.startswith(".resets.")], [])
+            listed = self.run_cli("list", "--json")
+            self.assertNotIn("Infinity", listed.stdout)
+            self.assertNotIn("Traceback", listed.stderr)
 
     def test_the_cli_is_refused_inside_a_delegated_run(self):
         p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "resets", "list"],
