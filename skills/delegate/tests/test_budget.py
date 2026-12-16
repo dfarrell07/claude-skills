@@ -1214,6 +1214,52 @@ class Recorded(unittest.TestCase):
         self.record_week(line, self.at + timedelta(days=5))
         self.assertEqual(self.judged(self.at)[:2], ("metered", None))
 
+    def test_a_weekly_allowance_counts_beside_the_monthly_budget(self):
+        self.record(20, "work")  # the month is on pace
+        self.record_week(100)
+        self.assertEqual(self.judged(self.at)[0], "blocked")
+        self.assertIn("week's allowance 100% used", self.judged(self.at)[2])
+        self.assertEqual(b.judge("claude:work", "no quota: Vertex", self.at)[:2], ("metered", None), "not its allowance")
+        self.record_week(40)  # under-used with two days to go
+        self.assertEqual(self.judged(self.at)[0], "ok")
+        self.record(60, "work")  # the month now holds both accounts, whatever the week has left
+        self.assertEqual(self.judged(self.at)[0], "hold")
+        self.assertIn("budget 60% used", self.judged(self.at)[2])
+
+    def test_a_weekly_allowance_past_its_reset_leaves_the_month_to_decide(self):
+        self.record(60, "work")
+        self.record_week(100, self.at + H)
+        self.assertEqual(self.judged(self.at)[0], "blocked")
+        self.assertEqual(self.judged(self.at + 2 * H)[0], "hold")
+
+    def test_a_live_limit_already_reached_outranks_a_recorded_hold(self):
+        self.record_week(95, self.at + timedelta(days=5))  # behind pace: a hold
+        live = lambda left: [b.Pool("5h", left, b.H5, self.at + H), b.Pool("week", 50, b.WEEK, self.at + timedelta(days=5))]
+        self.assertEqual(b.judge("codex:work", live(0), self.at)[0], "blocked")
+        self.assertIn("week's allowance", b.judge("codex:work", live(90), self.at)[2], "else the recorded hold stands")
+
+    def test_of_two_figures_that_both_say_spend_the_week_is_judged(self):
+        self.record(5, "work")  # both under-used; the week lapses first
+        self.record_week(40)
+        self.assertEqual(b.recorded_entry("codex:work", self.at)["period"], "week")
+
+    def test_of_two_holding_figures_the_slower_pace_is_judged(self):
+        self.record(60, "work")
+        self.record_week(95, self.at + timedelta(days=5))
+        week = b.recorded("codex:work", self.at, b.load_used()["codex:work"])
+        self.assertEqual(self.judged(self.at), week)
+
+    def test_of_two_figures_that_both_say_spend_an_earlier_month_reset_wins(self):
+        self.reset = self.at + timedelta(days=4)
+        self.record(20, "work")
+        self.record_week(5, self.at + timedelta(days=5))
+        self.assertNotIn("period", b.recorded_entry("codex:work", self.at))
+
+    def test_the_phase_comes_from_the_figure_being_judged(self):
+        self.record(60, "work")  # what another session left; the caller read a spent budget a moment before
+        spent = {"used": 100, "at": self.at.timestamp(), "reset": self.reset.timestamp()}
+        self.assertIn("past the budget", b.recorded("codex:work", self.at, spent)[2])
+
     def test_a_figure_leaves_a_login_problem_and_other_accounts_alone(self):
         self.record(60)
         self.assertEqual(b.judge("codex:work", "logged out", self.at)[0], "logged out")

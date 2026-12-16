@@ -86,8 +86,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   (`references/accounts.md`, "The shared work budget"). Record the figure the owner gives: `delegate used work --spent USD
   [--budget USD] [--claude USD] [--codex USD]`, or the older `delegate used codex:work 60` (percent of the budget; `--resets`
   if the month does not end on the 1st; a weekly allowance: `--week --resets DAY`, paced on the even week line, and
-  under-used on a figure under 36 h old it is spent). A scheduled reader adds `--source NAME` (shown as "read by NAME") and
-  calls it only after a successful read: a failed read leaves the old figure and its true age. A reader that writes a result
+  under-used on a figure under 36 h old it is spent;
+  beside a monthly figure, whichever holds the account back counts). A scheduled reader adds `--source NAME` (shown as
+  "read by NAME") and calls it only after a successful read: a failed read leaves the old figure and its true age. A reader that writes a result
   file records it with `delegate used work --from FILE` (`references/usage-feed.md`). `delegate used --json` lists
   the pool, its split, phase and source. Phase 1 (budget not spent): automatic routing uses `codex:work` only; a named
   `--target claude:work` still runs. Phase 2 (spent): both accounts run freely, on their lowest model tiers only. Used faster

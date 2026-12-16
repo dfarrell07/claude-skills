@@ -2627,11 +2627,25 @@ class Used(NudgeFixture, unittest.TestCase):
         self.used("codex:work", "5", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
         row = json.loads(self.used("--json"))[0]
         self.assertEqual((row["phase"], row["spent_usd"], row["claude_usd"], row["period"]), (2, 2000.0, 300.0, "month"))
+        self.assertEqual((row["verdict"], b.recorded("codex:work", self.now)[0]), ("metered", "ok"), "the pool row is the month's")
+        self.assertIn("budget 100% used", self.used())
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             self.used("work", "5", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
         past = self.now - timedelta(days=1)  # an expired legacy weekly figure does not hide an older live monthly one
         b.save_used("claude:work", {"used": 5, "at": self.now.timestamp() + 99, "reset": past.timestamp(), "period": "week"})
         self.assertEqual(b.work_phase(self.now), 2)
+
+    def test_a_weekly_record_keeps_a_monthly_figure_filed_under_its_account(self):
+        self.behind()  # as recorded before the two accounts shared one budget
+        self.used("codex:work", "5", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
+        row = json.loads(self.used("--json"))[0]
+        self.assertEqual((row["percent"], row["period"], row["verdict"]), (60, "month", "hold"))
+
+    def test_a_weekly_figure_alone_is_not_listed_as_the_budget(self):
+        self.used("codex:work", "100", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
+        row = json.loads(self.used("--json"))[0]
+        self.assertEqual((row["percent"], row["period"], row["verdict"]), (None, None, None))
+        self.assertIn("no figure for this month", self.used())
 
     def test_exact_spend_reaches_phase_2_and_malformed_dollars_write_nothing(self):
         self.assertIn("phase 2", self.used("work", "--spent", "0.17", "--budget", "0.17"))

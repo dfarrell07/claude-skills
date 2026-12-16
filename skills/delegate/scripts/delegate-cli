@@ -47,7 +47,8 @@ delegate: hand a self-contained task to agents on other models and accounts.
       --from FILE records a usage reader's result file (references/usage-feed.md); a bad or old one is refused
       (exit 1) and the recorded figure stays.
       A weekly allowance (ChatGPT work Codex): add --week and --resets (its reset day); it is paced on the same
-      even line as a read week, and a fresh figure showing it under-used makes it ok to spend. No figure: show.
+      even line as a read week, and a fresh figure showing it under-used makes it ok to spend. Beside the monthly
+      figure, whichever holds that account back counts. No figure: show.
   delegate tokens [--json] [--fresh] [--verbose]
       Every account this machine should use, each window drawn as use against its even-spend target (a bar, used %,
       target %, the distance from it in points, the local reset time). Success is a small distance: "on target" is
@@ -2152,7 +2153,7 @@ def account_advice(row, now):
     r = row["r"]
     rec = None
     try:
-        rec = datetime.fromtimestamp(((b.pool_entry(now) if t in METERED_TARGETS else None) or b.load_used()[t])["reset"], timezone.utc)
+        rec = datetime.fromtimestamp(b.recorded_entry(t, now)["reset"], timezone.utc)
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
         pass
     if rec and rec > now and not weeks:
@@ -2297,8 +2298,8 @@ def usd(text, what):
 
 def pool_json(target, now):
     """One row for the shared work budget: its figure, the per-tool split, the phase and who read it."""
-    e = b.pool_entry() or {}
-    got = b.recorded(target, now)
+    e = b.pool_entry(now) or {}  # the monthly budget, not an account's weekly allowance
+    got = b.recorded(target, now, e) if e else None
     ts = lambda k: datetime.fromtimestamp(e[k], timezone.utc).isoformat() if got and isinstance(e.get(k), (int, float)) else None  # noqa: E731
     return {"pool": "work", "accounts": list(b.WORK_TARGETS), "percent": e.get("used") if got else None,
             "spent_usd": e.get("spent") if got else None, "budget_usd": e.get("budget") if got else None,
@@ -2311,7 +2312,7 @@ def pool_json(target, now):
 
 
 def print_work_figure(now, reset):
-    verdict, r, why = b.recorded("codex:work", now)
+    verdict, r, why = b.recorded("codex:work", now, b.pool_entry(now))
     print(f"work: {verdict}{f', pace {r:.2f}' if r is not None else ''}, {why}; resets {reset:%Y-%m-%d}; phase {b.work_phase(now)}")
 
 
@@ -2373,7 +2374,8 @@ def cmd_used(argv):
         if a.json:
             print(json.dumps([pool_json("codex:work", now)], indent=2))
             return
-        got = b.recorded("codex:work", now)
+        e = b.pool_entry(now)
+        got = b.recorded("codex:work", now, e) if e else None
         print(f"work ({' + '.join(b.WORK_TARGETS)}, one budget): {f'{got[0]}, {got[2]}' if got else 'no figure for this month'}"
               f"; phase {b.work_phase(now)}: routes to {', '.join(t for t in b.WORK_TARGETS if b.work_routable(t, now))}")
         return
@@ -2417,7 +2419,7 @@ def cmd_used(argv):
     if a.source:
         entry["source"] = a.source
     if a.week:  # a weekly allowance stays with its account and never touches the monthly budget
-        b.save_used_many({a.target: {**entry, "period": "week"}})
+        b.save_week(a.target, {**entry, "period": "week"})
     else:
         b.save_month(entry)
     if a.week:  # the weekly figure is read through its own account, not the monthly pool
