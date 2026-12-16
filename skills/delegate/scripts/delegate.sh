@@ -57,6 +57,7 @@ unset DELEGATE_WEB DELEGATE_GUARD
 [[ -z $web || $web == off ]] || { echo "bad DELEGATE_WEB: $web" >&2; exit 2; }
 confine=${DELEGATE_CONFINE:-} allow_read=${DELEGATE_ALLOW_READ:-} allow_write=${DELEGATE_ALLOW_WRITE:-}
 unset DELEGATE_CONFINE DELEGATE_ALLOW_READ DELEGATE_ALLOW_WRITE
+stmp=''  # the short temp folder of a confined macOS run; never one inherited from the caller, which would be opened
 fenced=$web$guard$confine
 [[ -z $tier || $tier =~ ^(cheap|balanced|top)$ ]] || { echo "bad DELEGATE_TIER: $tier" >&2; exit 2; }
 # A throwaway snapshot: DELEGATE_SNAPSHOT is the snapshot's root directory, set by delegate-cli, and the working directory
@@ -433,11 +434,11 @@ $prompt"
         more_read=$ctmp$'\n'$(realpath -- "$(command -v claude)")$'\n'$allow_read$'\n'$allow_write more_write=$allow_write
         # On macOS the shell's $TMPDIR and the file claude tracks its directory in are under CLAUDE_CODE_TMPDIR only when
         # that path is short enough for a socket (the run's folder is not), else under the shared folder denied below.
-        if [[ $(uname -s) == Darwin && -z ${stmp:-} ]]; then
+        if [[ $(uname -s) == Darwin && -z $stmp ]]; then
           stmp=$(mktemp -d /private/tmp/dl-XXXXXX) || install_fault "no short temp folder for a confined run"
           trap 'rm -r -f "$stmp" || true' EXIT  # a confined run is fenced: no other EXIT trap is set
         fi
-        [[ -z ${stmp:-} ]] || more_read+=$'\n'$stmp more_write+=$'\n'$stmp
+        [[ -z $stmp ]] || more_read+=$'\n'$stmp more_write+=$'\n'$stmp
       fi
       rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d)" "Read(/$d/**)"); done  # the Read tool too, not only the shell
       # Package registries and download hosts only (not github.com: it takes pushes), so builds and tests can fetch their
