@@ -30,12 +30,13 @@ check() {  # <what> <log file> <pattern that must match> [-v: pattern that must 
   if grep -qE -- "$3" "$2" && { [[ -z ${4:-} ]] || ! grep -qE -- "$4" "$2"; }; then echo "ok   $1"
   else echo "FAIL $1: wanted /$3/${4:+ and not /$4/} in $2"; fail=1; fi
 }
-run() {  # <env assignments...> -- <target>; runs delegate.sh inside the repo, as delegate-cli does
+run() {  # <env assignments...> -- <target>; runs delegate.sh inside the repo, as delegate-cli does; OUT: its output file
   local -a e=(); while [[ $1 != -- ]]; do e+=("$1"); shift; done; shift
+  local o=${OUT:-$tmp/out-$$}
   rm -f "$STUB_LOG".*
-  (cd "$repo" && env DELEGATE_TIMEOUT=30 ${e[@]+"${e[@]}"} bash "$root/skills/delegate/scripts/delegate.sh" "$1" "$tmp/prompt" "$tmp/out-$$" >/dev/null 2>&1) || true
-  cp "$tmp/out-$$" "$tmp/answered" 2>/dev/null || : >"$tmp/answered"
-  rm -f "$tmp/out-$$" "$tmp/out-$$.err"; rm -r -f "$tmp/out-$$.tmp"
+  (cd "$repo" && env DELEGATE_TIMEOUT=30 ${e[@]+"${e[@]}"} bash "$root/skills/delegate/scripts/delegate.sh" "$1" "$tmp/prompt" "$o" >/dev/null 2>&1) || true
+  cp "$o" "$tmp/answered" 2>/dev/null || : >"$tmp/answered"
+  rm -f "$o" "$o.err"; rm -r -f "$o.tmp"
 }
 
 mkdir -p "$tmp/guard/.claude"
@@ -213,6 +214,18 @@ else
   check "codex confined: inside bwrap with the home hidden" "$STUB_LOG.bwrap" "^($above)$"
   check "codex confined: no gh" "$STUB_LOG.codex.spool" '^nospool$'
   check "codex confined: none of the caller's secrets in its environment" "$STUB_LOG.codex.env" '^CODEX_HOME=' 'canary-env'
+fi
+# the hidden home shows no link on the way to a folder (a linked ~/.cache or CLI home): a confined run names real paths
+mkdir -p "$tmp/home/store/run" "$tmp/home/.codex"; ln -s store "$tmp/home/linked"
+OUT=$tmp/home/linked/run/out run "${c[@]}" -- claude:personal
+check "claude confined: its scratch folder by its real path" "$STUB_LOG.claude.env" '^TMPDIR=.*/home/store/run/out\.tmp$'
+if [[ $(uname -s) != Darwin ]]; then
+  mv "$tmp/home/.codex" "$tmp/home/store/codex"; ln -s store/codex "$tmp/home/.codex"
+  OUT=$tmp/home/linked/run/out run "${c[@]}" -- codex:work
+  check "codex confined: its scratch folder by its real path" "$STUB_LOG.codex.env" '^TMPDIR=.*/home/store/run/out\.tmp$'
+  check "codex confined: its login by its real path" "$STUB_LOG.codex.env" '^CODEX_HOME=.*/home/store/codex$'
+  check "codex confined: the answer still reaches the caller" "$tmp/answered" '^VERDICT: ok$'
+  rm "$tmp/home/.codex"; mv "$tmp/home/store/codex" "$tmp/home/.codex"
 fi
 refused() {  # <what> <env assignments...> -- <target>
   local what=$1; shift

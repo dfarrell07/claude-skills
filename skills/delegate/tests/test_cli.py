@@ -3067,6 +3067,17 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(cli.confine.ConfineError, "changed"):
             cli.confine.box(f"{top}/home/u", top, top, top, top, "sh", [("r", f"{top}/swapped")])
 
+    def test_confine_closes_claudes_shared_places_to_writes_on_macos(self):
+        home = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        os.makedirs(f"{home}/.claude-other/debug")
+        got = cli.confine.shared_places(home, "Darwin")
+        uid = os.getuid()
+        for p in (f"/tmp/claude-{uid}", f"/private/tmp/claude-{uid}", "/tmp/claude", "/private/tmp/claude",
+                  f"{home}/.npm/_logs", f"{home}/.claude/debug", f"{home}/.claude-other/debug"):
+            self.assertIn(p, got)
+        self.assertEqual(cli.confine.shared_places(home, "Linux"), [])  # the box shows none of them
+
     def test_confine_refuses_what_cannot_be_confined(self):
         env = self.content_env()
         d, home = os.path.realpath(tempfile.mkdtemp()), os.path.realpath(env.get("HOME") or os.path.expanduser("~"))

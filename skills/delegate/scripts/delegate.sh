@@ -163,6 +163,11 @@ if [[ -n $confine ]]; then
 fi
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || install_fault "$here/nodelegate/delegate missing or not executable"
+# A hidden home shows no link on the way to a folder (a linked ~/.cache or CLI home): a confined run names real paths.
+if [[ -n $confine ]]; then
+  here=$(cd -- "$here" && pwd -P) && out=$(cd -- "$(dirname -- "$out")" && pwd -P)/${out##*/} ||
+    install_fault "a confined run's folders cannot be resolved"
+fi
 fence=''  # the guard project's hooks and deny rules, for a Claude child
 if [[ -n $guard ]]; then fence=$(python3 -I "$here/fence.py" "$guard") || { echo "FAIL $target: the guard cannot be applied" >&2; exit 2; }; fi
 ghnote="Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)."
@@ -366,6 +371,7 @@ $prompt"
       personal2) dir=$HOME/.codex-personal2 ;;
       *) unsupported "unknown account" ;;
     esac
+    [[ -z $confine || ! -d $dir ]] || dir=$(cd -- "$dir" && pwd -P)
     need_dir "$dir"
     # Its write sandbox puts empty .git, .codex and the like in $TMPDIR and leaves them when killed: not a shared one.
     ctmp=${TMPDIR:-/tmp}
@@ -419,10 +425,11 @@ $prompt"
       top=$snap
       # A confined run: the home, temp and runtime dirs are unreadable to the shell but for the run's folders and the
       # allowed ones, and the shell is the only file tool, since Read, Grep and Glob run outside the sandbox.
-      hid='' more_read='' more_write=''
+      hid='' more_read='' more_write='' nowrite=''
       if [[ -n $confine ]]; then
         allowed_folders
         hid=$(python3 -I "$here/confine.py" hidden "$HOME") || install_fault "confine.py could not list what to hide"
+        nowrite=$(python3 -I "$here/confine.py" shared "$HOME") || install_fault "confine.py could not list what to deny"
         more_read=$ctmp$'\n'$(realpath -- "$(command -v claude)")$'\n'$allow_read$'\n'$allow_write more_write=$allow_write
       fi
       rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d)" "Read(/$d/**)"); done  # the Read tool too, not only the shell
@@ -433,15 +440,16 @@ $prompt"
                 codeload.github.com raw.githubusercontent.com objects.githubusercontent.com"
       # A fenced run's shell reaches no host at all, and a guarded one runs the guard's hooks in place of none.
       [[ -z $fenced ]] || netallow=''
-      settings=$(NETALLOW=$netallow FENCE=$fence HIDDEN=$hid MORE_READ=$more_read MORE_WRITE=$more_write python3 -I -c '
+      settings=$(NETALLOW=$netallow FENCE=$fence HIDDEN=$hid MORE_READ=$more_read MORE_WRITE=$more_write NOWRITE=$nowrite python3 -I -c '
 import json, os, sys
 fence = json.loads(os.environ["FENCE"] or "null")
-hid, more_read, more_write = (os.environ[k].split("\n") for k in ("HIDDEN", "MORE_READ", "MORE_WRITE"))
-hid, more_read, more_write = (list(filter(None, x)) for x in (hid, more_read, more_write))
+hid, more_read, more_write, nowrite = (list(filter(None, os.environ[k].split("\n")))
+                                       for k in ("HIDDEN", "MORE_READ", "MORE_WRITE", "NOWRITE"))
 print(json.dumps({**(fence or {"disableAllHooks": True}), "sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
                               "allowUnsandboxedCommands": False,
                               "network": {"allowedDomains": os.environ["NETALLOW"].split()},
                               "filesystem": {"allowWrite": sys.argv[1:4] + more_write,
+                                             **({"denyWrite": nowrite} if nowrite else {}),
                                              "allowRead": [sys.argv[1], sys.argv[4], sys.argv[5]] + more_read,
                                              "denyRead": hid + sys.argv[6:]}}}))' "$top" "$ctmp" "$top/.git" "$here/ghshim" \
         "$here/nodelegate" "${deny[@]}")
@@ -461,8 +469,10 @@ print(json.dumps({**(fence or {"disableAllHooks": True}), "sandbox": {"enabled":
       # claude itself reads a file named as @path in the prompt, outside the shell's sandbox, and hands the model its
       # text: a confined run's prompt names files only for the shell to open.
       # Its shell writes each command's output to a file under claude's temp folder, /tmp by default: hidden here, so on
-      # macOS even cat failed on its own stdout. The run's scratch folder is one the shell may read.
-      [[ -z $confine ]] || cenv+=(CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_DISABLE_ATTACHMENTS=1 CLAUDE_CODE_TMPDIR="$ctmp")
+      # macOS even cat failed on its own stdout. The run's scratch folder is one the shell may read. CLAUDE_TMPDIR is the
+      # sandbox's $TMPDIR, the shared temp folder (denied there) unless told.
+      [[ -z $confine ]] || cenv+=(CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_DISABLE_ATTACHMENTS=1
+                                  CLAUDE_CODE_TMPDIR="$ctmp" CLAUDE_TMPDIR="$ctmp")
       netnote="The shell reaches only package registries and download hosts (pypi, npm, Go, crates, Maven, GitHub's raw and archive hosts): any other host fails, so say so rather than skip it."
       [[ -z $fenced ]] || netnote="The shell has no network: a build that needs to download something fails, so say so rather than skip it."
       cprompt="$(snapnote "$ctmp" "$ghnote" "$netnote")

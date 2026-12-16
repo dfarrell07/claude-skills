@@ -8,10 +8,12 @@ and for codex a bubblewrap box around the whole CLI with, inside it, codex's per
 its shell. agy reads files inside its own process, so it cannot be kept from its login and is refused.
 
     confine.py hidden HOME                                   one hidden directory or file per line
+    confine.py shared HOME                                   one place claude's shell must be denied writing, per line
     confine.py check HOME ALLOW... -- DENIED...              exit 2 unless every ALLOW (r=DIR or w=DIR) is safe to open
     confine.py box HOME SNAP SCRATCH LOGIN HELPERS TOOL ALLOW...   NUL-separated: the bwrap command, ending `-- TOOL`
     confine.py profile SNAP SCRATCH LOGIN ANSWERS ALLOW...   codex's filesystem table"""
 
+import glob
 import json
 import os
 import platform
@@ -50,6 +52,17 @@ def hidden(home, system=None, top="/"):
         if not any(within(p, q) for q in out):
             out.append(p)
     return sorted(out)
+
+
+def shared_places(home, system=None):
+    """-> what Claude Code's sandbox lets its shell write whatever the run allows: the temp folder every session shares
+    and its logs. On Linux the hidden trees are a throwaway layer, so only macOS needs them denied."""
+    if (system or platform.system()) != "Darwin":
+        return []
+    uid = os.getuid()
+    places = [f"{base}/{name}" for base in ("/tmp", "/private/tmp") for name in ("claude", f"claude-{uid}")]
+    configs = [os.path.join(home, ".claude"), *glob.glob(os.path.join(home, ".claude-*"))]
+    return places + [os.path.join(home, ".npm/_logs")] + sorted({os.path.join(c, "debug") for c in configs})
 
 
 def parse(allowed):
@@ -158,6 +171,8 @@ def main(argv):
         cmd, args = argv[0], argv[1:]
         if cmd == "hidden":
             print("\n".join(hidden(args[0])))
+        elif cmd == "shared":
+            print("\n".join(shared_places(args[0])))
         elif cmd == "check":
             split = args.index("--")
             check_allowed(args[0], parse(args[1:split]), args[split + 1:])
