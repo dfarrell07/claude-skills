@@ -142,8 +142,15 @@ export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
 # Agents commit and tag unsigned: no one is there to touch a signing key.
 export GIT_CONFIG_PARAMETERS="'commit.gpgsign=false' 'tag.gpgsign=false'"
 # A confined run's shell inherits the CLI's environment, so only what a CLI needs to start is passed on (no list of secret
-# names is complete). The rest stays in this script, unexported; the account's own settings are exported below.
+# names is complete). The rest stays in this script, unexported; the account's own settings are exported below. `clean`
+# drops at launch what bash hands on without listing as a variable: odd names and exported functions.
+clean=()
 if [[ -n $confine ]]; then
+  while IFS= read -r -d '' v; do
+    v=${v%%=*}
+    [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || clean+=(-u "$v")
+  done < <(env -0)
+  ((${#clean[@]} == 0)) || clean=(env "${clean[@]}")
   while IFS= read -r v; do
     case $v in
       HOME | USER | LOGNAME | PATH | SHELL | LANG | LANGUAGE | LC_* | TZ | TERM | TMPDIR | XDG_*_HOME | XDG_RUNTIME_DIR) ;;
@@ -262,7 +269,7 @@ snapnote() {  # $1 scratch dir, $2 what to say about gh, $3 what to say about th
 }
 
 launch() {
-local model=$1 cprompt='' lp=$prompt ctmp=''; local -a cenv=()  # each try starts from the task's own prompt
+local model=$1 cprompt='' lp=$prompt ctmp='' ans; local -a cenv=()  # each try starts from the task's own prompt
 rm -f "$out" "$err"
 # A child that failed can have swapped .git for a link before the next try: it is checked again, not trusted from the start.
 [[ -z $snap || ! -L $snap/.git ]] || { echo "refusing: $snap/.git became a link" >&2; exit 2; }
@@ -375,17 +382,18 @@ $prompt"
       # the model's shell. codex writes the answer itself, outside that shell's profile, so into a folder the profile hides
       # too: a link planted at the answer's path would otherwise have it write into its login folder.
       rm -rf "$out.ans"; mkdir "$out.ans"
+      ans=$(realpath -- "$out.ans")
       while IFS= read -r -d '' a; do box+=("$a"); done < <(python3 -I "$here/confine.py" box "$HOME" "$snap" "$ctmp" "$dir" "$here" \
-        codex "w=$out.ans" ${allowed[@]+"${allowed[@]}"})
+        codex "w=$ans" ${allowed[@]+"${allowed[@]}"})
       ((${#box[@]} > 2)) || install_fault "confine.py could not build the box"
       cli=("${box[${#box[@]} - 1]}"); unset "box[${#box[@]} - 1]"
-      table=$(python3 -I "$here/confine.py" profile "$snap" "$ctmp" "$dir" "$out.ans" ${allowed[@]+"${allowed[@]}"}) ||
+      table=$(python3 -I "$here/confine.py" profile "$snap" "$ctmp" "$dir" "$ans" ${allowed[@]+"${allowed[@]}"}) ||
         install_fault "confine.py could not build codex's profile"
       opts+=(-c 'default_permissions="delegate_confined"' -c "permissions.delegate_confined.filesystem=$table"
              -c permissions.delegate_confined.network.enabled=false)
-      answer=$out.ans/answer
+      answer=$ans/answer
     fi
-    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build CODEX_HOME=$dir run ${box[@]+"${box[@]}"} "${cli[@]}" exec "${opts[@]}" \
+    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build CODEX_HOME=$dir run ${clean[@]+"${clean[@]}"} ${box[@]+"${box[@]}"} "${cli[@]}" exec "${opts[@]}" \
       -o "$answer" -- "$lp" </dev/null >/dev/null 2>"$err"
     rc=$?
     if [[ $answer != "$out" ]]; then
@@ -452,7 +460,9 @@ print(json.dumps({**(fence or {"disableAllHooks": True}), "sandbox": {"enabled":
             npm_config_cache="$ctmp/npm" YARN_CACHE_FOLDER="$ctmp/yarn" CARGO_HOME="$ctmp/cargo")
       # claude itself reads a file named as @path in the prompt, outside the shell's sandbox, and hands the model its
       # text: a confined run's prompt names files only for the shell to open.
-      [[ -z $confine ]] || cenv+=(CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_DISABLE_ATTACHMENTS=1)
+      # Its shell writes each command's output to a file under claude's temp folder, /tmp by default: hidden here, so on
+      # macOS even cat failed on its own stdout. The run's scratch folder is one the shell may read.
+      [[ -z $confine ]] || cenv+=(CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_DISABLE_ATTACHMENTS=1 CLAUDE_CODE_TMPDIR="$ctmp")
       netnote="The shell reaches only package registries and download hosts (pypi, npm, Go, crates, Maven, GitHub's raw and archive hosts): any other host fails, so say so rather than skip it."
       [[ -z $fenced ]] || netnote="The shell has no network: a build that needs to download something fails, so say so rather than skip it."
       cprompt="$(snapnote "$ctmp" "$ghnote" "$netnote")
@@ -492,7 +502,7 @@ $prompt"
       personal2) export CLAUDE_CODE_USE_VERTEX=0 CLAUDE_CONFIG_DIR=$HOME/.claude-per2 ;;
       *) unsupported "unknown account" ;;
     esac
-    run env ${cenv[@]+"${cenv[@]}"} claude -p "${opts[@]}" -- "${cprompt:-$prompt}" </dev/null >"$out" 2>"$err" ;;
+    run ${clean[@]+"${clean[@]}"} env ${cenv[@]+"${cenv[@]}"} claude -p "${opts[@]}" -- "${cprompt:-$prompt}" </dev/null >"$out" 2>"$err" ;;
 esac || { rc=$?; echo "delegate: $tool ${model:-default} exited $rc" >>"$err"; [[ $rc != 124 ]] || timedout=1; return 1; }
 # Some CLIs exit 0 and write API/quota errors to stdout as the "answer"; a signed-out agy prints its login prompt.
 # Signed out, agy exits 0 with its login prompt as the whole reply: a short reply that starts with it, never an answer

@@ -64,16 +64,23 @@ def parse(allowed):
 
 
 def own_folders(home):
-    """delegate's code, run folders and state, and the programs' folder: a child that could write one would change what a
-    later run executes or reads."""
-    code = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-    return [code] + [os.path.realpath(os.path.join(home, p))
-                     for p in (".cache/delegate", ".local/state/delegate", ".local/bin")]
+    """delegate's code, run folders and state, the PATH folders under the home and where the CLIs are installed: a child
+    that could write one would change what a later run executes or reads."""
+    out = [os.path.dirname(os.path.dirname(os.path.realpath(__file__)))]
+    out += [os.path.realpath(os.path.join(home, p)) for p in (".cache/delegate", ".local/state/delegate", ".local/bin")]
+    path = map(os.path.realpath, filter(os.path.isabs, os.environ.get("PATH", "").split(os.pathsep)))
+    out += [p for p in path if within(p, home) and p != home]
+    for tool in ("claude", "codex", "node"):
+        try:
+            out += install_paths(tool)[1]
+        except ConfineError:  # not installed here
+            pass
+    return out
 
 
 def check_allowed(home, allowed, denied=()):
     """Each allowed folder: a real directory, not one that holds the home, and clear of every credential path; a writable
-    one also clear of delegate's own folders."""
+    one also clear of delegate's own folders, and none inside a writable one."""
     home = os.path.realpath(home)
     for mode, path in allowed:
         if not path or "\n" in path or not os.path.isdir(path) or os.path.realpath(path) != path:
@@ -86,6 +93,10 @@ def check_allowed(home, allowed, denied=()):
         for d in own_folders(home) if mode == "w" else ():
             if within(path, d) or within(d, path):
                 raise ConfineError(f"writable folder {path}: it overlaps delegate's own folder ({d})")
+    for i, (mode, path) in enumerate(allowed):  # a run could swap a folder inside a writable one for a link
+        for j, (other, top) in enumerate(allowed):
+            if i != j and other == "w" and within(path, top) and (mode, path) != ("w", top):
+                raise ConfineError(f"allowed folder {path}: it sits in the writable {top}")
 
 
 def install_paths(tool):

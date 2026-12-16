@@ -274,7 +274,8 @@ Three flags tighten a read-only run (not `--write`), for unattended runs and sen
   folder (no snapshot of yours; not with `--in-place` or `--chain`) and sees that, the allowed folders and the system (`/usr`, `/etc`,
   `/opt`, `/var/tmp`): not the home, `/tmp`, `/run`, mounts or the rest of `/var`. It has no `gh`, its shell no
   network and, from your environment, only what the CLI needs to start (paths, locale, proxy and certificate
-  settings). An allowed folder is a real directory that neither holds the home nor touches a credential path. Claude:
+  settings). An allowed folder is a real directory that neither holds the home nor touches a credential path, and sits in no
+  writable one; a writable one is also clear of delegate's code and state, `PATH` folders and the CLIs' installs. Claude:
   its own sandbox, with the shell as its only file tool. Codex, Linux only: bubblewrap around the CLI, and a permission
   profile that hides its login from its shell. agy reads files inside its own process, so it is never picked (nor by
   `pick --confine`). Web tools still work unless `--web off`, so add that where the files read must not be sent anywhere.

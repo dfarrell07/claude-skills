@@ -3071,6 +3071,11 @@ class Refusals(unittest.TestCase):
         env = self.content_env()
         d, home = os.path.realpath(tempfile.mkdtemp()), os.path.realpath(env.get("HOME") or os.path.expanduser("~"))
         self.addCleanup(shutil.rmtree, d)
+        os.mkdir(f"{d}/sub")
+        # the folder a later run takes its programs from is not one a run may write
+        with unittest.mock.patch.dict(os.environ, {"PATH": f"{d}/sub"}):
+            with self.assertRaisesRegex(cli.confine.ConfineError, "own folder"):
+                cli.confine.check_allowed(os.path.dirname(d), [("w", d)])
         for args, code, say in (
                 (("--confine", "--target", "agy:personal"), 4, "agy's file tools"),
                 (("--confine", "--in-place"), 2, "--confine"),
@@ -3083,7 +3088,9 @@ class Refusals(unittest.TestCase):
                 (("--confine", "--allow-read", home), 2, "holds the home"),
                 (("--confine", "--allow-write", "/"), 2, "holds the home"),
                 (("--confine", "--allow-write", os.path.dirname(os.path.dirname(os.path.realpath(cli.confine.__file__)))),
-                 2, "delegate's own folder")):
+                 2, "delegate's own folder"),
+                (("--confine", "--allow-write", d, "--allow-read", f"{d}/sub"), 2, "sits in the writable"),
+                (("--confine", "--allow-write", d, "--allow-read", d), 2, "sits in the writable")):
             p = self.run_cli("run", *args, "--kind", "review", "--prompt", "x", env=env)
             self.assertEqual(p.returncode, code, (args, p.stderr))
             self.assertIn(say, p.stderr, args)
