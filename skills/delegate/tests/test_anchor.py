@@ -15,6 +15,7 @@ import random
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -75,6 +76,9 @@ class World:
 
 class Sim(unittest.TestCase):
     def setUp(self):
+        patch = unittest.mock.patch.object(sys, "platform", "linux")  # the sims assume Linux (on a Mac agy:personal is left out)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.saved = b.rows, b.caller, b.machine_profile, b.with_models
         b.machine_profile = lambda: "personal"
         b.caller = lambda: ("other", None)  # a timer script: no Claude session, so no account of its own to skip
