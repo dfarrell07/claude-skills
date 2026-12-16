@@ -37,6 +37,8 @@ run() {  # <env assignments...> -- <target>; runs delegate.sh inside the repo, a
   rm -f "$tmp/out-$$" "$tmp/out-$$.err"; rm -r -f "$tmp/out-$$.tmp"
 }
 
+mkdir -p "$tmp/guard/.claude"
+printf '%s' '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard-hook"}]}]},"permissions":{"deny":["SendFeedback"]}}' >"$tmp/guard/.claude/settings.json"
 # claude, snapshot: any Bash inside the sandbox, credential dirs unreadable, pushes denied, user settings left out
 run DELEGATE_SNAPSHOT="$repo" -- claude:personal
 log=$STUB_LOG.claude
@@ -125,6 +127,39 @@ check "codex snapshot: git dir writable" "$STUB_LOG.codex" 'writable_roots=\[".*
 check "codex snapshot: gh through the shim" "$STUB_LOG.codex.spool" '/gh$'
 run -- codex:work
 check "codex in place: read-only" "$STUB_LOG.codex" '^--sandbox=read-only$' 'writable_roots'
+# --web off and --guard: no web tools, a shell with no network and no gh, and the guard's hooks in place of none
+run DELEGATE_SNAPSHOT="$repo" DELEGATE_GUARD="$tmp/guard" -- claude:personal
+log=$STUB_LOG.claude
+check "claude guarded: its hooks run" "$log" '"command": ".*guard-hook' 'disableAllHooks'
+check "claude guarded: its deny rules apply" "$log" '"deny": \["SendFeedback"\]'
+check "claude guarded: the shell reaches no host" "$log" '"allowedDomains": \[\]' '"pypi.org"'
+check "claude guarded: web tools stay (the guard checks them)" "$log" '^Read Grep Glob WebFetch WebSearch Bash$'
+check "claude guarded: no gh" "$STUB_LOG.claude.spool" '^nospool$'
+run DELEGATE_SNAPSHOT="$repo" DELEGATE_WEB=off -- claude:personal
+log=$STUB_LOG.claude
+check "claude web off: no web tools allowed" "$log" '^Read Grep Glob  Bash$'
+check "claude web off: web tools denied" "$log" '^WebSearch$'
+check "claude web off: the shell reaches no host, hooks stay off" "$log" '"disableAllHooks": true.*"allowedDomains": \[\]'
+check "claude web off: no gh" "$STUB_LOG.claude.spool" '^nospool$'
+run DELEGATE_WEB=off DELEGATE_GUARD="$tmp/guard" -- claude:personal
+log=$STUB_LOG.claude
+check "claude in place, fenced: no web tools" "$log" '^Read,Grep,Glob,Bash$' 'WebSearch,|,WebFetch'
+check "claude in place, fenced: the guard's hooks" "$log" 'guard-hook'
+tr '\n' '|' <"$log" >"$log.flat"
+check "claude in place, fenced: no user settings (their allow rules)" "$log.flat" '--setting-sources\|\|'
+run DELEGATE_SNAPSHOT="$repo" DELEGATE_WEB=off -- codex:work
+check "codex web off: no search" "$STUB_LOG.codex" '^web_search="disabled"$'
+check "codex web off: no network" "$STUB_LOG.codex" '^sandbox_workspace_write.network_access=false$'
+check "codex web off: none of the user's config" "$STUB_LOG.codex" '^--ignore-user-config$'
+check "codex web off: no gh" "$STUB_LOG.codex.spool" '^nospool$'
+for bad in "DELEGATE_WEB=off agy:personal" "DELEGATE_GUARD=$tmp/guard codex:personal" "DELEGATE_GUARD=$tmp/none claude:personal" \
+           "DELEGATE_WEB=on claude:personal" "DELEGATE_WEB=off DELEGATE_WRITE=1 claude:personal"; do
+  read -r -a words <<<"$bad"
+  run "${words[@]:0:${#words[@]}-1}" -- "${words[@]: -1}"
+  if compgen -G "$STUB_LOG.{claude,codex,agy}" >/dev/null || [[ -e $STUB_LOG.claude || -e $STUB_LOG.codex || -e $STUB_LOG.agy ]]; then
+    echo "FAIL $bad: a child started"; fail=1
+  else echo "ok   $bad: refused, no child"; fi
+done
 # agy has no sandbox of its own: in a snapshot it runs inside bubblewrap, read-only but for the snapshot, scratch and its login
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"$STUB_LOG.bwrap"\nexit 0\n' >"$tmp/bin/bwrap"
 if [[ $(uname -s) == Darwin ]]; then  # sandbox-exec and a Seatbelt profile (test_seatbelt.sh runs that for real)

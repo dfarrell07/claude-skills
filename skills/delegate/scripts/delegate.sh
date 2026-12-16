@@ -50,6 +50,10 @@ prompt=$(<"$prompt_file")
 
 model=${DELEGATE_MODEL:-} effort=${DELEGATE_EFFORT:-} write=${DELEGATE_WRITE:-} snap=${DELEGATE_SNAPSHOT:-}
 tier=${DELEGATE_TIER:-}
+web=${DELEGATE_WEB:-} guard=${DELEGATE_GUARD:-}  # `run --web off`, `run --guard DIR` (fence.py)
+unset DELEGATE_WEB DELEGATE_GUARD
+[[ -z $web || $web == off ]] || { echo "bad DELEGATE_WEB: $web" >&2; exit 2; }
+fenced=$web$guard
 [[ -z $tier || $tier =~ ^(cheap|balanced|top)$ ]] || { echo "bad DELEGATE_TIER: $tier" >&2; exit 2; }
 # A throwaway snapshot: DELEGATE_SNAPSHOT is the snapshot's root directory, set by delegate-cli, and the working directory
 # is inside it. Every writable root below comes from this path, never from asking git in a tree the child can change.
@@ -67,6 +71,9 @@ unsupported() { echo "unsupported: $target ($1)" >&2; exit 2; }
 # The install itself is broken (not this account): delegate-cli must not move to another account or hold this one.
 install_fault() { echo "FAIL $target: local install fault: $1" >&2; exit 2; }
 need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
+[[ -z $fenced || -z $write ]] || unsupported "--web off and --guard are for read-only runs"
+[[ -z $fenced || $tool != agy ]] || unsupported "agy has no hooks and no web switch"
+[[ -z $guard || $tool != codex || $web == off ]] || unsupported "a guarded Codex run needs --web off"
 
 # Timeouts and caps: limits.py holds the defaults and any change (`delegate limits list`). If it can't run, these stand.
 LIMIT_TIMEOUT_DEFAULT=1800 LIMIT_TIMEOUT_AGY=3000 LIMIT_TIMEOUT_SHARED=900 LIMIT_TIMEOUT_LAPSE=1800 LIMIT_KILL_GRACE=30
@@ -105,7 +112,7 @@ fi
 # out of the child: ghbroker.py runs here with the caller's environment and only answers calls it judges read-only.
 # Another person's account never gets it.
 ghsock=''
-if [[ -n $snap && -z $shared && $account != personal2 ]] && command -v gh >/dev/null; then
+if [[ -n $snap && -z $shared && $account != personal2 && -z $fenced ]] && command -v gh >/dev/null; then
   ghsock=$out.tmp/gh  # inside the run's scratch dir, which delegate-cli removes; a child can write there
   mkdir -p "$ghsock"
   # gh runs in the caller's own repository (DELEGATE_GH_CWD, from delegate-cli) so `gh pr view 5` finds its remote.
@@ -128,6 +135,10 @@ export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
 export GIT_CONFIG_PARAMETERS="'commit.gpgsign=false' 'tag.gpgsign=false'"
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 [[ -x $here/nodelegate/delegate ]] || install_fault "$here/nodelegate/delegate missing or not executable"
+fence=''  # the guard project's hooks and deny rules, for a Claude child
+if [[ -n $guard ]]; then fence=$(python3 -I "$here/fence.py" "$guard") || { echo "FAIL $target: the guard cannot be applied" >&2; exit 2; }; fi
+ghnote="Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)."
+[[ -z $fenced ]] || ghnote="GitHub cannot be read from this run."
 # GNU timeout bounds every run. Stock macOS has none, and Homebrew's coreutils names it gtimeout unless its gnubin is on
 # PATH (a scheduled job's PATH often lacks it). Without either no target can run here.
 timeout_bin=$(command -v timeout || command -v gtimeout) ||
@@ -291,6 +302,8 @@ $prompt"
     # No connectors, plugins, browser, memory or analytics (web search stays on).
     opts=(--ephemeral --skip-git-repo-check -c analytics.enabled=false -c feedback.enabled=false)
     for f in apps plugins browser_use computer_use memories; do opts+=(--disable "$f"); done
+    # --web off: no web search, no network for the shell, and none of the user's config (its MCP servers, exporters).
+    [[ $web != off ]] || opts+=(--ignore-user-config -c 'web_search="disabled"' -c sandbox_workspace_write.network_access=false)
     # Writes stay inside the working directory (Codex's own sandbox): a throwaway snapshot lets git, builds and tests
     # write there; an in-place run is read-only unless --write.
     [[ -n $write || -n $snap ]] && opts+=(--sandbox=workspace-write) || opts+=(--sandbox=read-only)
@@ -311,13 +324,15 @@ $prompt"
     # Its write sandbox puts empty .git, .codex and the like in $TMPDIR and leaves them when killed: not a shared one.
     ctmp=${TMPDIR:-/tmp}
     [[ -z $write && -z $snap ]] || { ctmp=$out.tmp; mkdir -p "$ctmp"; }
-    [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)." "The shell has no network: a build that needs to download something fails, so say so rather than skip it.")
+    [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "$ghnote" "The shell has no network: a build that needs to download something fails, so say so rather than skip it.")
 
 $prompt"
     TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build CODEX_HOME=$dir run codex exec "${opts[@]}" -o "$out" -- "$lp" </dev/null >/dev/null 2>"$err" ;;
   claude)
     # No MCP servers/connectors, user skills, memory writes or telemetry (web tools stay on).
     opts=(--no-session-persistence --strict-mcp-config --disable-slash-commands)
+    webtools=(WebFetch WebSearch) webdeny=()
+    [[ $web != off ]] || { webtools=(); webdeny=(WebFetch WebSearch); }
     if [[ -n $write ]]; then opts+=(--dangerously-skip-permissions)
     elif [[ -n $snap ]] && sandbox_usable; then
       # A throwaway snapshot: any shell command, inside Claude Code's own OS sandbox. It writes only to the snapshot and
@@ -332,27 +347,37 @@ $prompt"
       netallow="pypi.org files.pythonhosted.org registry.npmjs.org registry.yarnpkg.com proxy.golang.org sum.golang.org
                 crates.io static.crates.io index.crates.io rubygems.org repo.maven.apache.org repo1.maven.org
                 codeload.github.com raw.githubusercontent.com objects.githubusercontent.com"
-      settings=$(NETALLOW=$netallow python3 -I -c '
+      # A fenced run's shell reaches no host at all, and a guarded one runs the guard's hooks in place of none.
+      [[ -z $fenced ]] || netallow=''
+      settings=$(NETALLOW=$netallow FENCE=$fence python3 -I -c '
 import json, os, sys
-print(json.dumps({"disableAllHooks": True, "sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
+fence = json.loads(os.environ["FENCE"] or "null")
+print(json.dumps({**(fence or {"disableAllHooks": True}), "sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
                               "allowUnsandboxedCommands": False,
                               "network": {"allowedDomains": os.environ["NETALLOW"].split()},
                               "filesystem": {"allowWrite": sys.argv[1:4], "allowRead": [sys.argv[1], sys.argv[4], sys.argv[5]],
                                              "denyRead": sys.argv[6:]}}}))' "$top" "$ctmp" "$top/.git" "$here/ghshim" \
         "$here/nodelegate" "${deny[@]}")
       opts+=(--permission-mode dontAsk --settings "$settings" --setting-sources ""
-             --allowedTools "Read Grep Glob WebFetch WebSearch Bash"
-             --disallowedTools "Bash(git push:*)"
+             --allowedTools "Read Grep Glob ${webtools[*]} Bash"
+             --disallowedTools "Bash(git push:*)" ${webdeny[@]+"${webdeny[@]}"}
              "${rdeny[@]}")
       # Package managers cache under $HOME, which is read-only here: point their caches at the run's scratch directory.
       cenv=(TMPDIR="$ctmp" XDG_CACHE_HOME="$ctmp/cache" GOCACHE="$ctmp/go-build" GOTMPDIR="$ctmp" GOPATH="$ctmp/go" GOFLAGS="-modcacherw ${GOFLAGS:-}"
             npm_config_cache="$ctmp/npm" YARN_CACHE_FOLDER="$ctmp/yarn" CARGO_HOME="$ctmp/cargo")
-      cprompt="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)." "The shell reaches only package registries and download hosts (pypi, npm, Go, crates, Maven, GitHub's raw and archive hosts): any other host fails, so say so rather than skip it.")
+      netnote="The shell reaches only package registries and download hosts (pypi, npm, Go, crates, Maven, GitHub's raw and archive hosts): any other host fails, so say so rather than skip it."
+      [[ -z $fenced ]] || netnote="The shell has no network: a build that needs to download something fails, so say so rather than skip it."
+      cprompt="$(snapnote "$ctmp" "$ghnote" "$netnote")
 
 $prompt"
     else  # read-only: Glob and Grep can come back empty, so rgs (ripgrep without its program-running flags) and ls too
-      opts+=(--tools "Read,Grep,Glob,Bash,WebFetch,WebSearch" --permission-mode dontAsk
-             --allowedTools "Read Grep Glob WebFetch WebSearch Bash($here/rgs:*) Bash(ls:*)")
+      tools="Read,Grep,Glob,Bash,WebFetch,WebSearch"
+      [[ $web != off ]] || tools="Read,Grep,Glob,Bash"
+      opts+=(--tools "$tools" --permission-mode dontAsk
+             --allowedTools "Read Grep Glob ${webtools[*]} Bash($here/rgs:*) Bash(ls:*)")
+      [[ -z ${webdeny[*]-} ]] || opts+=(--disallowedTools "${webdeny[@]}")
+      # fenced: none of the user's settings, whose allow rules could widen the shell; the guard's in their place
+      if [[ -n $fenced ]]; then opts+=(--setting-sources ""); [[ -z $fence ]] || opts+=(--settings "$fence"); fi
       cprompt="To list and search files, use \`$here/rgs\` (ripgrep: \`rgs --files\`, \`rgs -n PATTERN\`) and \`ls\` through Bash; the Glob and Grep tools can return nothing here. The shell also runs read-only git commands (log, diff, show, blame, status, branch); anything else is denied. Nobody can answer a question or grant permission: do not ask, do what you can and say what you could not check.
 
 $prompt"
