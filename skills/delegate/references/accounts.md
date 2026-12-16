@@ -133,3 +133,18 @@ out another person's accounts, and the JSON carries `room_min` (minutes before t
 
 Surge and spare only reorder and widen routing of work agents already delegate; nothing is ever generated to spend
 quota.
+
+## JSON for schedulers (`pick`, `advice`)
+
+Schedulers such as delegate-cron read these keys; tests pin them (`Advice` in `tests/test_cli.py`). Keys may be added,
+never renamed or dropped.
+
+- `pick --json`, action `run`: `action group kind target pair urgency long_prompts prefer_kind runs_now reason tier
+  room_min read_age_s baseline`. Action `skip`: `action group kind reason next_reset`. Both add `click content note
+  accounts`, and `accounts` is the `advice` list below.
+- `advice --json`: `{now, accounts, resets, anchor}`; each account has `target verdict pace room_min pace_with_resets
+  reset_extra_pct clicks pair reason runs_now urgency next_reset long_prompts prefer_kind week_days_left read_age_s`.
+- `pick` and `run` print their usage to stderr with exit 2 when `--kind` is missing or a flag is bad (also with
+  `--help`). The usage names `usage: delegate pick` and `--content`; a scheduler may match on those words.
+- `pick` takes no `--target` or `--diverse`, and delegate reads no `DELEGATE_SCHEDULED`; the scheduler passes the
+  account it picked to `agent-start` itself.
