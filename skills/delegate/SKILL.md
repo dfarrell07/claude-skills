@@ -251,3 +251,13 @@ see `delegate used`),
 
 Children run with telemetry, memory, connectors/MCP and plugins off where the tool allows (agy has no such switches);
 web access stays on. Provider training and retention opt-outs are account settings that no flag controls.
+
+Two flags tighten a read-only run (not `--write`), for unattended runs and sensitive repositories:
+
+- `--web off`: no web search or fetch, no shell network, no `gh`, none of your Codex config. agy has no such switch, so
+  it is never picked. It does not limit which files the child can read.
+- `--guard DIR`: a Claude child also runs DIR's PreToolUse and UserPromptSubmit command hooks and deny rules
+  (`scripts/fence.py`; a guard that cannot be carried over refuses the run). Codex cannot run them, so a guarded Codex run
+  needs `--web off`.
+
+`DELEGATE_CONTENT` is a floor: `--content open` does not loosen a stricter value already set.
