@@ -129,6 +129,8 @@ jobs:
       - name: Run skillsaw
         uses: stbenjam/skillsaw@c85a25ebbde5a9e8b4cae8f7854dbf7e36e59dfa  # v0.11.4
 
+  # A checksum-pinned binary, not a container action: GitHub builds those before any step runs, pulling from
+  # Docker Hub, whose rate limit then fails the job.
   markdown-link-check:
     name: Markdown Links
     runs-on: ubuntu-latest
@@ -136,13 +138,32 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-
-      - name: Run markdown-link-check
-        uses: tcort/github-action-markdown-link-check@e7c7a18363c842693fadde5d41a3bd3573a7a225  # v1.1.2
         with:
-          config-file: ".markdownlinkcheck.json"
-          check-modified-files-only: "yes"
-          base-branch: ${{ github.base_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download lychee  # Last bumped: 2026-08-05; check https://github.com/lycheeverse/lychee/releases
+        env:
+          LYCHEE_SHA256: 0d48569e2dc11c1917fa98321dfd7aa675fba03b79f41e8e74afa3223e30d379
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 3 --retry-delay 5 --retry-all-errors \
+            https://github.com/lycheeverse/lychee/releases/download/lychee-v0.18.1/lychee-x86_64-unknown-linux-gnu.tar.gz
+          echo "${LYCHEE_SHA256}  lychee-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c -
+          tar xzf lychee-x86_64-unknown-linux-gnu.tar.gz lychee
+
+      - name: Check links in the changed Markdown files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff -z --name-only --diff-filter=d "${BASE_SHA}...HEAD" -- '*.md' > "$RUNNER_TEMP/changed-markdown"
+          mapfile -d '' files < "$RUNNER_TEMP/changed-markdown"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo 'No Markdown file changed'
+            exit 0
+          fi
+          "$RUNNER_TEMP/lychee" --no-progress --accept '100..=103,200..=299,429' \
+            --exclude '^https://github\.com/[^/]+/[^/]+/(issues|pull)/[0-9]+' -- "${files[@]}"
 
   gitleaks:
     name: Secret Detection
