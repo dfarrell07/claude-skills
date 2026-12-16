@@ -14,6 +14,8 @@
 #   DELEGATE_MAX_USD   spend cap for a shared-account run (default and maximum 1; shared runs ignore model, and effort above medium)
 #                      and a claude:work run (default and maximum 3)
 #   DELEGATE_WRITE=1   allow edits (default read-only; agy always runs with edits allowed)
+#   DELEGATE_CONFINE=1 `run --confine` (confine.py): the model's tools read only the system, the run's folders and those in
+#     DELEGATE_ALLOW_READ and DELEGATE_ALLOW_WRITE (real directories, one per line); read-only, snapshot runs only
 #   DELEGATE_TIMEOUT   seconds before the run is killed (default 1800; agy 3000, since high effort takes ~17 min); a
 #                      timeout ends the run (a fallback model gets only what is left of it), and a tool that ignores the
 #                      TERM is KILLed DELEGATE_KILL_GRACE seconds later (default 30)
@@ -53,7 +55,9 @@ tier=${DELEGATE_TIER:-}
 web=${DELEGATE_WEB:-} guard=${DELEGATE_GUARD:-}  # `run --web off`, `run --guard DIR` (fence.py)
 unset DELEGATE_WEB DELEGATE_GUARD
 [[ -z $web || $web == off ]] || { echo "bad DELEGATE_WEB: $web" >&2; exit 2; }
-fenced=$web$guard
+confine=${DELEGATE_CONFINE:-} allow_read=${DELEGATE_ALLOW_READ:-} allow_write=${DELEGATE_ALLOW_WRITE:-}
+unset DELEGATE_CONFINE DELEGATE_ALLOW_READ DELEGATE_ALLOW_WRITE
+fenced=$web$guard$confine
 [[ -z $tier || $tier =~ ^(cheap|balanced|top)$ ]] || { echo "bad DELEGATE_TIER: $tier" >&2; exit 2; }
 # A throwaway snapshot: DELEGATE_SNAPSHOT is the snapshot's root directory, set by delegate-cli, and the working directory
 # is inside it. Every writable root below comes from this path, never from asking git in a tree the child can change.
@@ -71,6 +75,10 @@ unsupported() { echo "unsupported: $target ($1)" >&2; exit 2; }
 # The install itself is broken (not this account): delegate-cli must not move to another account or hold this one.
 install_fault() { echo "FAIL $target: local install fault: $1" >&2; exit 2; }
 need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
+[[ -z $confine || ( -n $snap && -z $write ) ]] || unsupported "--confine is for read-only runs in delegate's own folder"
+[[ -z $confine || $tool != agy ]] || unsupported "agy's file tools run inside agy itself: they cannot be kept from its login"
+# (its login is in reach of its shell, and macOS has no second box to nest its profile in: not verified, so refused)
+[[ -z $confine || $tool != codex || $(uname -s) != Darwin ]] || unsupported "a confined codex run is not supported on macOS"
 [[ -z $fenced || -z $write ]] || unsupported "--web off and --guard are for read-only runs"
 [[ -z $fenced || $tool != agy ]] || unsupported "agy has no hooks and no web switch"
 [[ -z $guard || $tool != codex ]] || unsupported "Codex cannot run a guard's hooks or deny rules"
@@ -223,6 +231,18 @@ credential_denies() {
   for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
 }
 
+# The folders a confined run may open besides its own (sets `allowed`: r=DIR, w=DIR), checked against the credential list:
+# a folder that holds or sits in one, or holds the home, refuses the run.
+allowed_folders() {
+  local d
+  allowed=()
+  while IFS= read -r d; do [[ -z $d ]] || allowed+=("r=$d"); done <<<"$allow_read"
+  while IFS= read -r d; do [[ -z $d ]] || allowed+=("w=$d"); done <<<"$allow_write"
+  credential_denies
+  python3 -I "$here/confine.py" check "$HOME" ${allowed[@]+"${allowed[@]}"} -- "${deny[@]}" ||
+    unsupported "--confine: an allowed folder is refused"
+}
+
 # What a child in a throwaway snapshot may do, told to it (the sandboxes enforce it; this saves it trying what fails).
 snapnote() {  # $1 scratch dir, $2 what to say about gh, $3 what to say about the network
   printf '%s' "You work in a throwaway copy of the repository: run any shell command you need (git log, diff, show, blame, fetch, branch, commit with -s; builds, tests, rg, find). Keep your writes to the copy and \`$1\` (also \$TMPDIR, for scratch files): the owner's checkout is not yours to touch. $3 If \`git worktree add\` is refused, use \`git clone -q . \$TMPDIR/co\` for a second checkout (it shares the objects). $2 Nothing is sent out: no pushes, no comments or posts, no credentials. Nobody can answer a question or grant permission: do not ask, do what you can and say what you could not check."
@@ -305,13 +325,17 @@ $prompt"
     for f in apps plugins browser_use computer_use memories; do opts+=(--disable "$f"); done
     # --web off: no web search, no network for the shell, and none of the user's config (its MCP servers, exporters) or
     # rules (an allow rule runs its command outside the sandbox).
-    [[ $web != off ]] || opts+=(--ignore-user-config --ignore-rules -c 'web_search="disabled"' -c sandbox_workspace_write.network_access=false)
+    [[ $web != off ]] || opts+=(-c 'web_search="disabled"' -c sandbox_workspace_write.network_access=false)
+    [[ -z $fenced ]] || opts+=(--ignore-user-config --ignore-rules)
     # Writes stay inside the working directory (Codex's own sandbox): a throwaway snapshot lets git, builds and tests
     # write there; an in-place run is read-only unless --write.
-    [[ -n $write || -n $snap ]] && opts+=(--sandbox=workspace-write) || opts+=(--sandbox=read-only)
+    # A confined run has a permission profile instead (below): `--sandbox` would replace it.
+    if [[ -z $confine ]]; then
+      [[ -n $write || -n $snap ]] && opts+=(--sandbox=workspace-write) || opts+=(--sandbox=read-only)
+    fi
     # Codex keeps .git read-only inside its workspace; the snapshot's own git directory is the child's to write, and so is
     # the snapshot root when the run started in a subdirectory of it.
-    if [[ -n $snap && -z $write && -d $snap/.git ]]; then
+    if [[ -z $confine && -n $snap && -z $write && -d $snap/.git ]]; then
       opts+=(-c "sandbox_workspace_write.writable_roots=[\"$snap\",\"$snap/.git\"]")
     fi
     [[ -n $model ]] && opts+=(-m "$model")
@@ -329,13 +353,36 @@ $prompt"
     [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "$ghnote" "The shell has no network: a build that needs to download something fails, so say so rather than skip it.")
 
 $prompt"
-    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build CODEX_HOME=$dir run codex exec "${opts[@]}" -o "$out" -- "$lp" </dev/null >/dev/null 2>"$err" ;;
+    box=() cli=(codex) answer=$out
+    if [[ -n $confine ]]; then
+      command -v bwrap >/dev/null && bwrap --ro-bind / / --unshare-user true 2>/dev/null ||
+        unsupported "a confined codex run needs bubblewrap"
+      allowed_folders
+      # The box shows the CLI's process only the system, its login and the run's folders; the profile hides the login from
+      # the model's shell. The answer is written inside the run's scratch folder: nothing else of the run folder is there.
+      while IFS= read -r -d '' a; do box+=("$a"); done < <(python3 -I "$here/confine.py" box "$HOME" "$snap" "$ctmp" "$dir" "$here" \
+        codex ${allowed[@]+"${allowed[@]}"})
+      ((${#box[@]} > 2)) || install_fault "confine.py could not build the box"
+      cli=("${box[${#box[@]} - 1]}"); unset "box[${#box[@]} - 1]"
+      table=$(python3 -I "$here/confine.py" profile "$snap" "$ctmp" "$dir" ${allowed[@]+"${allowed[@]}"}) ||
+        install_fault "confine.py could not build codex's profile"
+      opts+=(-c 'default_permissions="delegate_confined"' -c "permissions.delegate_confined.filesystem=$table"
+             -c permissions.delegate_confined.network.enabled=false)
+      answer=$ctmp/answer; rm -f "$answer"
+    fi
+    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build CODEX_HOME=$dir run ${box[@]+"${box[@]}"} "${cli[@]}" exec "${opts[@]}" \
+      -o "$answer" -- "$lp" </dev/null >/dev/null 2>"$err"
+    rc=$?
+    # (-f and not -L: the box's answer file is the child's to replace, so a link is never followed)
+    [[ $answer == "$out" || ! -f $answer || -L $answer ]] || mv "$answer" "$out"
+    (exit "$rc") ;;
   claude)
     # No MCP servers/connectors, user skills, memory writes or telemetry (web tools stay on).
     opts=(--no-session-persistence --strict-mcp-config --disable-slash-commands)
     webtools=(WebFetch WebSearch) webdeny=()
     [[ $web != off ]] || { webtools=(); webdeny=(WebFetch WebSearch); }
     if [[ -n $write ]]; then opts+=(--dangerously-skip-permissions)
+    elif [[ -n $confine ]] && ! sandbox_usable; then unsupported "a confined claude run needs its sandbox (bubblewrap, socat)"
     elif [[ -n $snap ]] && sandbox_usable; then
       # A throwaway snapshot: any shell command, inside Claude Code's own OS sandbox. It writes only to the snapshot and
       # this run's scratch dir, cannot read credential dirs, and `git push` is denied (the snapshot has no remote either).
@@ -343,6 +390,14 @@ $prompt"
       # delegate's own shims stay readable even when the plugin lives under a denied Claude config dir (~/.claude/plugins)
       credential_denies
       top=$snap
+      # A confined run: the home, temp and runtime dirs are unreadable to the shell but for the run's folders and the
+      # allowed ones, and the shell is the only file tool, since Read, Grep and Glob run outside the sandbox.
+      hid='' more_read='' more_write=''
+      if [[ -n $confine ]]; then
+        allowed_folders
+        hid=$(python3 -I "$here/confine.py" hidden "$HOME") || install_fault "confine.py could not list what to hide"
+        more_read=$ctmp$'\n'$(realpath -- "$(command -v claude)")$'\n'$allow_read$'\n'$allow_write more_write=$allow_write
+      fi
       rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d)" "Read(/$d/**)"); done  # the Read tool too, not only the shell
       # Package registries and download hosts only (not github.com: it takes pushes), so builds and tests can fetch their
       # dependencies. The child's web tools reach any page anyway, so this is no new way out for a read secret.
@@ -351,17 +406,26 @@ $prompt"
                 codeload.github.com raw.githubusercontent.com objects.githubusercontent.com"
       # A fenced run's shell reaches no host at all, and a guarded one runs the guard's hooks in place of none.
       [[ -z $fenced ]] || netallow=''
-      settings=$(NETALLOW=$netallow FENCE=$fence python3 -I -c '
+      settings=$(NETALLOW=$netallow FENCE=$fence HIDDEN=$hid MORE_READ=$more_read MORE_WRITE=$more_write python3 -I -c '
 import json, os, sys
 fence = json.loads(os.environ["FENCE"] or "null")
+hid, more_read, more_write = (os.environ[k].split("\n") for k in ("HIDDEN", "MORE_READ", "MORE_WRITE"))
+hid, more_read, more_write = (list(filter(None, x)) for x in (hid, more_read, more_write))
 print(json.dumps({**(fence or {"disableAllHooks": True}), "sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
                               "allowUnsandboxedCommands": False,
                               "network": {"allowedDomains": os.environ["NETALLOW"].split()},
-                              "filesystem": {"allowWrite": sys.argv[1:4], "allowRead": [sys.argv[1], sys.argv[4], sys.argv[5]],
-                                             "denyRead": sys.argv[6:]}}}))' "$top" "$ctmp" "$top/.git" "$here/ghshim" \
+                              "filesystem": {"allowWrite": sys.argv[1:4] + more_write,
+                                             "allowRead": [sys.argv[1], sys.argv[4], sys.argv[5]] + more_read,
+                                             "denyRead": hid + sys.argv[6:]}}}))' "$top" "$ctmp" "$top/.git" "$here/ghshim" \
         "$here/nodelegate" "${deny[@]}")
+      readtools="Read Grep Glob "
+      if [[ -n $confine ]]; then
+        readtools=''
+        tools="Bash,WebFetch,WebSearch"; [[ $web != off ]] || tools="Bash"
+        opts+=(--tools "$tools")
+      fi
       opts+=(--permission-mode dontAsk --settings "$settings" --setting-sources ""
-             --allowedTools "Read Grep Glob ${webtools[*]} Bash"
+             --allowedTools "$readtools${webtools[*]} Bash"
              --disallowedTools "Bash(git push:*)" ${webdeny[@]+"${webdeny[@]}"}
              "${rdeny[@]}")
       # Package managers cache under $HOME, which is read-only here: point their caches at the run's scratch directory.

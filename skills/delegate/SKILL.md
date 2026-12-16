@@ -252,7 +252,7 @@ see `delegate used`),
 Children run with telemetry, memory, connectors/MCP and plugins off where the tool allows (agy has no such switches);
 web access stays on. Provider training and retention opt-outs are account settings that no flag controls.
 
-Two flags tighten a read-only run (not `--write`), for unattended runs and sensitive repositories:
+Three flags tighten a read-only run (not `--write`), for unattended runs and sensitive repositories:
 
 - `--web off`: no web search or fetch, no shell network, no `gh`, none of your Codex config. agy has no such switch, so
   `run` and `pick --web off` never pick it. It does not limit which files the child can read.
@@ -270,5 +270,13 @@ Two flags tighten a read-only run (not `--write`), for unattended runs and sensi
   macOS do not grant others access to them). Only `settings.json` is read (a `settings.local.json` is ignored). The hook's
   process group is killed when the hook ends, so a child it leaves running holds no pipe of the wrapper (one that starts its
   own session escapes this).
+- `--confine [--allow-read DIR]... [--allow-write DIR]...`: what the child's tools may read. The run starts in an empty
+  folder (no snapshot of yours; not with `--in-place`) and sees that, the allowed folders and the system (`/usr`, `/etc`,
+  `/opt`, `/var/tmp`): not the home, `/tmp`, `/run`, mounts or the rest of `/var`. It has no `gh` and its shell no
+  network. An allowed folder is a real directory that neither holds the home nor touches a credential path. Claude:
+  its own sandbox, with the shell as its only file tool. Codex, Linux only: bubblewrap around the CLI, and a permission
+  profile that hides its login from its shell. agy reads files inside its own process, so it is never picked (nor by
+  `pick --confine`). Web tools still work unless `--web off`, so add that where the files read must not be sent anywhere.
+  The answer and whatever is written to an allowed folder are the child's: treat them as untrusted, links included.
 
 `DELEGATE_CONTENT` is a floor: `--content open` does not loosen a stricter value already set.

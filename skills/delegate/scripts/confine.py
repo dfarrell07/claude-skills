@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""`run --confine` (delegate-cron's scheduled runs): what a delegated child's tools may read.
+
+Readable: the system, /var/tmp, the run's own folders and the folders the caller allows. Hidden: the home and every other
+home, the runtime and temp dirs, mounts and the rest of /var. The model's tools are held to that by an operating system
+sandbox, never by a prompt: Claude Code's own (delegate.sh gives it these directories; the shell is its only file tool),
+and for codex a bubblewrap box around the whole CLI with, inside it, codex's permission profile hiding its login dir from
+its shell. agy reads files inside its own process, so it cannot be kept from its login and is refused.
+
+    confine.py hidden HOME                                   one hidden directory per line
+    confine.py check HOME ALLOW... -- DENIED...              exit 2 unless every ALLOW (r=DIR or w=DIR) is safe to open
+    confine.py box HOME SNAP SCRATCH LOGIN HELPERS TOOL ALLOW...   NUL-separated: the bwrap command, ending `-- TOOL`
+    confine.py profile SNAP SCRATCH LOGIN ALLOW...           codex's filesystem table"""
+
+import json
+import os
+import platform
+import shutil
+import sys
+
+KEEP = ("usr", "etc", "bin", "sbin", "lib", "lib32", "lib64", "opt", "proc", "dev", "sys", "var")  # top-level system trees
+KEEP_VAR = ("tmp",)
+MAC_HIDDEN = ("/Users", "/Volumes", "/private/tmp", "/private/var/folders", "/private/var/log", "/private/var/mail",
+              "/private/var/root", "/private/var/spool")
+
+
+class ConfineError(Exception):
+    pass
+
+
+def within(path, top):
+    return path == top or path.startswith(top.rstrip("/") + "/")
+
+
+def hidden(home, system=None, top="/"):
+    """-> the directories a confined child must not read, none inside another."""
+    if (system or platform.system()) == "Darwin":
+        paths = list(MAC_HIDDEN)
+    else:
+        var = os.path.join(top, "var")
+        paths = [os.path.join(top, n) for n in os.listdir(top) if n not in KEEP]
+        paths += [os.path.join(var, n) for n in os.listdir(var) if n not in KEEP_VAR] if os.path.isdir(var) else []
+        paths.append(os.path.join(top, "dev/shm"))  # other programs' shared memory
+    found = sorted({os.path.realpath(p) for p in [*paths, home]}, key=len)
+    out = []
+    for p in found:
+        # a link into the system (or to the root itself) must not take the system away
+        if not os.path.isdir(p) or p == "/" or within(p, os.path.join(top, "usr")) or within(p, os.path.join(top, "etc")):
+            continue
+        if not any(within(p, q) for q in out):
+            out.append(p)
+    return sorted(out)
+
+
+def parse(allowed):
+    """["r=/a", "w=/b"] -> [("r", "/a"), ("w", "/b")]"""
+    out = []
+    for item in allowed:
+        mode, sep, path = item.partition("=")
+        if not sep or mode not in ("r", "w"):
+            raise ConfineError(f"not r=DIR or w=DIR: {item}")
+        out.append((mode, path))
+    return out
+
+
+def check_allowed(home, allowed, denied=()):
+    """Each allowed folder: a real directory, not one that holds the home, and clear of every credential path."""
+    home = os.path.realpath(home)
+    for _, path in allowed:
+        if not path or "\n" in path or not os.path.isdir(path) or os.path.realpath(path) != path:
+            raise ConfineError(f"allowed folder {path!r}: not a directory (give its real path)")
+        if within(home, path):
+            raise ConfineError(f"allowed folder {path}: it holds the home")
+        for d in map(os.path.realpath, denied):
+            if within(path, d) or within(d, path):
+                raise ConfineError(f"allowed folder {path}: it overlaps a credential path ({d})")
+
+
+def install_paths(tool):
+    """What the CLI's process needs to start when it lives under a hidden directory: its package (npm) or its one file,
+    and node's binary for a script."""
+    exe = shutil.which(tool)
+    if not exe:
+        raise ConfineError(f"{tool} is not on PATH")
+    real = os.path.realpath(exe)
+    parts = real.split(os.sep)
+    if "node_modules" in parts:
+        i = len(parts) - 1 - parts[::-1].index("node_modules")
+        out = [os.sep.join(parts[:i + 2])]  # node_modules/@scope (the platform package may sit beside) or node_modules/pkg
+    else:
+        out = [real]
+    node = shutil.which("node")
+    if real.endswith(".js") and node:
+        out.append(os.path.realpath(node))
+    return real, out
+
+
+def box(home, snap, scratch, login, helpers, tool, allowed):
+    """-> the bwrap command line that runs `tool` seeing only the system, the run's folders and the allowed ones."""
+    out = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent", "--new-session"]
+    gone = hidden(home)
+    for p in gone:
+        out += ["--tmpfs", p]
+    exe, installed = install_paths(tool)
+    binds = {}  # path -> "--ro-bind" or "--bind"
+    resolv = os.path.realpath("/etc/resolv.conf")  # usually a link into /run
+    if os.path.isfile(resolv) and any(within(resolv, p) for p in gone):
+        binds[resolv] = "--ro-bind"
+    for p in [*installed, helpers] + [p for m, p in allowed if m == "r"]:
+        binds[os.path.realpath(p)] = "--ro-bind"
+    for p in [login, snap, scratch] + [p for m, p in allowed if m == "w"]:
+        binds[os.path.realpath(p)] = "--bind"
+    for p in sorted(binds, key=len):  # a parent is mounted before what sits in it
+        out += [binds[p], p, p]
+    return out + ["--", exe]
+
+
+def profile(snap, scratch, login, allowed):
+    """codex's permission profile inside the box: its shell reads what the box shows, never its login."""
+    rules = {":root": "read", os.path.realpath(login): "deny", snap: "write", scratch: "write"}
+    if os.path.isdir(f"{snap}/.git"):
+        rules[f"{snap}/.git"] = "write"
+    for mode, path in allowed:
+        rules[path] = "write" if mode == "w" else "read"
+    return "{" + ",".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in rules.items()) + "}"
+
+
+def main(argv):
+    try:
+        cmd, args = argv[0], argv[1:]
+        if cmd == "hidden":
+            print("\n".join(hidden(args[0])))
+        elif cmd == "check":
+            split = args.index("--")
+            check_allowed(args[0], parse(args[1:split]), args[split + 1:])
+        elif cmd == "box":
+            sys.stdout.write("".join(a + "\0" for a in box(*args[:6], parse(args[6:]))))
+        elif cmd == "profile":
+            print(profile(*args[:3], parse(args[3:])))
+        else:
+            raise ConfineError(f"unknown command {cmd}")
+    except (ConfineError, IndexError, ValueError, TypeError, OSError) as e:
+        print(f"confine: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

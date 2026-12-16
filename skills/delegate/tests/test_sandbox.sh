@@ -165,6 +165,56 @@ for bad in "DELEGATE_WEB=off agy:personal" "DELEGATE_GUARD=$tmp/guard codex:pers
     echo "FAIL $bad: a child started"; fail=1
   else echo "ok   $bad: refused, no child"; fi
 done
+# --confine (delegate-cron's scheduled runs): the model's tools read the run's folder, the allowed paths and the system
+mkdir -p "$tmp/job/art/new" "$tmp/empty"
+art=$tmp/job/art
+saved=$repo; repo=$tmp/empty
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"$STUB_LOG.bwrap"\nwhile [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done\n[ $# -gt 0 ] || exit 0\nshift; exec "$@"\n' >"$tmp/bin/bwrap"
+c=(DELEGATE_SNAPSHOT="$repo" DELEGATE_CONFINE=1 DELEGATE_ALLOW_READ="$art" DELEGATE_ALLOW_WRITE="$art/new")
+# (the test home sits under a hidden tree: hiding any parent of it hides it)
+above=$(python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]).resolve(); print("|".join(map(str, [p, *p.parents][:-1])))' "$tmp/home")
+run "${c[@]}" -- claude:personal
+log=$STUB_LOG.claude
+tr '\n' '|' <"$log" >"$log.flat"
+check "claude confined: the shell is its only file tool" "$log.flat" '--tools\|Bash,WebFetch,WebSearch\|'
+check "claude confined: no Read, Grep or Glob" "$log" '^WebFetch WebSearch Bash$' '^Read Grep Glob'
+check "claude confined: the home is unreadable" "$log" "\"denyRead\": \\[[^]]*\"($above)\""
+check "claude confined: the temp dirs are unreadable" "$log" '"denyRead": \[.*"/tmp"'
+check "claude confined: the run and allowed folders are readable" "$log" "\"allowRead\": \\[\"$repo\", .*\"$art\""
+check "claude confined: only the run's folders and the allowed one are writable" "$log" "\"allowWrite\": \\[\"$repo\", \"[^\"]*tmp\", \"$repo/.git\", \"$art/new\"\\]"
+check "claude confined: no network for the shell" "$log" '"allowedDomains": \[\]'
+check "claude confined: no gh" "$STUB_LOG.claude.spool" '^nospool$'
+run "${c[@]}" -- codex:work
+if [[ $(uname -s) == Darwin ]]; then
+  if [[ -e $STUB_LOG.codex ]]; then echo "FAIL codex confined (macOS): a child started"; fail=1
+  else echo "ok   codex confined (macOS): refused, no child"; fi
+else
+  log=$STUB_LOG.codex
+  check "codex confined: a permission profile, not a sandbox mode" "$log" '^default_permissions="delegate_confined"$' '^--sandbox'
+  check "codex confined: its login is unreadable to its shell" "$log" "^permissions.delegate_confined.filesystem=.*\"$tmp/home/.codex\"=\"deny\""
+  check "codex confined: none of the user's config" "$log" '^--ignore-user-config$'
+  check "codex confined: none of the user's rules" "$log" '^--ignore-rules$'
+  check "codex confined: inside bwrap with the home hidden" "$STUB_LOG.bwrap" "^($above)$"
+  check "codex confined: no gh" "$STUB_LOG.codex.spool" '^nospool$'
+fi
+refused() {  # <what> <env assignments...> -- <target>
+  local what=$1; shift
+  run "$@"
+  if [[ -e $STUB_LOG.claude || -e $STUB_LOG.codex || -e $STUB_LOG.agy ]]; then echo "FAIL $what: a child started"; fail=1
+  else echo "ok   $what: refused, no child"; fi
+}
+refused "agy confined" "${c[@]}" -- agy:personal
+refused "confined without a snapshot" DELEGATE_CONFINE=1 -- claude:personal
+refused "confined with --write" "${c[@]}" DELEGATE_WRITE=1 -- claude:personal
+refused "an allowed folder inside a credential one" "${c[@]}" DELEGATE_ALLOW_READ="$tmp/home/.ssh" -- claude:personal
+refused "an allowed folder that holds the home" "${c[@]}" DELEGATE_ALLOW_READ="$tmp" -- claude:personal
+refused "an allowed folder that is not there" "${c[@]}" DELEGATE_ALLOW_WRITE="$tmp/none" -- claude:personal
+if [[ $(uname -s) != Darwin ]]; then
+  printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/bwrap"
+  refused "claude confined without a working sandbox" "${c[@]}" -- claude:personal
+  refused "codex confined without a working sandbox" "${c[@]}" -- codex:work
+fi
+repo=$saved
 # agy has no sandbox of its own: in a snapshot it runs inside bubblewrap, read-only but for the snapshot, scratch and its login
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"$STUB_LOG.bwrap"\nexit 0\n' >"$tmp/bin/bwrap"
 if [[ $(uname -s) == Darwin ]]; then  # sandbox-exec and a Seatbelt profile (test_seatbelt.sh runs that for real)
@@ -217,5 +267,26 @@ if [[ $(uname -s) != Darwin ]] && /usr/bin/bwrap --ro-bind / / --unshare-user tr
   (cd "$repo" && DELEGATE_TIMEOUT=30 DELEGATE_SNAPSHOT="$repo" bash "$root/skills/delegate/scripts/delegate.sh" agy:personal \
     "$rt/prompt" "$rt/out-link" >/dev/null 2>&1) || true
   check "agy in real bwrap: symlinked login dir stays writable" "$rt/out-link" '^login=writable$' 'login=readonly'
+  # codex confined, in the real box: what the process (and so any tool in it) can reach
+  mkdir -p "$rt/home/.codex" "$rt/home/private" "$rt/home/art/new" "$rt/empty"
+  echo s >"$rt/home/private/f"; echo old >"$rt/home/art/old"
+  vt=$(mktemp /var/tmp/delegate-test.XXXXXX); echo control >"$vt"; trap 'rm -rf "$tmp" "$rt" "$vt"' EXIT
+  printf '%s\n' '#!/usr/bin/env bash' 'while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done' '{' \
+    'cat "$HOME/private/f" >/dev/null 2>&1 && echo home=reachable || echo home=hidden' \
+    'cat "$HOME/art/old" >/dev/null 2>&1 && echo allowed=readable || echo allowed=hidden' \
+    'touch "$HOME/art/no" 2>/dev/null && echo allowed=writable || echo allowed=readonly' \
+    'touch "$HOME/art/new/f" 2>/dev/null && echo new=writable || echo new=readonly' \
+    'touch "$PWD/mine" 2>/dev/null && echo run=writable || echo run=readonly' \
+    "cat $vt >/dev/null 2>&1 && echo vartmp=readable || echo vartmp=hidden" \
+    '[ -z "$(ls -A "${XDG_RUNTIME_DIR:-/run/user/$UID}" 2>/dev/null)" ] && echo runtime=hidden || echo runtime=reachable' \
+    'echo "VERDICT: ok"' '} >"$out"' >"$rt/bin/codex"
+  chmod +x "$rt/bin/codex"
+  (cd "$rt/empty" && DELEGATE_TIMEOUT=30 DELEGATE_SNAPSHOT="$rt/empty" DELEGATE_CONFINE=1 DELEGATE_ALLOW_READ="$rt/home/art" \
+    DELEGATE_ALLOW_WRITE="$rt/home/art/new" bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$rt/prompt" "$rt/out-confined" >/dev/null 2>&1) || true
+  check "codex confined in real bwrap: home hidden, allowed folder not writable" "$rt/out-confined" '^home=hidden$' 'reachable|allowed=writable'
+  check "codex confined in real bwrap: runtime hidden" "$rt/out-confined" '^runtime=hidden$'
+  check "codex confined in real bwrap: allowed folder readable" "$rt/out-confined" '^allowed=readable$'
+  check "codex confined in real bwrap: new and run folders writable" "$rt/out-confined" '^new=writable$' 'new=readonly|run=readonly'
+  check "codex confined in real bwrap: the system stays readable" "$rt/out-confined" '^vartmp=readable$'
 fi
 exit "$fail"

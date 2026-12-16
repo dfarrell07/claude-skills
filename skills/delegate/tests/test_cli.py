@@ -3051,6 +3051,39 @@ class Refusals(unittest.TestCase):
             self.assertEqual(p.returncode, 2, (cmd, p.stdout, p.stderr))
             self.assertIn("given twice", p.stderr, cmd)
 
+    def test_confine_hides_every_top_level_tree_but_the_system(self):
+        top = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, top)
+        for d in ("usr/x", "etc", "var/tmp", "var/lib", "home/u", "data", "dev"):
+            os.makedirs(f"{top}/{d}")
+        os.symlink(f"{top}/usr/x", f"{top}/link-into-usr")  # hiding it would take the system away
+        os.symlink(f"{top}/home", f"{top}/link-to-home")    # one mount, not two
+        os.symlink("/", f"{top}/link-to-root")
+        got = cli.confine.hidden(f"{top}/home/u", "Linux", top)
+        self.assertEqual(got, [f"{top}/data", f"{top}/home", f"{top}/var/lib"])
+
+    def test_confine_refuses_what_cannot_be_confined(self):
+        env = self.content_env()
+        d, home = os.path.realpath(tempfile.mkdtemp()), os.path.realpath(env.get("HOME") or os.path.expanduser("~"))
+        self.addCleanup(shutil.rmtree, d)
+        for args, code, say in (
+                (("--confine", "--target", "agy:personal"), 4, "agy's file tools"),
+                (("--confine", "--in-place"), 2, "--confine"),
+                (("--confine", "--in-place", "--write"), 2, "--confine"),
+                (("--allow-read", d), 2, "need --confine"),
+                (("--allow-write", d), 2, "need --confine"),
+                (("--confine", "--allow-read", f"{d}/none"), 2, "not a directory"),
+                (("--confine", "--allow-read", ""), 2, "not a directory"),
+                (("--confine", "--allow-read", home), 2, "holds the home"),
+                (("--confine", "--allow-write", "/"), 2, "holds the home")):
+            p = self.run_cli("run", *args, "--kind", "review", "--prompt", "x", env=env)
+            self.assertEqual(p.returncode, code, (args, p.stderr))
+            self.assertIn(say, p.stderr, args)
+
+    def test_pick_with_confine_never_names_agy(self):
+        self.assertLessEqual({t for t in b.TARGETS if b.TARGETS[t].tool == "agy"}, cli.unfit_targets(False, None, True))
+        self.assertEqual(cli.unfit_targets(False, None, False), set())
+
     def test_a_guards_hooks_run_for_its_project_and_block_on_any_failure(self):
         d = self.guard_project([{"type": "command", "command": 'test -d "${CLAUDE_PROJECT_DIR}/.claude" || exit 1',
                                  "timeout": 7}])
@@ -3580,6 +3613,19 @@ esac
             f.write('#!/bin/bash\nprintf "VERDICT: web=${DELEGATE_WEB-unset} guard=${DELEGATE_GUARD-unset}\\n" >"$3"\n')
         inherited = {"DELEGATE_WEB": "off", "DELEGATE_GUARD": "/inherited"}
         for plan, want in (({}, "web=unset guard=unset"), ({"web_off": True, "guard": "/g"}, "web=off guard=/g")):
+            self.plan.update(plan)
+            with unittest.mock.patch.dict(os.environ, inherited):
+                res = self.run_one("ok")
+            self.assertTrue(res["ok"], res)
+            self.assertIn(want, res["line"])
+
+    def test_confinement_reaches_delegate_sh_from_the_plan_alone(self):
+        with open(f"{self.tmp}/delegate.sh", "w") as f:
+            f.write('#!/bin/bash\nprintf "VERDICT: c=${DELEGATE_CONFINE-unset} r=${DELEGATE_ALLOW_READ-unset} '
+                    'w=${DELEGATE_ALLOW_WRITE-unset}\\n" >"$3"\n')
+        inherited = {"DELEGATE_CONFINE": "1", "DELEGATE_ALLOW_READ": "/inherited", "DELEGATE_ALLOW_WRITE": "/inherited"}
+        for plan, want in (({}, "c=unset r=unset w=unset"),
+                           ({"confine": True, "allow_read": ["/a"], "allow_write": ["/b"]}, "c=1 r=/a w=/b")):
             self.plan.update(plan)
             with unittest.mock.patch.dict(os.environ, inherited):
                 res = self.run_one("ok")

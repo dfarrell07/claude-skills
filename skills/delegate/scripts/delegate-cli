@@ -22,6 +22,7 @@ if sys.version_info < (3, 10):  # before the modules below, which use 3.10 synta
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import budget as b  # noqa: E402
+import confine  # noqa: E402
 import fence  # noqa: E402
 import models as mdl  # noqa: E402
 import limits  # noqa: E402
@@ -60,6 +61,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate pick --kind K [--content personal|internal|open] [--json]   the account for the next scheduled run, or skip and why
       [--baseline]  a run that must happen: the least-bad account that is not blocked (a hold counts as one run)
       [--family F]  only a tool (claude, codex, agy) or an agent-start pair (claude/personal)   [--own-only] never another person's
+      [--confine]  only an account whose run can take `run --confine`
       [--in-flight TARGET=N]  sessions already started there (runs_now is net of them)   [--probe-shared] re-read a stale shared account
   delegate lease acquire TARGET --ttl MINUTES | release TARGET [ID] | list
       A slot hold on another person's account for a session you start yourself (it holds no slot); lapses at its ttl.
@@ -76,7 +78,9 @@ delegate: hand a self-contained task to agents on other models and accounts.
       outside the range); DELEGATE_LIMIT_<NAME>=v sets one for one process tree. A change reaches the next command.
   delegate run --kind lookup|review|audit [--content personal|internal|open] [--diverse N | --target T ...] [--chain]
                [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F | --prompt-file -)
-      Starts in the background and prints the run directory at once.
+               [--confine [--allow-read DIR]... [--allow-write DIR]...]
+      Starts in the background and prints the run directory at once. --confine: the run starts in an empty folder and its
+      tools read only that, the allowed folders and the system, never the home (claude; codex on Linux; not agy).
   delegate where                              (what this machine can use per group, from cached readings;
                                                unchecked: not read lately, a run checks it; not picked: never
                                                chosen automatically, with the reason)
@@ -410,9 +414,23 @@ def resolve_content(asked):
     return own
 
 
-def unfit_targets(web_off, guard):
-    """-> the targets whose CLI cannot take a --web off or --guard run."""
-    return {t for t in b.TARGETS if fence.unfit(b.TARGETS[t].tool, web_off, guard)}
+def unfit_targets(web_off, guard, confine=False):
+    """-> the targets whose CLI cannot take a --web off, --guard or --confine run."""
+    return {t for t in b.TARGETS if fence.unfit(b.TARGETS[t].tool, web_off, guard, confine)}
+
+
+def allowed_dirs(flag, paths):
+    """--allow-read/--allow-write -> real directories, none holding the home. delegate.sh checks them again, against the
+    credential paths too."""
+    out = []
+    for x in paths or ():
+        real = os.path.realpath(x) if x else ""
+        try:
+            confine.check_allowed(os.path.expanduser("~"), [("r", real)])
+        except confine.ConfineError as e:
+            die(f"{flag} {x!r}: {e}")
+        out.append(real)
+    return out
 
 
 def refuse_content(targets, content):
@@ -799,10 +817,10 @@ class Once(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-# set for a `run --web off` or `--guard` call: a built-in subagent has neither, so none is advised
+# set for a `run --web off`, `--guard` or `--confine` call: a built-in subagent has none of them, so none is advised
 FENCED = False
-NO_STAND_IN = ("use no built-in subagent: it has neither the guard nor the web switch, so it is no stand-in for this "
-               "run; wait, or leave the run out")
+NO_STAND_IN = ("use no built-in subagent: it has neither the guard nor the web switch, nor any confinement, so it is no "
+               "stand-in for this run; wait, or leave the run out")
 
 
 OWN_SCARCE_LEFT = knob("OWN_SCARCE_LEFT", 10, 0, 50,
@@ -914,6 +932,13 @@ def cmd_run(a):
     web_off, guard, asked_guard = getattr(a, "web", None) == "off", None, getattr(a, "guard", None)
     if (web_off or asked_guard is not None) and a.write:
         die("--web off and --guard are for read-only runs: a --write shell is not confined")
+    confined = bool(getattr(a, "confine", False))
+    if confined and (a.in_place or a.write):
+        die("--confine is for read-only runs in delegate's own folder: not with --in-place or --write")
+    if not confined and (getattr(a, "allow_read", None) or getattr(a, "allow_write", None)):
+        die("--allow-read and --allow-write need --confine")
+    allow_read = allowed_dirs("--allow-read", getattr(a, "allow_read", None))
+    allow_write = allowed_dirs("--allow-write", getattr(a, "allow_write", None))
     if asked_guard is not None:
         try:
             guard = fence.guard_dir(asked_guard)
@@ -921,8 +946,8 @@ def cmd_run(a):
         except fence.FenceError as e:
             die(str(e))
     global FENCED
-    FENCED = bool(web_off or guard)
-    unfit = unfit_targets(web_off, guard)
+    FENCED = bool(web_off or guard or confined)
+    unfit = unfit_targets(web_off, guard, confined)
     guessed = False  # kept for the plan's repick/spill records
     if a.chain and not (a.diverse or len(a.target or []) > 1):
         die("--chain needs --diverse N or several --target")
@@ -950,7 +975,7 @@ def cmd_run(a):
             if not b.available(t):  # before anything is read: a reading is a request on the account
                 die(f"{t} is another person's account: a scheduled run never uses one", 1)
             if t in unfit:
-                die(f"{t} not started: {fence.unfit(b.TARGETS[t].tool, web_off, guard)}", 4)
+                die(f"{t} not started: {fence.unfit(b.TARGETS[t].tool, web_off, guard, confined)}", 4)
             if exclude_agy and b.TARGETS[t].tool == "agy":
                 die("agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here; name another target" if no_box
                     else "agy cannot run read-only; drop --in-place, or add --write")
@@ -1000,8 +1025,8 @@ def cmd_run(a):
     else:
         targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, skip=unfit,
                                       kind=a.kind)
-        if not targets and unfit:  # a built-in subagent is no stand-in: it has neither the guard nor the web switch
-            die(f"no account can take this --web off/--guard run now ({why_none(a.group, now, exclude_agy, guessed, no_box)})", 3)
+        if not targets and FENCED:  # a built-in subagent is no stand-in: it has neither the guard nor the web switch
+            die(f"no account can take this --web off/--guard/--confine run now ({why_none(a.group, now, exclude_agy, guessed, no_box)})", 3)
         if not targets:
             why = why_none(a.group, now, exclude_agy, a.write or guessed, no_box)
             die(no_target(a.group, "; ".join([why] + [n for n in notes if n.startswith("skipped")])), 3)
@@ -1037,6 +1062,9 @@ def cmd_run(a):
     try:
         if a.in_place:
             workdir, where, top = os.getcwd(), "your directory (in place)", None
+        elif confined:  # nothing of the caller's directory: what the run may read is named with --allow-read
+            workdir, where, top = f"{rundir}/src", "an empty folder (confined)", None
+            os.mkdir(workdir, 0o700)
         else:
             workdir, where, top = snapshot(os.getcwd(), rundir)
             if top:  # paths the caller cites into its tree point into the snapshot instead
@@ -1050,6 +1078,7 @@ def cmd_run(a):
                 "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort,
                 "kind": a.kind, "tier": a.tier, "lapse_only": a.lapse_only, "named": bool(a.target),
                 **({"web_off": True} if web_off else {}), **({"guard": guard} if guard else {}),
+                **({"confine": True, "allow_read": allow_read, "allow_write": allow_write} if confined else {}),
                 # a lone picked, read-only run may move once to the next candidate when its account has no room
                 **({"repick": {"exclude_agy": exclude_agy, "guessed": guessed}}
                    if not a.target and not a.write and not a.chain and len(targets) == 1 else {}),
@@ -1524,7 +1553,8 @@ MODEL_MARK = "delegate-model: "  # delegate.sh's line naming the model that answ
 def run_one(rundir, i, target, prompt_file, plan):
     env = {k: v for k, v in os.environ.items()
            if k not in ("DELEGATE_SHARED_OK", "DELEGATE_SHARED_LAPSE", "DELEGATE_WRITE", "DELEGATE_SNAPSHOT",
-                        "DELEGATE_GH_CWD", "DELEGATE_EFFORT", "DELEGATE_WEB", "DELEGATE_GUARD")
+                        "DELEGATE_GH_CWD", "DELEGATE_EFFORT", "DELEGATE_WEB", "DELEGATE_GUARD",
+                        "DELEGATE_CONFINE", "DELEGATE_ALLOW_READ", "DELEGATE_ALLOW_WRITE")
            and not (k == "DELEGATE_MODEL" and not plan.get("keep_model"))}
     if plan["write"]:
         env["DELEGATE_WRITE"] = "1"
@@ -1532,6 +1562,10 @@ def run_one(rundir, i, target, prompt_file, plan):
         env["DELEGATE_WEB"] = "off"
     if plan.get("guard"):
         env["DELEGATE_GUARD"] = plan["guard"]
+    if plan.get("confine"):
+        env["DELEGATE_CONFINE"] = "1"
+        env["DELEGATE_ALLOW_READ"] = "\n".join(plan.get("allow_read", []))
+        env["DELEGATE_ALLOW_WRITE"] = "\n".join(plan.get("allow_write", []))
     if plan["workdir"].startswith(rundir + "/"):  # a throwaway snapshot: the child may write there (delegate.sh)
         # its root (the snapshot itself, or the empty directory outside a repository), which delegate.sh checks; gh reads
         # run in the caller's own directory
@@ -1650,7 +1684,7 @@ def run_retrying(rundir, i, target, plan):
         b.invalidate(target)  # the next read of this account is a new one
     elif cls not in ("busy", "shared"):
         record_unusable([res], now)  # the first result is replaced below: the supervisor never sees it
-    skip = {target} | unfit_targets(plan.get("web_off"), plan.get("guard"))
+    skip = {target} | unfit_targets(plan.get("web_off"), plan.get("guard"), plan.get("confine"))
     if cls == "missing":  # every account of that CLI fails the same way
         skip |= {x for x in b.TARGETS if b.TARGETS[x].tool == b.TARGETS[target].tool}
     if spill:  # only another person's accounts: a spill never reaches the caller's own, nor an account already refused
@@ -1662,7 +1696,7 @@ def run_retrying(rundir, i, target, plan):
     except Exception:  # choosing again must not hide the first failure
         return res
     if not more or own_instead(more[0], now, plan["group"]):
-        stand_in = NO_STAND_IN if plan.get("web_off") or plan.get("guard") else builtin_fallback()
+        stand_in = NO_STAND_IN if any(plan.get(k) for k in ("web_off", "guard", "confine")) else builtin_fallback()
         return {**res, "hint": "no other usable target" + (f": {stand_in}" if plan["group"] == "open"
                                                           else f" for {plan['group']} content")}
     if STOPPING.is_set():
@@ -2133,6 +2167,7 @@ def cmd_pick(argv):
     p.add_argument("--in-flight", action="append", default=[], metavar="TARGET=N")
     p.add_argument("--web", choices=["on", "off"], action=Once,
                    help="off: only an account whose run can take `run --web off`")
+    p.add_argument("--confine", action="store_true", help="only an account whose run can take `run --confine`")
     a = p.parse_args(argv)
     flying = {}
     for spec in a.in_flight:
@@ -2146,7 +2181,7 @@ def cmd_pick(argv):
     group = resolve_content(a.content)
     now = datetime.now(timezone.utc)
     skip_other = a.own_only
-    unfit = unfit_targets(a.web == "off", None)
+    unfit = unfit_targets(a.web == "off", None, getattr(a, "confine", False))
     tiers = [[x for x in b.here(t) if x and x not in unfit and not left_out(x, None, False, skip_other, ())
               and (not a.family or a.family in (b.TARGETS[x].tool, pair_of(x)))] for t in b.group_tiers(group)]
     anchor_here = any(b.ANCHOR in t for t in tiers)  # never asked for filler, and not even read unless a baseline needs it
@@ -2551,6 +2586,9 @@ def main():
         p.add_argument("--diverse", type=int, default=0)
         p.add_argument("--web", choices=["on", "off"], action=Once)
         p.add_argument("--guard", metavar="DIR", action=Once)
+        p.add_argument("--confine", action="store_true")
+        p.add_argument("--allow-read", metavar="DIR", action="append")
+        p.add_argument("--allow-write", metavar="DIR", action="append")
         p.add_argument("--target", action="append")
         p.add_argument("--chain", action="store_true")
         p.add_argument("--kind", choices=list(KINDS), metavar="{lookup,review,audit}")

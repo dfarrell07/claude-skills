@@ -113,8 +113,12 @@ def settings(path):
     return {"hooks": out, "permissions": {"deny": deny}}
 
 
-def unfit(tool, web_off, guard):
+def unfit(tool, web_off, guard, confine=False):
     """-> why this CLI cannot take such a run, else None."""
+    if tool == "agy" and confine:
+        return "agy's file tools run inside agy itself: they cannot be kept from its login"
+    if tool == "codex" and confine and sys.platform == "darwin":
+        return "a confined Codex run is not supported on macOS"
     if tool == "agy" and (web_off or guard):
         return "agy has no hooks and no switch for its web access"
     if tool == "codex" and guard:
