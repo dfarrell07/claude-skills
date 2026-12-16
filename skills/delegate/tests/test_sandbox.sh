@@ -30,6 +30,7 @@ check() {  # <what> <log file> <pattern that must match> [-v: pattern that must 
   if grep -qE -- "$3" "$2" && { [[ -z ${4:-} ]] || ! grep -qE -- "$4" "$2"; }; then echo "ok   $1"
   else echo "FAIL $1: wanted /$3/${4:+ and not /$4/} in $2"; fail=1; fi
 }
+unset OUT  # an inherited one would aim the cleanup below at the caller's files
 run() {  # <env assignments...> -- <target>; runs delegate.sh inside the repo, as delegate-cli does; OUT: its output file
   local -a e=(); while [[ $1 != -- ]]; do e+=("$1"); shift; done; shift
   local o=${OUT:-$tmp/out-$$}
