@@ -2143,6 +2143,12 @@ class Leases(unittest.TestCase):
 class Advice(unittest.TestCase):
     """`delegate advice`: runs to start now and how urgent burn-down is, per account (read-only)."""
 
+    def setUp(self):
+        for name, val in (("slot_held", lambda t, k=0: False), ("leases_active", lambda t, now=None: [])):
+            patch = unittest.mock.patch.object(cli, name, val)  # not this machine's real slots and leases: a live run holding
+            patch.start()  # agy:personal2 made the "gets a run" case fail
+            self.addCleanup(patch.stop)
+
     def week_row(self, target, verdict, used, days_left, why=""):
         pools = [b.Pool("week", 100 - used, b.WEEK, NOW + timedelta(days=days_left))]
         return {**row(target, verdict, 1.5, why), "pools": pools}
