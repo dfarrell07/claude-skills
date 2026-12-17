@@ -172,6 +172,24 @@ class LocalSourcesTest(unittest.TestCase):
         self.assertEqual(alias['source'], 'github_commit_account')
         self.assertNotIn(historical, {commit['hash'] for commit in data['commits'][str(repo)]})
 
+    def test_a_failed_alias_lookup_is_a_stated_gap_not_silence(self):
+        repo = self.repo(self.root / 'repository')
+        self.git(repo, 'checkout', '-qb', 'backup/historical')
+        with patch.dict(self.env, {'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z',
+                                  'GIT_COMMITTER_DATE': '2000-01-01T00:00:00Z'}):
+            self.git(repo, '-c', 'user.email=historical@example.test', 'commit',
+                     '--allow-empty', '-qm', 'Historical backup')
+        self.git(repo, 'checkout', '-q', 'main')
+        def api(*args):
+            raise subprocess.CalledProcessError(1, 'gh')
+        warnings = []
+        end = datetime.now(timezone.utc).replace(microsecond=0)
+        data = local_sources.collect_local([str(repo)], end - timedelta(days=7), end,
+                                          warnings.append, api, {'login': 'own-user'})
+        self.assertEqual(data['metadata']['author_aliases'], [])
+        self.assertTrue(any('author' in text.lower() for text in warnings), warnings)
+        self.assertFalse(any('historical@example.test' in text for text in warnings), warnings)
+
     def test_distinct_push_fork_and_fetch_upstream_are_both_retained(self):
         repo = self.repo(self.root / 'repository')
         self.git(repo, 'remote', 'add', 'origin', 'https://github.com/upstream/repository.git')

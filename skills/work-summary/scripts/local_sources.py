@@ -370,7 +370,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
                         aliases[email] = {'email': email, 'source': 'github_commit_account', 'url': item.get('html_url'), 'hash': item['sha']}
                         break
             except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError, AttributeError):
-                pass
+                warn('Could not verify a commit author address with GitHub; commits made under it may be missing.')
 
     commits = {}
     for entry in entries.values():
