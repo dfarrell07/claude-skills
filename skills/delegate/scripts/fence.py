@@ -36,22 +36,24 @@ def guard_dir(path):
 
 
 DEFAULT_TIMEOUT = 60  # seconds Claude Code gives a hook that names none: written out, so the inner limit can be shorter
+MIN_TIMEOUT = 5  # below this the inner limit and the margin before Claude Code's own kill would not fit
 
 
 def guarded(command, directory, limit=DEFAULT_TIMEOUT):
     """One hook command as the child runs it: for the guard's project, and blocking on any failure (Claude Code lets a
     call through on every exit code but 2, and on a hook it killed for running past its timeout). So the hook runs under
-    GNU timeout with a limit shorter than the one Claude Code enforces, and a hook that is cut or has no timeout tool
-    exits 2. The variable is replaced here because the child's own project dir is its empty snapshot."""
+    GNU timeout, which kills its whole process group three seconds before Claude Code would (a hook that is cut, or a
+    machine with no timeout tool, exits 2). The variable is replaced here because the child's own project dir is its
+    empty snapshot."""
     command = PROJECT_VAR.sub(lambda _: directory, command)
-    # The status is tested afterwards, so the hook's own `set -e` stays its own. A relative command must find the guard's
-    # files, not the reviewed checkout's.
+    # `|| exit 2` is on the call itself, so an `errexit` in the shell that runs this does not turn a failure into its own
+    # status; the hook's own `set -e` stays inside `sh -c`. A relative command must find the guard's files, not the
+    # reviewed checkout's.
     project = shlex.quote(directory)
-    inner = max(1, int(limit) - 2)
+    inner = int(limit) - 3
     return (f"export CLAUDE_PROJECT_DIR={project}; cd -- {project} || exit 2\n"
             'T=$(command -v timeout || command -v gtimeout) || exit 2\n'
-            f'"$T" -k 1 {inner} sh -c {shlex.quote(command)}\n'
-            '[ "$?" -eq 0 ] || exit 2')
+            f'"$T" -s KILL {inner} sh -c {shlex.quote(command)} || exit 2')
 
 
 def carried(entries, source, event, directory):
@@ -64,9 +66,9 @@ def carried(entries, source, event, directory):
             if hook.get("type") != "command" or not isinstance(command, str) or "args" in hook:
                 raise FenceError(f"{source}: a {event} hook is not a plain command: it cannot be carried over")
             limit = hook.get("timeout", DEFAULT_TIMEOUT)
-            if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
-                raise FenceError(f"{source}: a {event} hook has a timeout that is not a positive number")
-            hooks.append({"type": "command", "command": guarded(command, directory, limit), "timeout": limit})
+            if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not MIN_TIMEOUT <= limit <= 3600:
+                raise FenceError(f"{source}: a {event} hook has a timeout that is not {MIN_TIMEOUT} to 3600 seconds")
+            hooks.append({"type": "command", "command": guarded(command, directory, limit), "timeout": int(limit)})
         if not hooks:
             raise FenceError(f"{source}: a {event} entry has no hooks")
         out.append({**({"matcher": entry["matcher"]} if "matcher" in entry else {}), "hooks": hooks})
