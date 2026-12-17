@@ -956,7 +956,53 @@ def collect(target, now):
 # week's allowance) used.
 RECORDED_FRESH_H = knob("RECORDED_FRESH_H", 36, 1, 168,
     "a recorded weekly figure this young, if it shows the week under-used, makes the account ok to spend")
+RUN_COST_USD = knob("RUN_COST_USD", 0.75, 0.01, 50.0,
+    "dollars a delegated run on a work account counts as against the shared budget until a new figure includes it")
 USED_FILE = ".local/state/delegate/used.json"
+RUNS_DIR = ".cache/delegate/runs"  # delegate-cli's RUNS: one folder per run, named by its UTC start, holding a plan.json
+
+
+_RUN_PLANS = {}  # (runs folder, run name) -> (folder mtime, [start of each work attempt]): looked at again when the folder changes
+
+
+def work_run_starts(since):
+    """Start times (epoch seconds, sorted) of the runs delegate began on a work account after `since`: one per work account
+    a run's plan names, and one per `attempt-*.json` (a retry that moved to a work account), read from the run folders. The
+    work accounts bill one budget that is read only now and then, so these runs are the spending a recorded figure cannot
+    show yet. Never fails: what cannot be read counts nothing."""
+    root = os.path.join(HOME, RUNS_DIR)
+    try:
+        floor = (datetime.fromtimestamp(since, timezone.utc) - timedelta(days=1)).strftime("%Y%m%dT%H%M%S")
+        names = [n for n in os.listdir(root) if n >= floor]  # the name is the start in UTC; a day of slack covers a late attempt
+    except (OSError, ValueError, OverflowError):
+        return []
+    found = []
+    for name in names:
+        try:
+            folder = os.path.join(root, name)
+            mtime = os.stat(folder).st_mtime_ns
+            if _RUN_PLANS.get((root, name), (None,))[0] != mtime:
+                starts = []
+                with open(os.path.join(folder, "plan.json")) as f:
+                    plan = json.load(f)
+                started = float(plan["started"])
+                if not math.isfinite(started):
+                    raise ValueError("started")
+                starts += [started] * sum(1 for t in plan["targets"] if t in WORK_TARGETS)
+                for extra in sorted(x for x in os.listdir(folder) if x.startswith("attempt-") and x.endswith(".json")):
+                    try:
+                        with open(os.path.join(folder, extra)) as f:
+                            got = json.load(f)
+                        when = float(got["started"])
+                        if got["target"] in WORK_TARGETS and math.isfinite(when):
+                            starts.append(when)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        continue
+                _RUN_PLANS[(root, name)] = (mtime, starts)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # not written yet, or not a run folder: looked at again next time
+        found += [t for t in _RUN_PLANS[(root, name)][1] if t > since]
+    return sorted(found)
 
 
 def month_before(d):
@@ -1185,6 +1231,48 @@ def recorded_entry(target, now):
     return own if spend or held(weekly) < held(monthly) else month
 
 
+def pool_budget(e):
+    """The dollars a monthly figure is a share of: its own, else the work-pool rule's."""
+    got = e.get("budget")
+    return float(got) if isinstance(got, (int, float)) and math.isfinite(got) and got > 0 else float(work_config()["budget_usd"])
+
+
+def hold_gap(target, now):
+    """Seconds before a work account on hold may take another run, 0 when it may now (or is not on hold). A hold sends one
+    run per call, which over many calls spends the budget as fast as ever; this spaces them so what is left lasts to the
+    reset: the room still left (dollars) over the time to the reset, at RUN_COST_USD a run. Only the shared monthly
+    budget is spaced (even when a weekly allowance is what holds the account back), and only from the runs delegate itself
+    started."""
+    if target not in WORK_TARGETS:
+        return 0
+    try:
+        e = pool_entry(now)
+        got = e and recorded(target, now, e)
+        if not got or got[0] != "hold":
+            return 0
+        runs = work_run_starts(e["at"])
+        left = pool_used(e, len(runs))[1]
+        span = e["reset"] - now.timestamp()
+        if not runs or left <= 0 or span <= 0:
+            return 0  # none counted since the figure (the figure already has them), or blocked/expired: not a spacing matter
+        return max(0, int(runs[-1] + span * RUN_COST_USD / left - now.timestamp()))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
+def pool_used(e, runs):
+    """(percent of the monthly budget spent, dollars left) from a figure and the number of runs delegate has started since
+    it: from the exact spend when the figure has it (its `used` is rounded down), else from `used`; each run at RUN_COST_USD."""
+    budget = pool_budget(e)
+    spent = e.get("spent")
+    if isinstance(spent, (int, float)) and math.isfinite(spent) and e.get("budget") == budget:
+        base = float(spent)
+    else:
+        base = budget * float(e["used"]) / 100
+    base += runs * RUN_COST_USD
+    return 100.0 * base / budget, budget - base
+
+
 def recorded(target, now, entry=None):
     """(verdict, R or None, reason) from the owner's figure, or None without one for the running month. Judged as of
     when it was taken: time passing must not clear an account other sessions may still be spending. A figure only
@@ -1212,7 +1300,13 @@ def recorded(target, now, entry=None):
     if target in WORK_TARGETS and finite("spent") and finite("budget"):
         split = ", ".join(f"{k} {money(e[k])}" for k in ("claude", "codex") if finite(k))
         dollars = f" ({money(e['spent'])} of {money(e['budget'])}{f'; {split}' if split else ''})"
-    why = (f"{what} {used}% used{dollars} as of {at.astimezone():%m-%d}, resets in {until(reset, now)} ({how}"
+    since = ""
+    if target in WORK_TARGETS and not week:  # the figure is daily: the runs delegate has started since are not in it yet
+        runs = len(work_run_starts(e["at"]))
+        used = pool_used(e, runs)[0]  # from the exact spend, not its rounded-down percent
+        if runs:
+            since = f", plus {runs} delegated runs since (about {money(runs * RUN_COST_USD)} counted)"
+    why = (f"{what} {used:.0f}% used{dollars}{since} as of {at.astimezone():%m-%d}, resets in {until(reset, now)} ({how}"
            f"{f', {age.days}d old: {fix}' if old else ''})")
     if target in WORK_TARGETS and not week and work_phase(now, e) == 2:
         return "metered", None, f"{why}: past the budget, lowest models only"  # both accounts run freely, lowest tier only

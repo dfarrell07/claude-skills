@@ -97,6 +97,18 @@ only on a work account) are unchanged, so a script that names it still runs. Pha
 model comes from the tier the kind asks for, cut down to the phase's highest allowed tier; `DELEGATE_MODEL` bypasses that.
 When the codex model list is unknown the static fallbacks run and the tier limit cannot apply.
 
+The figure is read about daily, so delegate also counts its own runs on either work account that started after it, at
+`RUN_COST_USD` ($0.75, about what the figures showed per run) each: `budget` shows "plus N delegated runs since", the pace
+and the 100% line use the sum, and the next figure replaces the estimate. A hold used to let one run through per call,
+which over hundreds of calls is no hold at all (a pool at 90% of the month with half of it gone took about 600 runs in two
+days). Now a held pool takes a run only after a gap: the dollars still left over the time to the reset, at that cost a run
+(about three hours with $75 left and two weeks to go). A pick or panel that finds the gap not up skips the account with
+"its next run is due in ...", and `run` exits 3 as for any account with no room. A name (`--target codex:work`) is still the
+caller's choice and is not spaced; its runs count. A pick holds a lock until its run folder has a
+plan, so callers that choose at once see each other's runs; a retry that moves a run to a work account is counted
+too. The lock waits 30 s at most (best effort: a stuck chooser must not stop every run); the sweep of run folders
+after a week bounds how long a stale figure's runs are remembered.
+
 The rule is config, `~/.config/delegate/work-pool.json` (`$HOME` relative; each key optional, a bad key is ignored with a
 stderr line and the default stands):
 
