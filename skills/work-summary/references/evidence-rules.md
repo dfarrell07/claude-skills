@@ -27,8 +27,10 @@ changing the collector. SKILL.md's credit rules are the short version.
   reviewed, commented, involved, assigned and review-requested searches. Search
   dates only select candidates; native event times decide the window.
 - Credit only the user's own events with actor and time inside the window:
-  opening, merging (`merged_at`), reviews and review comments, issue comments,
-  force-pushes and state changes. Plain pushes and comment edits are not
+  opening, merging (a `merged` timeline event whose actor is the user), reviews and
+  review comments, issue comments, force-pushes and state changes. `merged_at` on an
+  authored PR or MR in the window credits it as merged work, not the act of merging:
+  without a `merged` event by the user, write "landed" or "was merged", never "I merged". Plain pushes and comment edits are not
   credited. Mentions, subscriptions, assignments, review requests and
   cross-references are context.
 - Events are read for authored, reviewed and commented PRs and for all issues.
