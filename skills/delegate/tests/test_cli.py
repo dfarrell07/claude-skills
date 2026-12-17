@@ -3008,6 +3008,11 @@ class Refusals(unittest.TestCase):
                          env={**env, "DELEGATE_CONTENT": "personal"})
         self.assertEqual(p.returncode, 3, p.stderr)  # the same class: routed as usual
 
+    def empty_dir(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        return d
+
     def guard_project(self, hooks=None, deny=("Read(~/x)",)):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
@@ -3029,7 +3034,7 @@ class Refusals(unittest.TestCase):
                 (("--guard", good, "--in-place", "--write"), 2, "read-only runs"),
                 (("--guard", "/nonexistent"), 2, "not a directory"),
                 (("--guard", ""), 2, "needs a directory"),
-                (("--guard", tempfile.gettempdir()), 2, "no readable PreToolUse hooks"),
+                (("--guard", self.empty_dir()), 2, "no readable PreToolUse hooks"),
                 (("--guard", self.guard_project([{"type": "prompt", "prompt": "x"}])), 2, "not a plain command")):
             p = self.run_cli("run", *args, "--kind", "review", "--prompt", "x", env=env)
             self.assertEqual(p.returncode, code, (args, p.stderr))
@@ -3096,8 +3101,9 @@ class Refusals(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         self.assertEqual(p.stderr, b"denied\n", "the hook's message still reaches Claude Code")
         self.assertLess(time.monotonic() - t0, 5, "a child left running holds none of the wrapper's pipes")
-        p = subprocess.run(["/bin/sh", "-c", fence.guarded("cat; echo '{\"a\": 1}'", d)], input=b"in\n", capture_output=True, timeout=20)
-        self.assertEqual((p.returncode, p.stdout), (0, b'in\n{"a": 1}\n'), "stdin reaches the hook, its output stays on stdout")
+        for shell in {"/bin/sh", shutil.which("dash") or "/bin/sh", shutil.which("bash") or "/bin/sh"}:  # dash gives an async command no stdin
+            p = subprocess.run([shell, "-c", fence.guarded("cat; echo '{\"a\": 1}'", d)], input=b"in\n", capture_output=True, timeout=20)
+            self.assertEqual((p.returncode, p.stdout), (0, b'in\n{"a": 1}\n'), shell + ": stdin reaches the hook")
         p = subprocess.run(["bash", "-e", "-c", fence.guarded("exit 1", d)], capture_output=True, timeout=20)
         self.assertEqual(p.returncode, 2, "an errexit shell around the wrapper still gets 2")
         nothing = tempfile.mkdtemp()  # a PATH that holds no program at all
