@@ -111,8 +111,9 @@ list; do not return it as the summary.
 ## Credit only what happened
 
 - Credit the user's own actions with a native actor and timestamp inside the
-  window: authored commits, opening or merging PRs (`merged_at` in the window),
-  reviews, comments, Jira comments and field changes. Current state, assignment,
+  window: authored commits, opening PRs, merging PRs (a `merged` timeline event
+  whose actor is the user; an authored PR or MR with only `merged_at` in the window
+  "was merged" or "landed", which does not say who pressed merge), reviews, comments, Jira comments and field changes. Current state, assignment,
   watching, mentions, review requests, subscriptions and cross-references are
   context, not work.
 - Author date and committer date differ: old changes rebased or cherry-picked this
