@@ -33,7 +33,7 @@ def guard_dir(path):
         raise FenceError(f"--guard {path}: not a directory")
     if not PLAIN_DIR.fullmatch(real):
         raise FenceError(f"--guard {path}: the path may hold only letters, digits and . _ / @ + -")
-    for item in (real, os.path.join(real, ".claude", "settings.json")):
+    for item in (real, os.path.join(real, ".claude"), os.path.join(real, ".claude", "settings.json")):
         try:
             info = os.lstat(item)  # a link in place of the settings file is refused by the owner check below
         except OSError:
@@ -48,7 +48,7 @@ DEFAULT_TIMEOUT = 60  # seconds Claude Code gives a hook that names none: writte
 MIN_TIMEOUT = 5  # below this the inner limit and the margin before Claude Code's own kill would not fit
 
 
-def guarded(command, directory, limit=DEFAULT_TIMEOUT):
+def guarded(command, directory, limit=DEFAULT_TIMEOUT, shell="bash"):
     """One hook command as the child runs it: for the guard's project, and blocking on any failure (Claude Code lets a
     call through on every exit code but 2, and on a hook it killed for running past its timeout). So the hook runs under
     GNU timeout, which kills its whole process group three seconds before Claude Code would (a hook that is cut, or a
@@ -65,7 +65,8 @@ def guarded(command, directory, limit=DEFAULT_TIMEOUT):
             # timeout's group is the hook's: killed once the hook has ended, a child it left running holds no pipe of ours
             # stdin is saved on fd 3 first: an async command gets /dev/null for fd 0 in dash, whatever `<&0` says
             'command exec 3<&0 || exit 2\n'
-            f'"$T" -s KILL {inner} sh -c {shlex.quote(command)} <&3 3<&- &\n'
+            f'S=$(command -v {shell}) || exit 2\n'  # the hook's own interpreter (bash unless it says sh), never the wrapper's
+            f'"$T" -s KILL {inner} "$S" -c {shlex.quote(command)} <&3 3<&- &\n'
             'p=$!; exec 3<&-; r=0; wait "$p" || r=$?; kill -s KILL -- "-$p" 2>/dev/null || :\n'
             '[ "$r" -eq 0 ] || exit 2')
 
@@ -82,7 +83,10 @@ def carried(entries, source, event, directory):
             limit = hook.get("timeout", DEFAULT_TIMEOUT)
             if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not MIN_TIMEOUT <= limit <= 3600:
                 raise FenceError(f"{source}: a {event} hook has a timeout that is not {MIN_TIMEOUT} to 3600 seconds")
-            hooks.append({"type": "command", "command": guarded(command, directory, limit), "timeout": int(limit)})
+            shell = hook.get("shell", "bash")
+            if shell not in ("bash", "sh"):
+                raise FenceError(f"{source}: a {event} hook runs under {shell!r}: only bash and sh can be carried over")
+            hooks.append({"type": "command", "command": guarded(command, directory, limit, shell), "timeout": int(limit)})
         if not hooks:
             raise FenceError(f"{source}: a {event} entry has no hooks")
         out.append({**({"matcher": entry["matcher"]} if "matcher" in entry else {}), "hooks": hooks})
