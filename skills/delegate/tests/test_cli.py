@@ -3081,9 +3081,20 @@ class Refusals(unittest.TestCase):
         self.assertTrue(os.path.exists(marker), "the hook started")
         self.assertEqual(p.returncode, 2, "cut by the inner limit: Claude Code would let a killed hook through")
         self.assertLess(time.monotonic() - t0, 6, "pipes closed before Claude Code's own limit")
+        # the hook's shell exits first while its child, started in the background, still holds the pipes it was given
+        hook = "(sleep 8) & echo denied >&2; exit 1"
+        t0 = time.monotonic()
+        p = subprocess.run(["/bin/sh", "-c", fence.guarded(hook, d, limit=10)], capture_output=True, timeout=20)
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(p.stderr, b"denied\n", "the hook's message still reaches Claude Code")
+        self.assertLess(time.monotonic() - t0, 5, "a child left running holds none of the wrapper's pipes")
+        p = subprocess.run(["/bin/sh", "-c", fence.guarded("echo '{\"a\": 1}'", d)], capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout), (0, b'{"a": 1}\n'), "a passing hook's output is replayed on stdout")
         p = subprocess.run(["bash", "-e", "-c", fence.guarded("exit 1", d)], capture_output=True, timeout=20)
         self.assertEqual(p.returncode, 2, "an errexit shell around the wrapper still gets 2")
-        p = subprocess.run(["/bin/sh", "-c", fence.guarded("true", d)], env={"PATH": "/nonexistent"}, capture_output=True)
+        nothing = tempfile.mkdtemp()  # a PATH that holds no program at all
+        self.addCleanup(shutil.rmtree, nothing)
+        p = subprocess.run(["/bin/sh", "-c", fence.guarded("true", d)], env={"PATH": nothing}, capture_output=True, timeout=20)
         self.assertEqual(p.returncode, 2, "no GNU timeout: the hook cannot be bounded, so it blocks")
         hook = fence.settings(self.guard_project([{"type": "command", "command": "true"}]))["hooks"]["PreToolUse"][0]["hooks"][0]
         self.assertEqual(hook["timeout"], fence.DEFAULT_TIMEOUT, "written out, so the inner limit is the shorter one")
