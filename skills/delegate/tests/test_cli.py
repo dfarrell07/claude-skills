@@ -675,6 +675,7 @@ class Tokens(unittest.TestCase):
             out = self.compact()
         self.assertNotIn("codex:work", out)
         self.assertIn("claude:work", out)  # logged in: shown whatever the machine
+        self.assertIn('tk feedback "what you saw"', out)  # how to report a view that looks wrong
         self.assertNotIn("needs a login", out)
         self.assertNotIn("Usable now", out)  # what a run would do, not a count of readings
         self.assertIn("For a default review run delegate would start on: claude:work", out)
@@ -752,6 +753,162 @@ class Tokens(unittest.TestCase):
         out = self.output()
         self.assertIn("For a default review run delegate would start on: claude:personal2", out)
         self.assertIn("delegate on claude:personal2: ok", out)
+
+
+class Feedback(unittest.TestCase):
+    """`tk feedback "text"`: one `agent-issue add` for the skill's repository. The report may reach a public issue, so it carries
+    each account's state, a reason from a fixed list and its reading's age, and nothing delegate printed."""
+
+    def setUp(self):
+        self.calls, self.have, self.run_error = [], {"agent-issue"}, None
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+        def fake_run(cmd, input=None, **kw):
+            self.calls.append((cmd, input))
+            if self.run_error:
+                raise self.run_error
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        now = datetime.now(timezone.utc).timestamp()
+        patches = [unittest.mock.patch.object(cli.subprocess, "run", fake_run),
+                   unittest.mock.patch.object(cli.shutil, "which", lambda n: f"/bin/{n}" if n in self.have else None),
+                   unittest.mock.patch.object(b, "HOME", self.tmp),
+                   unittest.mock.patch.object(cli, "decision_for", self.decision),
+                   unittest.mock.patch.object(b, "load_cache", lambda: {"agy:personal2": {"at": now - 7300}}),
+                   unittest.mock.patch.object(b, "caller", lambda: ("claude", "claude:personal")),
+                   unittest.mock.patch.object(b, "machine_profile", lambda: "personal"),
+                   unittest.mock.patch.dict(os.environ, {"DELEGATE_CONTENT": "open"})]
+        for pt in patches:
+            pt.start()
+            self.addCleanup(pt.stop)
+
+    def decision(self, now, kind="review"):
+        return {"accounts": {"codex:work": {"state": "no", "why": "budget 97% used ($1,800 of $2,000) read by an-internal-tool"},
+                             "agy:personal2": {"state": "busy", "why": "busy with another delegated run (free by 19:45Z)"},
+                             "codex:personal": {"state": "no", "why": "Error: 401 token sk-abc rejected by 10.1.2.3"}},
+                "targets": [], "instead": "not started: $9,999 budget, tell the owner at secret@example.org",
+                "notes": [], "summary": "x"}
+
+    def file(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.cmd_tokens(["feedback", *argv])
+        return out.getvalue()
+
+    def test_files_through_agent_issue_with_machine_time_version_and_the_decision(self):
+        out = self.file("tk said", "usable", "but run refused")
+        (cmd, text), = self.calls
+        self.assertEqual(cmd, ["agent-issue", "add", "--repo", "dfarrell07/claude-skills"])
+        self.assertTrue(text.startswith("tk: tk said usable but run refused\n\n"))
+        for want in ("tk said usable but run refused", "personal profile", "caller: claude:personal", "delegate: ",
+                     "agy:personal2: busy; busy with another run; reading 2h old", "codex:work: no; no reading",
+                     "codex:personal: no; other; no reading", "would start: nothing; steered to a built-in subagent"):
+            self.assertIn(want, text)
+        self.assertIn("filed: queued with agent-issue", out)
+        self.assertRegex(text, r"- delegate: \d+(\.\d+)*\n")
+
+    def test_the_reason_is_one_of_a_fixed_list_read_from_the_words_delegate_really_prints(self):
+        for why, want in (("logged out: start a session in that profile and run /login", "logged out"),
+                          ("busy with another delegated run (free by 19:45Z)", "busy with another run"),
+                          ("claude:personal (this session's own account)", "own account"),
+                          ("not set up (~/.codex-personal2 missing)", "not set up"),
+                          ("agy has no read-only mode", "agy cannot run here"),
+                          ("Gemini 5h 9% <= 10% floor, rolls over in 2h59m", "at its floor"),
+                          ("on hold (budget 90% used)", "on hold"),
+                          ("not read yet: a run reads it first", "not read yet"),
+                          ("no reading", "no reading"),
+                          ("its quota is spent for the month", "quota spent"),
+                          ("5h 80% used", "quota used"),
+                          ("room for 2 runs", "has room"),
+                          ("error: connection refused", "other"),  # "refused" holds "used": whole words only
+                          ("a threshold was crossed", "other")):
+            self.assertEqual(cli.feedback_reason(why), want, why)
+
+    def test_text_comes_from_stdin_only_when_asked_and_is_cut_to_a_limit(self):
+        with unittest.mock.patch.object(sys, "stdin", io.StringIO("from stdin " + "x" * 5000)), \
+                unittest.mock.patch.object(sys.stdin, "isatty", lambda: False, create=True):
+            self.file("-")
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("from stdin xxx", self.calls[0][1])
+        self.assertNotIn("x" * (cli.FEEDBACK_MAX + 1), self.calls[0][1])
+        with unittest.mock.patch.object(sys, "stdin", None), self.assertRaises(SystemExit) as e, \
+                contextlib.redirect_stderr(io.StringIO()):
+            cli.cmd_tokens(["feedback"])  # no text, and a missing or unread stdin is never waited on
+        self.assertEqual(e.exception.code, 2)
+
+    def test_an_agent_issue_that_cannot_run_files_nothing_marks_nothing_and_says_why(self):
+        self.run_error = PermissionError(13, "Permission denied: agent-issue")
+        out = io.StringIO()
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(out):
+            cli.cmd_tokens(["feedback", "cannot", "run"])
+        self.assertEqual(e.exception.code, 1)
+        self.assertIn("Permission denied", out.getvalue())
+        self.run_error = None
+        self.assertIn("filed: queued", self.file("cannot", "run"))  # nothing was marked, so a retry goes through
+
+    def test_a_damaged_stamp_file_is_started_afresh(self):
+        stamp = os.path.join(self.tmp, ".cache", "delegate", "feedback-last.json")
+        os.makedirs(os.path.dirname(stamp))
+        for junk in ('["a"]', '{"k": "text"}', "not json"):
+            with open(stamp, "w") as f:
+                f.write(junk)
+            self.calls.clear()
+            self.assertIn("filed: queued", self.file("damaged", junk))
+
+    def test_nothing_delegate_printed_reaches_the_report(self):
+        """A work account gets no reason; a reason is one of a fixed list; the steered text and error text never go in."""
+        self.file("wrong")
+        body = self.calls[0][1]
+        for leaked in ("an-internal-tool", "$1,800", "97%", "$9,999", "secret@example.org", "sk-abc", "10.1.2.3", "401", "19:45Z"):
+            self.assertNotIn(leaked, body)
+
+    def test_a_personal_or_internal_session_adds_nothing_about_accounts(self):
+        for content in ("personal", "internal"):
+            self.calls.clear()
+            with unittest.mock.patch.dict(os.environ, {"DELEGATE_CONTENT": content}):
+                self.file("wrong", content)
+            body = self.calls[0][1]
+            self.assertIn("machine: personal profile", body)
+            for gone in ("codex:work", "agy:personal2", "accounts", "would start", "caller"):
+                self.assertNotIn(gone, body)
+
+    def test_help_files_nothing(self):
+        for flag in ("-h", "--help"):
+            self.assertIn("report what looks wrong", self.file(flag))
+        self.assertEqual(self.calls, [])
+
+    def test_without_agent_issue_it_prints_the_text_and_link(self):
+        self.have = set()
+        out = io.StringIO()
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(out):
+            cli.cmd_tokens(["feedback", "another", "report"])
+        self.assertEqual(e.exception.code, 1)
+        self.assertEqual(self.calls, [])
+        self.assertIn("issues/new?title=tk%3A%20another%20report", out.getvalue())
+        self.assertIn("another report", out.getvalue())
+
+    def test_a_slow_agent_issue_is_not_asked_twice_but_a_failed_one_may_be_retried(self):
+        self.run_error = subprocess.TimeoutExpired("agent-issue", 120)
+        self.assertIn("it may have queued it", self.file("slow"))
+        self.run_error = None
+        self.assertIn("already filed", self.file("slow"))
+        self.assertEqual(len(self.calls), 1)
+        self.run_error = None
+        with unittest.mock.patch.object(cli.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "no")):
+            with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
+                cli.cmd_tokens(["feedback", "failing"])
+        self.assertIn("filed: queued", self.file("failing"))  # the failed attempt left no mark: a retry goes through
+
+    def test_the_same_report_is_filed_once_an_hour_and_an_empty_one_is_refused(self):
+        self.file("wrong")
+        self.assertIn("already filed", self.file("wrong"))
+        self.assertEqual(len(self.calls), 1)
+        self.file("different")
+        self.assertEqual(len(self.calls), 2)
+        with unittest.mock.patch.object(sys.stdin, "isatty", lambda: True), self.assertRaises(SystemExit) as e, \
+                contextlib.redirect_stderr(io.StringIO()):
+            cli.cmd_tokens(["feedback"])
+        self.assertEqual(e.exception.code, 2)
 
 
 class Pick(unittest.TestCase):
