@@ -41,6 +41,7 @@ H = timedelta(hours=1)
 
 
 b.USED_FILE = os.devnull  # never the owner's recorded figures
+b.RUNS_DIR = os.devnull  # nor this machine's run history
 
 
 def fixture(name):
@@ -1447,6 +1448,176 @@ class WorkPool(unittest.TestCase):
             f.write("not json")
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(b.work_config(), b.WORK_DEFAULT)
+
+
+class HeldSpacing(unittest.TestCase):
+    """The work budget is read about daily, so the runs delegate starts in between count against it, and a hold spaces them."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        for name in ("USED_FILE", "WORK_POOL_FILE", "RUNS_DIR"):
+            self.addCleanup(setattr, b, name, getattr(b, name))
+        b.USED_FILE = os.path.join(self.d, "state", "used.json")
+        b.WORK_POOL_FILE = os.path.join(self.d, "no-such-file.json")
+        b.RUNS_DIR = os.path.join(self.d, "runs")
+        os.makedirs(b.RUNS_DIR)
+        b._RUN_PLANS.clear()
+        self.now = datetime(2026, 12, 17, 21, 0, tzinfo=timezone.utc)  # 90% spent with 14 days left: well behind the line
+        self.at = self.now - timedelta(hours=20)
+        self.reset = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        self.n = 0
+
+    def figure(self, used=90, **extra):
+        b.save_used("work", {"used": used, "at": self.at.timestamp(), "reset": self.reset.timestamp(),
+                             "spent": 20 * used, "budget": 2000, **extra})
+
+    def run_started(self, ago, targets=("codex:work",)):
+        """A run folder as delegate makes it: named by its UTC start, with a plan.json."""
+        when = self.now - ago
+        self.n += 1
+        d = os.path.join(b.RUNS_DIR, f"{when:%Y%m%dT%H%M%S}-{self.n:06x}")
+        os.makedirs(d)
+        with open(os.path.join(d, "plan.json"), "w") as f:
+            json.dump({"targets": list(targets), "started": when.timestamp()}, f)
+
+    def test_runs_since_the_figure_count_against_it_and_the_text_says_so(self):
+        self.figure(90)
+        before = b.recorded("codex:work", self.now)
+        self.assertNotIn("delegated runs", before[2])
+        for i in range(20):
+            self.run_started(timedelta(hours=1, minutes=i))
+        verdict, r, why = b.recorded("codex:work", self.now)
+        self.assertEqual(verdict, "hold")
+        self.assertIn("budget 91% used", why)  # 90 plus 20 runs of $0.75 on $2,000
+        self.assertIn("plus 20 delegated runs since (about $15 counted)", why)
+        self.assertLess(r, before[1], "the same time left with less budget is further behind the line")
+        self.assertEqual(b.recorded("claude:work", self.now)[2], why, "one budget, both accounts")
+
+    def test_runs_before_the_figure_other_accounts_and_a_weekly_allowance_do_not_count(self):
+        self.figure(90)
+        self.run_started(timedelta(hours=30))  # before the figure: already in it
+        self.run_started(timedelta(hours=2), ("codex:personal",))
+        self.run_started(timedelta(hours=2), ("agy:personal", "claude:personal"))
+        self.assertNotIn("delegated runs", b.recorded("codex:work", self.now)[2])
+        self.run_started(timedelta(hours=2), ("codex:work", "claude:work"))  # a plan may name both
+        self.assertIn("plus 2 delegated runs", b.recorded("codex:work", self.now)[2])
+        b.save_used_many({"work": None, "codex:work": {"used": 50, "at": self.at.timestamp(), "period": "week",
+                                                       "reset": (self.now + timedelta(days=3)).timestamp()}})
+        self.assertNotIn("delegated runs", b.recorded("codex:work", self.now)[2], "a weekly allowance is a share, not dollars")
+        self.assertEqual(b.hold_gap("codex:work", self.now), 0)
+
+    def test_enough_runs_since_the_figure_block_the_account_until_the_next_figure(self):
+        self.figure(98)
+        for i in range(30):
+            self.run_started(timedelta(hours=1, minutes=i))
+        self.assertEqual(b.recorded("codex:work", self.now)[0], "hold", "99.1%: not yet")
+        for i in range(30, 60):
+            self.run_started(timedelta(hours=1, minutes=i))
+        self.assertEqual(b.recorded("codex:work", self.now)[0], "blocked", "past 100% on the figure plus its runs")
+        self.at = self.now - timedelta(minutes=1)  # the next reading has them in it
+        self.figure(99)
+        self.assertEqual(b.recorded("codex:work", self.now)[0], "hold")
+
+    def test_a_hold_spaces_runs_so_what_is_left_lasts_to_the_reset(self):
+        self.figure(90)  # $200 left
+        self.assertEqual(b.hold_gap("codex:work", self.now), 0, "no run since the figure: one may go")
+        self.run_started(timedelta(minutes=1))
+        gap = b.hold_gap("codex:work", self.now)
+        span = (self.reset - self.now).total_seconds()
+        spacing = span * b.RUN_COST_USD / (200 - b.RUN_COST_USD)  # the room left over the time left, a run's cost each
+        self.assertAlmostEqual(gap, spacing - 60, delta=5)
+        self.assertGreater(gap, 3600, "about a run every few hours: what an even burn of the last $200 allows")
+        self.assertEqual(b.hold_gap("claude:work", self.now), gap, "one budget")
+
+    def test_a_run_long_enough_ago_leaves_no_gap_and_only_a_held_work_account_has_one(self):
+        self.figure(90)
+        self.run_started(timedelta(hours=19))
+        self.assertEqual(b.hold_gap("codex:work", self.now), 0)
+        self.assertEqual(b.hold_gap("codex:personal", self.now), 0)
+        self.figure(10)  # on pace: not on hold, so not spaced
+        self.run_started(timedelta(minutes=1))
+        self.assertNotEqual(b.recorded("codex:work", self.now)[0], "hold")
+        self.assertEqual(b.hold_gap("codex:work", self.now), 0)
+
+    def test_no_figure_unreadable_runs_or_a_weekly_entry_make_no_gap_and_no_error(self):
+        self.assertEqual(b.hold_gap("codex:work", self.now), 0)
+        self.assertEqual(b.work_run_starts(0), [])
+        self.figure(90)
+        d = os.path.join(b.RUNS_DIR, f"{self.now:%Y%m%dT%H%M%S}-bad")
+        os.makedirs(d)
+        with open(os.path.join(d, "plan.json"), "w") as f:
+            f.write("{not json")
+        os.makedirs(os.path.join(b.RUNS_DIR, f"{self.now:%Y%m%dT%H%M%S}-empty"))
+        self.assertEqual(b.hold_gap("codex:work", self.now), 0)
+        b.RUNS_DIR = os.devnull
+        self.assertEqual(b.work_run_starts(0), [])
+
+    def test_the_run_cost_is_a_knob_and_a_cost_budget_in_the_figure_is_used(self):
+        import limits
+        self.assertIn("RUN_COST_USD", limits.KNOBS)
+        b.save_used("work", {"used": 90, "at": self.at.timestamp(), "reset": self.reset.timestamp(), "spent": 450, "budget": 500})
+        for i in range(12):
+            self.run_started(timedelta(hours=1, minutes=i))
+        self.assertIn("budget 92% used", b.recorded("codex:work", self.now)[2])  # 12 runs of $0.75 on $500 is 1.8 points
+
+
+    def test_a_weekly_allowance_that_holds_harder_does_not_lift_the_monthly_spacing(self):
+        self.figure(90)
+        self.run_started(timedelta(minutes=1))
+        monthly = b.hold_gap("codex:work", self.now)
+        self.assertGreater(monthly, 3600)
+        week = {"used": 99, "at": self.at.timestamp(), "period": "week", "reset": (self.now + timedelta(days=3)).timestamp()}
+        b.save_used("codex:work", week)
+        self.assertEqual(b.recorded_entry("codex:work", self.now)["period"], "week", "the weekly figure is the one that holds")
+        self.assertEqual(b.hold_gap("codex:work", self.now), monthly)
+
+    def test_the_exact_spend_is_used_not_the_rounded_percent(self):
+        b.save_used("work", {"used": 99, "at": self.at.timestamp(), "reset": self.reset.timestamp(), "spent": 1999.75, "budget": 2000})
+        self.run_started(timedelta(hours=1))
+        self.assertEqual(b.recorded("codex:work", self.now)[0], "blocked", "$1,999.75 and a $0.75 run is past $2,000")
+        self.assertEqual(b.hold_gap("codex:work", self.now), 0)
+        b.save_used("work", {"used": 99, "at": self.at.timestamp(), "reset": self.reset.timestamp(), "spent": 1990, "budget": 2000})
+        self.assertEqual(b.recorded("codex:work", self.now)[0], "hold")
+        gap = b.hold_gap("codex:work", self.now)
+        room = 2000 - 1990 - b.RUN_COST_USD  # not the 20 a floored 99% would leave
+        self.assertAlmostEqual(gap, (self.reset - self.now).total_seconds() * b.RUN_COST_USD / room - 3600, delta=5)
+
+    def test_the_exact_spend_sets_the_pace_even_with_no_run_since(self):
+        self.now = datetime(2026, 12, 16, 14, 0, tzinfo=timezone.utc)  # a little past half the month: 55% is on pace, 55.5% not
+        self.at = self.now - timedelta(hours=1)
+        b.save_used("work", {"used": 55, "at": self.at.timestamp(), "reset": self.reset.timestamp(), "spent": 1110, "budget": 2000})
+        verdict, _, why = b.recorded("codex:work", self.now)
+        self.assertEqual(verdict, "hold", "55.5% of the month spent: behind pace (the floored 55% would not be)")
+        self.assertNotIn("delegated runs since", why)
+        b.save_used("work", {"used": 50, "at": self.at.timestamp(), "reset": self.reset.timestamp(), "spent": 1000, "budget": 2000})
+        self.assertEqual(b.recorded("codex:work", self.now)[0], "metered")
+
+    def test_a_retry_that_moved_to_a_work_account_counts_and_a_folder_that_changes_is_read_again(self):
+        self.figure(90)
+        self.run_started(timedelta(hours=2), ("codex:personal",))
+        self.assertEqual(b.work_run_starts(self.at.timestamp()), [])
+        folder = os.path.join(b.RUNS_DIR, sorted(os.listdir(b.RUNS_DIR))[0])
+        when = (self.now - timedelta(hours=1)).timestamp()
+        with open(os.path.join(folder, "attempt-1.json"), "w") as f:
+            json.dump({"target": "claude:work", "started": when}, f)
+        os.utime(folder, ns=(0, os.stat(folder).st_mtime_ns + 10**9))  # a coarse clock may not move it
+        self.assertEqual(b.work_run_starts(self.at.timestamp()), [when])
+        with open(os.path.join(folder, "attempt-2.json"), "w") as f:
+            json.dump({"target": "codex:personal", "started": when}, f)
+        with open(os.path.join(folder, "attempt-3.json"), "w") as f:
+            f.write("nonsense")
+        os.utime(folder, ns=(0, os.stat(folder).st_mtime_ns + 10**9))
+        self.assertEqual(b.work_run_starts(self.at.timestamp()), [when], "another account's attempt, and a bad file, count nothing")
+
+    def test_a_plan_written_at_the_reservation_counts_before_the_run_has_its_other_fields(self):
+        self.figure(90)
+        d = os.path.join(b.RUNS_DIR, f"{self.now:%Y%m%dT%H%M%S}-aaaaaa")
+        os.makedirs(d)
+        with open(os.path.join(d, "plan.json"), "w") as f:
+            json.dump({"targets": ["codex:work"], "started": self.now.timestamp()}, f)
+        self.assertEqual(len(b.work_run_starts(self.at.timestamp())), 1)
+        self.assertGreater(b.hold_gap("codex:work", self.now + timedelta(seconds=1)), 3600)
 
 
 class Feed(unittest.TestCase):

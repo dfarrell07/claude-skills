@@ -53,6 +53,7 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `PROBE_TIMEOUT` | 45 | 5..300 | seconds a Claude usage probe may take before the account reads as not answering |
 | `RATIO_HALVE_AT` | 300 | 20..100000 | learned usage sums halve past this, so a plan change shows within a few windows |
 | `RECORDED_FRESH_H` | 36 | 1..168 | a recorded weekly figure this young, if it shows the week under-used, makes the account ok to spend |
+| `RUN_COST_USD` | 0.75 | 0.01..50.0 | dollars a delegated work run counts against the shared budget until a new figure includes it |
 | `RESET_5H_BELOW` | 10 | 5..50 | 5h reset: worth a click when the window has this percent left or less |
 | `RESET_FABLE_BELOW` | 10 | 1..50 | Fable reset: worth a click when the Fable share has this percent left or less |
 | `RESET_FABLE_CAP` | 50 | 10..100 | percent of a week the Fable share may spend (Anthropic: up to 50%) |

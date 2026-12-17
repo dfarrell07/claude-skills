@@ -279,6 +279,26 @@ def take_slot(target, n=1):
     return None
 
 
+def take_pool_lock(wait=30.0):
+    """An exclusive lock on choosing a target, or None after `wait` seconds. A held work budget spaces its runs by the ones
+    already started: without this, callers that choose at once all see the same last run and all go."""
+    try:
+        os.makedirs(os.path.dirname(RUNS), mode=0o700, exist_ok=True)
+        lock = open(f"{os.path.dirname(RUNS)}/pick.lock", "a")
+    except OSError:
+        return None
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except OSError:
+            if time.monotonic() > deadline:
+                lock.close()
+                return None
+            time.sleep(0.05)
+
+
 def mark_slot(lock, secs):
     """Write the time (epoch seconds) this run's slot may last until, so the runs that start next count what it may
     still spend. A fresh slot gets the longest a run can last (the 1800 s cap and its kill grace) until its cut is known."""
@@ -589,7 +609,15 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
     good.sort(key=lambda r: (b.TARGETS[r["target"]].family in avoid, r["verdict"] != "surge", r["target"] not in first,
                              b.TARGETS[r["target"]].family == CLI_FAMILY.get(cli)
                              or b.TARGETS[r["target"]].tool == cli))  # an agy caller may itself run a Claude model
-    holds = [r for r in cands if r["verdict"] == "hold"]
+    holds = []
+    for r in cands:
+        if r["verdict"] != "hold":
+            continue
+        gap = b.hold_gap(r["target"], now)  # a work account behind pace takes one run now and then, not one per call
+        if gap:
+            notes.append(f"skipped {r['target']}: on hold ({r['why']}); its next run is due in {b.until(now + timedelta(seconds=gap), now)}")
+        else:
+            holds.append(r)
     n = diverse or 1
     picked = []
     if diverse:
@@ -981,6 +1009,7 @@ def cmd_run(a):
     no_box = not a.in_place and not box_usable()
     exclude_agy = (a.in_place and not a.write) or no_box
     notes = []
+    pick_lock = None if a.target else take_pool_lock()  # held to the run folder's first plan: the next chooser counts this run
     if a.target:
         refuse_content(a.target, a.group)  # first of all: the content class is the caller's rule, never a preference
         for t in a.target:
@@ -1074,6 +1103,9 @@ def cmd_run(a):
     os.makedirs(rundir, mode=0o700)
     started = False
     try:
+        write_json(f"{rundir}/plan.json", {"targets": targets, "started": now.timestamp()})  # reserved: counted from here
+        if pick_lock:
+            pick_lock.close()
         if a.in_place:
             workdir, where, top = os.getcwd(), "your directory (in place)", None
         elif confined:  # nothing of the caller's directory: what the run may read is named with --allow-read
@@ -1474,6 +1506,13 @@ def box_usable():
         return False
 
 
+# delegate.sh's `unsupported:` reasons about how a run was asked for (a confined, fenced or guarded run, an allowed folder, a
+# missing sandbox) as against ones about the account (no login folder, no work-env): one caller's odd run must not take an
+# account out of every other caller's picks for hours.
+RUN_MODE_REFUSAL = re.compile(r"needs (bubblewrap|sandbox-exec)|--confine|--web off|--guard|confined (codex|claude) run|"
+                              r"cannot run a guard|no hooks and no web switch|file tools run inside agy")
+
+
 def record_unusable(results, now):
     """A target delegate.sh reported unable to sign in or unsupported here: kept out of picks for a while (6 hours; 30
     minutes when the CLI said only 401/403 and never that the login is gone). A quota failure only voids the cached
@@ -1482,7 +1521,7 @@ def record_unusable(results, now):
     for r in results:
         if r["ok"] or r["target"] not in b.TARGETS:
             continue
-        if r["line"].startswith("unsupported: ") and re.search(r"needs (bubblewrap|sandbox-exec)", r["line"]):  # a refusal of this run's mode, not a sign the account cannot be used
+        if r["line"].startswith("unsupported: ") and RUN_MODE_REFUSAL.search(r["line"]):  # a refusal of this run's mode, not a sign the account cannot be used
             continue
         if r["line"].startswith(("signin failed: ", "unsupported: ")):
             t = b.TARGETS[r["target"]]
@@ -1703,20 +1742,30 @@ def run_retrying(rundir, i, target, plan):
         skip |= {x for x in b.TARGETS if b.TARGETS[x].tool == b.TARGETS[target].tool}
     if spill:  # only another person's accounts: a spill never reaches the caller's own, nor an account already refused
         skip |= {x for x in b.TARGETS if not b.TARGETS[x].other} | set(spill.get("refused", []))
+    lock = take_pool_lock()  # a retry chooses an account too: it must see the runs just reserved, and be seen
     try:
-        more, _ = pick_for_run(plan["group"], 0, now, again["exclude_agy"], False,
-                               again["guessed"], plan.get("effort"), skip=skip,
-                               kind=plan.get("kind"))
-    except Exception:  # choosing again must not hide the first failure
-        return res
-    if not more or own_instead(more[0], now, plan["group"]):
-        stand_in = NO_STAND_IN if any(plan.get(k) for k in ("web_off", "guard", "confine")) else builtin_fallback()
-        return {**res, "hint": "no other usable target" + (f": {stand_in}" if plan["group"] == "open"
-                                                          else f" for {plan['group']} content")}
-    if STOPPING.is_set():
-        return res
-    nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind,
-           **({"lapse_only": False} if spill else {})}  # the lapse rule was for the named account
+        try:
+            more, _ = pick_for_run(plan["group"], 0, now, again["exclude_agy"], False,
+                                   again["guessed"], plan.get("effort"), skip=skip,
+                                   kind=plan.get("kind"))
+        except Exception:  # choosing again must not hide the first failure
+            return res
+        if not more or own_instead(more[0], now, plan["group"]):
+            stand_in = NO_STAND_IN if any(plan.get(k) for k in ("web_off", "guard", "confine")) else builtin_fallback()
+            return {**res, "hint": "no other usable target" + (f": {stand_in}" if plan["group"] == "open"
+                                                              else f" for {plan['group']} content")}
+        if STOPPING.is_set():
+            return res
+        nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind,
+               **({"lapse_only": False} if spill else {})}  # the lapse rule was for the named account
+        if more[0] in b.WORK_TARGETS:  # the plan names the first account: this attempt is spending the work budget too
+            try:
+                write_json(f"{rundir}/attempt-{i}.json", {"target": more[0], "started": time.time()})
+            except OSError:
+                pass
+    finally:
+        if lock:
+            lock.close()
     res2 = run_one(rundir, i, more[0], f"{rundir}/prompt.md", nxt)
     return {**res2, "after": f"{target} {'not installed' if cls == 'missing' else 'not started' if cls == 'shared' else cls}"}
 

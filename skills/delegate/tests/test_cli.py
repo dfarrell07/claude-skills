@@ -49,6 +49,7 @@ _open_work_pool()
 
 NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
 b.USED_FILE = os.devnull  # never the owner's recorded figures
+b.RUNS_DIR = os.devnull  # nor this machine's run history
 b.unmade = lambda t: t == "codex:personal2"  # which optional homes exist is the machine's: here only claude's does
 cli.box_usable = lambda: True  # bubblewrap works here, whatever this machine has
 
@@ -724,6 +725,9 @@ class Pick(unittest.TestCase):
     def setUp(self):
         self.saved = b.rows, b.caller, cli.shared_ok, b.machine_profile, cli.slot_held, b.spare_possible
         self.addCleanup(setattr, b, "load_cache", b.load_cache)
+        self.addCleanup(setattr, b, "hold_gap", b.hold_gap)
+        self.gaps = {}  # target -> seconds before a held work account may take another run
+        b.hold_gap = lambda t, now: self.gaps.get(t, 0)
         patch = unittest.mock.patch.object(sys, "platform", "linux")  # the picks assume Linux (on a Mac agy:personal is left out)
         patch.start()
         self.addCleanup(patch.stop)
@@ -802,6 +806,19 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("open", 0, NOW)[0], ["agy:personal"])
         self.as_caller("agy")
         self.assertEqual(cli.pick("open", 0, NOW)[0], ["codex:personal"])
+
+    def test_a_held_work_account_takes_one_run_per_call_only_when_its_spacing_is_up(self):
+        self.readings([row("codex:work", "hold", 0.2, why="budget 90% used: behind pace"), row("agy:personal", "blocked")])
+        got, notes = cli.pick("open", 0, NOW)
+        self.assertEqual(got, ["codex:work"], "its spacing is up: the one held run")
+        self.gaps["codex:work"] = 7500
+        got, notes = cli.pick("open", 0, NOW)
+        self.assertEqual(got, [], "a run started a moment ago: the hold is not a way round the pace")
+        self.assertTrue(any(n.startswith("skipped codex:work: on hold") and "next run is due in 2h05m" in n for n in notes), notes)
+        got, notes = cli.pick("open", 3, NOW)
+        self.assertEqual(got, [], "a panel is held to the same spacing")
+        self.readings([row("codex:work", "hold", 0.2), row("codex:personal", "ok", 1.0)])
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["codex:personal"], "an account with room is not delayed by it")
 
     def test_at_most_two_org_billed_runs(self):
         self.readings([row("codex:work", "metered", None), row("claude:work", "metered", None)])
@@ -921,6 +938,22 @@ class Pick(unittest.TestCase):
         self.readings([row("agy:personal", "surge"), row("codex:personal"), row("agy-claude:personal")])
         got = cli.pick("open", 3, NOW)[0]
         self.assertEqual(len(set(got)), 3, got)
+
+    def test_choosing_a_target_is_one_caller_at_a_time_and_a_stuck_one_is_not_waited_on_forever(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(setattr, cli, "RUNS", cli.RUNS)
+        cli.RUNS = f"{home}/.cache/delegate/runs"
+        first = cli.take_pool_lock()
+        self.assertTrue(first)
+        self.assertIsNone(cli.take_pool_lock(wait=0.2), "a second caller waits, then goes on without it")
+        first.close()
+        second = cli.take_pool_lock(wait=0.2)
+        self.assertTrue(second, "free again once the first has reserved its run")
+        second.close()
+        cli.RUNS = f"{home}/file/not/a/dir"
+        open(f"{home}/file", "w").close()
+        self.assertIsNone(cli.take_pool_lock(), "a folder that cannot be made: no lock, no failure")
 
     def test_another_persons_account_runs_one_at_a_time(self):
         home = tempfile.mkdtemp()
@@ -1354,6 +1387,24 @@ class Holds(unittest.TestCase):
         self.record("claude:work", "unsupported: claude:work (no work-env)")
         self.assertEqual(self.held, {"claude:work": b.UNUSABLE_HOLD})
 
+    def test_a_runs_unsupported_mode_never_takes_the_account_out_of_other_callers_picks(self):
+        """One sibling's `--allow-read` run on codex:work was refused, and the whole fleet lost the account for six hours."""
+        for t, why in (("codex:work", "--confine: an allowed folder is refused"),
+                       ("codex:work", "--confine is for read-only runs in delegate's own folder"),
+                       ("agy:personal", "agy's file tools run inside agy itself: they cannot be kept from its login"),
+                       ("codex:personal", "a confined codex run is not supported on macOS"),
+                       ("codex:personal", "a confined codex run needs bubblewrap"),
+                       ("claude:work", "a confined claude run needs its sandbox (bubblewrap, socat)"),
+                       ("codex:work", "--web off and --guard are for read-only runs"),
+                       ("agy:personal", "agy has no hooks and no web switch"),
+                       ("codex:work", "Codex cannot run a guard's hooks or deny rules")):
+            self.record(t, f"unsupported: {t} ({why})")
+        self.assertEqual(self.held, {})
+        for t, why in (("agy:personal", "no agy personal login configured"), ("codex:work", "~/.codex-work missing; log in there first"),
+                       ("claude:work", "unknown account")):
+            self.record(t, f"unsupported: {t} ({why})")
+        self.assertEqual(set(self.held), {"agy:personal", "agy-claude:personal", "codex:work", "claude:work"}, "the account's own faults still hold")
+
     def test_a_quota_failure_voids_the_reading_and_holds_nothing(self):
         self.record("codex:personal", "FAIL codex:personal: ...You have hit your limit delegate: codex x exited 1")
         self.assertEqual((self.voided, self.held), (["codex:personal"], {}))
@@ -1380,6 +1431,30 @@ class Retry(unittest.TestCase):
         self.next = ["agy:personal"]
         self.plan = {"group": "open", "effort": None, "keep_model": True,
                      "repick": {"exclude_agy": False, "guessed": True}}
+
+    def test_a_retry_chooses_under_the_pick_lock_and_counts_a_work_account_it_moves_to(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        events = []
+
+        class Lock:
+            def close(self):
+                events.append("unlock")
+
+        self.addCleanup(setattr, cli, "take_pool_lock", cli.take_pool_lock)
+        cli.take_pool_lock = lambda *a: events.append("lock") or Lock()
+        self.results["codex:work"] = {"target": "codex:work", "ok": True, "line": "x.md 5B VERDICT: ok", "secs": 1}
+        cli.pick_for_run = lambda *a, **k: events.append("pick") or (["codex:work"], [])
+        cli.run_one = lambda rundir, i, t, pf, plan: events.append(f"run {t}") or dict(self.results[t])
+        self.addCleanup(setattr, cli, "own_instead", cli.own_instead)
+        cli.own_instead = lambda *a: None
+        res = cli.run_retrying(d, 2, "codex:personal", self.plan)
+        self.assertEqual(res["target"], "codex:work")
+        self.assertEqual(events, ["run codex:personal", "lock", "pick", "unlock", "run codex:work"], "released before the run itself")
+        with open(f"{d}/attempt-2.json") as f:
+            got = json.load(f)
+        self.assertEqual(got["target"], "codex:work")
+        self.assertLess(abs(got["started"] - time.time()), 60)
 
     def test_quota_moves_to_the_next_candidate_once(self):
         res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
