@@ -67,6 +67,7 @@ changing the collector. SKILL.md's credit rules are the short version.
 ## GitLab
 
 - Read MR details anonymously only from gitlab.com, configured remote
-  hosts and hosts named in Jira review fields or the user's own PR descriptions.
+  hosts and hosts named in Jira issue links, Jira custom review fields or the user's own
+  PR descriptions, never a Jira description or comment, which anyone may write.
   Credit a GitLab account only when its public email matches an already verified
   alias.

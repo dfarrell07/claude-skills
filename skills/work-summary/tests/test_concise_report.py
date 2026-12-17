@@ -576,6 +576,20 @@ class ConciseReportTest(unittest.TestCase):
         hosts = ws.trusted_gitlab_hosts(local, {'issues': []}, github, 'me')
         self.assertEqual(hosts, {'gitlab.com', 'gitlab.work.test', 'gitlab.mine.test'})
 
+    def test_a_jira_comment_or_description_cannot_name_a_trusted_gitlab_host(self):
+        mr = 'https://gitlab.{}.test/group/project/-/merge_requests/1'
+        issue = {'url': 'https://jira.example.test/browse/T-1', 'sensitive': False,
+                 'detail': {'fields': {
+                     'description': 'see ' + mr.format('described'),
+                     'issuelinks': [{'outwardIssue': {'fields': {'summary': 'Review ' + mr.format('linked')}}}],
+                     'customfield_10001': mr.format('field'),
+                     'comment': {'comments': [
+                         {'id': '1', 'body': mr.format('commented'), 'author': {'accountId': 'x'}},
+                         {'id': '2', 'body': mr.format('restricted'), 'author': {'accountId': 'x'},
+                          'visibility': {'type': 'group', 'value': 'staff'}}]}}}}
+        hosts = ws.trusted_gitlab_hosts({}, {'issues': [issue]}, None, '')
+        self.assertEqual(hosts, {'gitlab.com', 'gitlab.linked.test', 'gitlab.field.test'})
+
     def test_no_execution_capabilities_returns_honest_empty_note_and_named_sources(self):
         with patch.object(ws.shutil,'which',return_value=None), patch.dict(os.environ,{'GH_HOST':'github.com'}):
             source=ws.collect('7',[])

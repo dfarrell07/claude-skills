@@ -167,7 +167,8 @@ def trusted_gitlab_hosts(local_metadata, jira, github=None, login=''):
                  for remote in entry.get('remotes', []) if isinstance(remote.get('host'), str))
     for issue in jira.get('issues', []):
         for link in native_review_links(issue):
-            if link.get('provider') == 'gitlab':
+            # review fields only: a description or comment is text someone else may have written
+            if link.get('provider') == 'gitlab' and link.get('proof') in ('issue_link', 'custom_field'):
                 hosts.add(urlsplit(link['url']).hostname or '')
     return hosts
 
