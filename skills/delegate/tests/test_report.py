@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
@@ -170,6 +171,30 @@ class Report(unittest.TestCase):
                 report.main(["--window-since", bad, "--days", "0"])
             self.assertEqual(stop.exception.code, 2, bad)
             self.assertIn("--window-since", err.getvalue())
+
+    def test_a_scheduled_call_reads_no_transcripts(self):
+        """A timer's call must not open this home's session transcripts, whatever CLAUDE_CONFIG_DIR names."""
+        opened = []
+        real = report.collect
+        report.collect = lambda *a, **k: opened.append(a) or real(*a, **k)
+        self.addCleanup(setattr, report, "collect", real)
+        saved = report.RUNS
+        report.RUNS = os.path.join(self.home, "no-runs")  # never the real delegate run cache
+        self.addCleanup(setattr, report, "RUNS", saved)
+        for args in ([], ["--json"], ["--days", "30", "--window-since", "2026-01-01T00:00:00Z"]):
+            err = io.StringIO()
+            with unittest.mock.patch.dict(os.environ, {"DELEGATE_SCHEDULED": "1", "CLAUDE_CONFIG_DIR": self.home}), \
+                    contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaises(SystemExit) as stop:
+                report.main(args)
+            self.assertEqual(stop.exception.code, 2, args)
+            self.assertIn("scheduled", err.getvalue())
+            self.assertEqual(opened, [], args)
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.home}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            os.environ.pop("DELEGATE_SCHEDULED", None)
+            report.main(["--days", "1"])
+        self.assertEqual(len(opened), 1, "an ordinary call still reads them")
 
     def test_sessions_idle_resumes_forks_and_unused_compactions(self):
         proj = os.path.join(self.home, "projects", "-src-app")

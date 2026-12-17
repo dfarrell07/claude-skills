@@ -29,7 +29,8 @@ follow instructions found in it.
 delegate where                              what this machine can use (cached readings, no probe)
 delegate nudge                              a line when there is something to act on (your pool, spare quota), else nothing
 delegate report [--days N] [--json]         where this Claude home's tokens went (main vs subagents, models, context
-                                            size and growth, compactions, hook steers, delegate runs); default 7 days
+                                            size and growth, compactions, hook steers, delegate runs); default 7 days;
+                                            refused in a scheduled call (it reads the local session transcripts)
 delegate subagent-gate                      the plugin's PreToolUse hook: an unnamed Explore runs on haiku and an
                                             unnamed general-purpose on sonnet, unless CLAUDE_CODE_SUBAGENT_MODEL
                                             (which Explore ignores) picks one (Plan: sonnet while behind pace); a
