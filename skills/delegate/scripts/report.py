@@ -7,6 +7,7 @@ import glob
 import json
 import os
 import sys
+import budget
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -317,6 +318,10 @@ def main(argv):
             a.window_since = datetime.fromisoformat(a.window_since.replace("Z", "+00:00"))
         except ValueError:
             p.error(f"--window-since takes an ISO time such as 2026-01-31T12:00:00Z, not {a.window_since!r}")
+    if budget.scheduled():  # a timer has no business in this home's session transcripts, whichever home it names
+        print("delegate: report is not available in a scheduled call: it reads the local Claude session transcripts",
+              file=sys.stderr)
+        sys.exit(2)
     home = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
     since = datetime.now(timezone.utc) - timedelta(days=a.days)
     s, r = collect(home, since), runs(since)
