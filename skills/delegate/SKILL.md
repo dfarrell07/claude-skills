@@ -105,8 +105,18 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   and, with missing logins and failed readings, is listed under NEEDS ACTION; being ahead or near a limit is never a
   warning. A week behind its target while a short window (Codex's 1d, Claude's 5h) is at its floor until after the week
   resets reads `capped`: nothing can be run before the reset, so it is not a routing miss and not listed (`--verbose`
-  and the advice agree). `--verbose` keeps the long per-window listing (with the `Weeks:` line); `--json` is unchanged;
-  laptop-setup installs `token-stats` as an alias for it.
+  and the advice agree). `--verbose` keeps the long per-window listing (with the `Weeks:` line); `--json` adds a
+  `delegate` key; laptop-setup installs `token-stats` as an alias for it.
+- **tokens is delegate's decision, not a second opinion**: under each account `delegate tokens` (and `tk`) prints a
+  `delegate:` line, and a last line says what a default `run --kind review` would do now. They come from the same
+  function a run uses (`explain` in delegate-cli: the real pick, then the steer to built-in subagents), so the two cannot
+  disagree. It shows busy accounts (the run holding another person's account, and when it frees), spacing on a held work
+  budget, your own account left out, logged-out and empty accounts, and whether built-in subagents are allowed. It reads
+  the last reading only (a shared account that was never read counts as usable and is read when a run starts), so it never
+  makes a request on another person's account. A refused `run` prints the same per-account reasons.
+- **Before you say there is no capacity, run `delegate tokens` (`tk`)**: it is the one place that says what delegate
+  would do. If it and reality disagree (it says a run starts and `run` refuses, or the reverse), that is a bug in delegate:
+  report it, do not work around it.
 - **`--kind` is required** and sets the model tier and effort; `delegate models` shows the result per account.
   `lookup` (find or summarize; cheap model, low effort), `review` (a second opinion or diff review, the usual case;
   balanced, medium), `audit` (security review, hard debugging, release gating; best model, high effort, org-billed accounts
@@ -119,7 +129,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   alone (named or picked; other org-billed accounts are not steered) exits 3 while your own Claude pool is not behind pace, for open
   content only: spawn a built-in subagent (opus for review, sonnet for implementation) instead. Personal and internal
   content has no such exit and is never steered to your own account. A `--diverse` panel still includes it.
-- **Nothing usable** (exit 3; `delegate where` shows it beforehand): for open content use your built-in
+- **Nothing usable** (exit 3; `delegate where` and `delegate tokens` show it beforehand, and the refusal lists each
+  account's reason and, when accounts are only busy, when to retry): for open content use your built-in
   subagents (the Agent tool), which run on your own account and may handle the same data (for personal or internal content
   the message says to handle it only if your own account may hold it, else stop and tell the user); but when your own week is nearly spent (OWN_SCARCE_LEFT)
   do the smallest part yourself or defer the rest. Don't retry.
