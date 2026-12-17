@@ -258,6 +258,7 @@ Two flags tighten a read-only run (not `--write`), for unattended runs and sensi
   `run` and `pick --web off` never pick it. It does not limit which files the child can read.
 - `--guard DIR`: a Claude child also runs DIR's PreToolUse and UserPromptSubmit command hooks and deny rules
   (`scripts/fence.py`; a guard that cannot be carried over refuses the run). Only a Claude child can, so a guarded run
-  never picks Codex or agy, with the web on or off.
+  never picks Codex or agy, with the web on or off. Each hook runs as it does in DIR's own project: with DIR as its
+  working directory and `CLAUDE_PROJECT_DIR` set to DIR, so a hook sees DIR's files, never the reviewed checkout's.
 
 `DELEGATE_CONTENT` is a floor: `--content open` does not loosen a stricter value already set.
