@@ -68,6 +68,37 @@ class GitLabApiTest(unittest.TestCase):
         self.assertEqual(calls, [DETAIL, f'https://{HOST}/api/v4/users/41'])
         self.assertEqual(len(result['metadata']['identities']), 1)
 
+    def test_a_failed_identity_lookup_makes_the_read_partial(self):
+        def read(url):
+            if url.endswith('/users/41'):
+                raise URLError('timed out')
+            return response(url, mr(email=None))
+        result, calls, warnings = self.collect(read)
+        self.assertEqual(calls, [DETAIL, f'https://{HOST}/api/v4/users/41'])
+        self.assertEqual([item['url'] for item in result['items']], [WEB])
+        self.assertEqual(result['metadata']['identities'], [])
+        self.assertEqual(result['metadata']['failures'],
+                         [{'url': f'https://{HOST}/api/v4/users/41', 'reason': 'URLError'}])
+        self.assertEqual(result['metadata']['status'], 'partial')
+        self.assertTrue(warnings)
+
+    def test_a_failure_reason_is_one_bounded_line(self):
+        def read(url):
+            raise ValueError('bad\n' + 'x' * 500)
+        result, _, _ = self.collect(read)
+        reason = result['metadata']['failures'][0]['reason']
+        self.assertNotIn('\n', reason)
+        self.assertEqual(len(reason), 200)
+
+    def test_a_mismatched_identity_response_makes_the_read_partial(self):
+        def read(url):
+            if url.endswith('/users/41'):
+                return response(url, {'id': 99, 'public_email': 'own@example.test'})
+            return response(url, mr(email=None))
+        result, _, _ = self.collect(read)
+        self.assertEqual(result['metadata']['identities'], [])
+        self.assertEqual(result['metadata']['status'], 'partial')
+
     def test_unconfigured_host_is_never_contacted(self):
         result, calls, _ = self.collect(lambda url: self.fail('no read expected'), trusted={'gitlab.com'})
         self.assertEqual(calls, [])
