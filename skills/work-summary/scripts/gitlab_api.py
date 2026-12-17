@@ -181,12 +181,19 @@ def collect_gitlab(urls, warn, *, verified_emails=(), read=None, trusted_hosts=N
             # Never save a rejected URL that could contain userinfo or tokens.
             url = original if isinstance(original, str) and re.fullmatch(r'https://[A-Za-z0-9./_-]+', original) else ''
             result['metadata']['failures'].append(
-                {'url': url, 'reason': str(error) if isinstance(error, ValueError) else type(error).__name__})
+                {'url': url, 'reason': failure_reason(error)})
     metadata = result['metadata']
     metadata['status'] = 'partial' if metadata['failures'] else 'ok' if result['items'] else 'not_applicable'
     if metadata['failures']:
         warn('GitLab public MR reads are incomplete; readable MR details were retained.')
     return result
+
+
+def failure_reason(error):
+    """A short single-line reason; a server's text never reaches the capture unbounded."""
+    if not isinstance(error, ValueError):
+        return type(error).__name__
+    return ' '.join(str(error).split())[:200]
 
 
 def identity(result, reader, host, author, aliases):
@@ -201,5 +208,9 @@ def identity(result, reader, host, author, aliases):
         email = user.get('public_email')
         if isinstance(email, str) and email.casefold() in aliases:
             result['metadata']['identities'].append({'host': host, 'user_id': author['id'], 'matched_email': email})
-    except ERRORS:
-        return
+    except ERRORS as error:
+        # A lost lookup would otherwise hide the user's own MR behind an "ok" read.
+        url = f"https://{host}/api/v4/users/{author.get('id')}"
+        result['metadata']['failures'].append(
+            {'url': url if re.fullmatch(r'https://[A-Za-z0-9./_-]+', url) else '',
+             'reason': failure_reason(error)})
