@@ -1,6 +1,8 @@
 """Offline primary-output contract: ranked work bullets and raw source URLs."""
 
+import contextlib
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -589,6 +591,22 @@ class ConciseReportTest(unittest.TestCase):
                           'visibility': {'type': 'group', 'value': 'staff'}}]}}}}
         hosts = ws.trusted_gitlab_hosts({}, {'issues': [issue]}, None, '')
         self.assertEqual(hosts, {'gitlab.com', 'gitlab.linked.test', 'gitlab.field.test'})
+
+    def test_the_log_says_when_it_stops_listing_distinct_warnings(self):
+        def noisy(collector, roots, start, end, warn, **kwargs):
+            for number in range(45):
+                warn(f'Problem number {number}')
+            return empty_local(), 'partial', {'status': 'ok'}
+        stderr = io.StringIO()
+        with patch.object(ws, 'collect_local_safely', side_effect=noisy), patch.object(ws.shutil, 'which', return_value=None), \
+             patch.dict(os.environ, {'GH_HOST': 'github.com'}), contextlib.redirect_stderr(stderr):
+            source = ws.collect('7', [])
+        log = stderr.getvalue()
+        listed = [line for line in log.splitlines() if line.startswith('Warning: ') and 'more distinct' not in line]
+        self.assertEqual(len(listed), 40)
+        self.assertEqual(log.count('more distinct warnings'), 1)
+        self.assertIn('metadata.warnings', log)
+        self.assertEqual(len([w for w in source['metadata']['warnings'] if w.startswith('Problem number')]), 45)
 
     def test_no_execution_capabilities_returns_honest_empty_note_and_named_sources(self):
         with patch.object(ws.shutil,'which',return_value=None), patch.dict(os.environ,{'GH_HOST':'github.com'}):
