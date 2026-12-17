@@ -72,7 +72,7 @@ class Tokens(unittest.TestCase):
         b.machine_profile = lambda: self.profile
         b.caller = lambda: ("claude", "claude:personal")
         def rows(targets, now, refresh=False, **kw):
-            self.read_targets = list(targets)
+            self.read_targets += list(targets)
             return [x for x in self.rs if x["target"] in targets]
         b.rows = rows
         b.with_models = lambda rs: [dict(x, model="test-model") for x in rs]
@@ -675,7 +675,8 @@ class Tokens(unittest.TestCase):
         self.assertNotIn("codex:work", out)
         self.assertIn("claude:work", out)  # logged in: shown whatever the machine
         self.assertNotIn("needs a login", out)
-        self.assertIn("Usable now: 2 of 2", out)
+        self.assertNotIn("Usable now", out)  # what a run would do, not a count of readings
+        self.assertIn("For a default review run delegate would start on: claude:work", out)
 
     def test_agy_personal_is_left_out_on_a_mac_only(self):  # its login is in the Keychain, which the macOS box hides
         for plat, left in (("darwin", True), ("linux", False)):
@@ -691,7 +692,7 @@ class Tokens(unittest.TestCase):
             out = self.output()  # whatever this machine's own machine.json lists
         self.assertNotIn("agy:personal2", out)
         self.assertIn("claude:personal2  logged out", out.split("WARNING:", 1)[1])
-        self.assertIn("of 1 expected", out)
+        self.assertIn("Accounts expected on this machine: 1", out)
 
     def test_each_agy_target_shows_its_own_pools_in_text_and_json(self):
         now = datetime.now(timezone.utc)
@@ -715,10 +716,41 @@ class Tokens(unittest.TestCase):
         x["pools"].append(b.Pool("session 5h", 40, timedelta(hours=5), now + timedelta(hours=2)))
         self.assertNotIn("not reported", self.output())
 
+    def test_tokens_says_what_run_does_for_a_busy_account_and_never_probes(self):
+        """Today's contradiction: another session's run held both shared accounts, `tokens` said they were available and
+        `run` refused. Now each account's line is the decision `run` takes, in the compact, verbose and JSON views."""
+        self.profile = "personal"
+        self.rs = [row("claude:personal"), row("claude:personal2", "ok"), row("agy:personal2", "ok"),
+                   row("codex:personal", "blocked", why="1d 0% <= 10% floor")]
+        saved = cli.slot_held, cli.leases_active
+        self.addCleanup(lambda: (setattr(cli, "slot_held", saved[0]), setattr(cli, "leases_active", saved[1])))
+        cli.leases_active = lambda *a, **k: []
+        cli.slot_held = lambda t, k=0: t in ("claude:personal2", "agy:personal2") and k == 0
+        asked = []
+        orig = b.rows
+        b.rows = lambda targets, now, *a, **k: asked.append(k.get("probe_shared")) or orig(targets, now, *a, **k)
+        compact = self.compact()
+        self.assertIn("BUSY", compact)
+        self.assertIn("delegate on claude:personal2: busy: busy with another delegated run", self.output())
+        for view in (compact, self.output()):
+            flat = " ".join(view.split())  # the summary wraps wherever the width falls
+            self.assertIn("busy with another delegated run", view)
+            self.assertIn("For a default review run delegate would refuse", flat)
+            self.assertIn("busy: ", flat)
+            self.assertNotIn("Usable now", view)
+        data = json.loads(self.output("--json"))["delegate"]
+        self.assertEqual(data["accounts"]["claude:personal2"]["state"], "busy")
+        self.assertEqual(data["targets"], [])
+        self.assertFalse(any(asked), "the view reads the last reading only: no request on an owner's account")
+        cli.slot_held = lambda t, k=0: False  # the runs end: the same view now says a run starts
+        self.assertIn("For a default review run delegate would start on:", self.compact())
+
     def test_stale_shared_reading_counts_as_usable(self):
         self.profile = "personal"
         self.rs = [row("claude:personal2", "stale"), row("claude:personal", "blocked")]
-        self.assertIn("usable now: 1 of 2", self.output())
+        out = self.output()
+        self.assertIn("For a default review run delegate would start on: claude:personal2", out)
+        self.assertIn("delegate on claude:personal2: ok", out)
 
 
 class Pick(unittest.TestCase):
@@ -731,7 +763,8 @@ class Pick(unittest.TestCase):
         patch = unittest.mock.patch.object(sys, "platform", "linux")  # the picks assume Linux (on a Mac agy:personal is left out)
         patch.start()
         self.addCleanup(patch.stop)
-        self.cache = {"claude:personal2": {"at": 0, "pools": []}}  # read before
+        self.cache = {t: {"at": NOW.timestamp(), "pools": []} for t in b.TARGETS if not b.TARGETS[t].shared}  # read a moment ago
+        self.cache["claude:personal2"] = {"at": 0, "pools": []}  # read before
         b.load_cache = lambda: self.cache
         b.machine_profile = lambda: "personal"
         cli.slot_held = lambda t, k=0: False
@@ -749,6 +782,11 @@ class Pick(unittest.TestCase):
 
     def readings(self, rows):
         b.rows = lambda targets, now, *a, **k: [r for r in rows if r["target"] in targets]
+
+    def readings_all(self, rows):
+        """readings(), with every account of this machine not listed read as blocked."""
+        have = {r["target"] for r in rows}
+        self.readings(list(rows) + [row(t, "blocked") for t in b.TARGETS if t not in have])
 
     def test_best_single_target_never_the_callers_own_account(self):
         self.readings([row("claude:personal", r=9), row("agy:personal", r=1.2), row("codex:personal", r=1.1)])
@@ -806,6 +844,214 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("open", 0, NOW)[0], ["agy:personal"])
         self.as_caller("agy")
         self.assertEqual(cli.pick("open", 0, NOW)[0], ["codex:personal"])
+
+    SCENES = {
+        "one has room": lambda: [row("agy:personal2", r=1.2), row("claude:personal2", r=1.1), row("codex:work", "hold", 0.2)],
+        "only a hold": lambda: [row("agy:personal2", "blocked"), row("claude:personal2", "blocked"), row("codex:work", "hold", 0.2)],
+        "nothing": lambda: [row("agy:personal2", "blocked"), row("claude:personal2", "blocked"), row("codex:work", "blocked")],
+        "logged out": lambda: [row("agy:personal2", "logged out: x"), row("claude:personal2", "ok", 1.1), row("codex:work", "logged out: y")],
+    }
+
+    def test_what_tokens_shows_is_what_run_picks_in_every_scene_busy_and_not(self):
+        """explain() is the one decision: an account is `ok` exactly when a run could start there, and a run is refused
+        exactly when no account is."""
+        self.addCleanup(setattr, cli, "leases_active", cli.leases_active)
+        cli.leases_active = lambda *a, **k: []
+        for scene, make in self.SCENES.items():
+            for busy in ((), ("agy:personal2",), ("agy:personal2", "claude:personal2")):
+                for gap in (0, 900):
+                    with self.subTest(scene=scene, busy=busy, gap=gap):
+                        self.readings_all(make())
+                        self.gaps = {"codex:work": gap}
+                        cli.slot_held = lambda t, k=0: t in busy and k == 0
+                        d = cli.explain("open", NOW, kind="review")
+                        picked, _ = cli.pick_for_run("open", 0, NOW, False, False, False, None, skip=(), kind="review")
+                        ok = [t for t, x in d["accounts"].items() if x["state"] == "ok"]
+                        self.assertEqual(bool(d["targets"]), bool(ok), d)
+                        self.assertTrue(set(d["targets"]) <= set(ok), d)
+                        self.assertEqual(d["targets"], picked if not d["instead"] else [])
+                        for t in busy:
+                            if t in d["accounts"] and d["accounts"][t]["state"] != "left out":
+                                self.assertNotEqual(d["accounts"][t]["state"], "ok", f"{t} is held by a run")
+
+    def run_it(self, group_env=None):
+        """The real cmd_run on the fixtures, stopped where it would start the run: -> (exit code, the targets steer left, stderr)."""
+        class Stop(Exception):
+            pass
+        final, err = [], io.StringIO()
+        real = cli.steer
+
+        def steer(*a, **k):
+            out = real(*a, **k)
+            final.append(out)
+            return out
+
+        def stop():
+            raise Stop
+        env = {"DELEGATE_CONTENT": group_env or "open"}
+        with unittest.mock.patch.object(cli, "steer", steer), unittest.mock.patch.object(cli, "sweep", stop), \
+                unittest.mock.patch.object(cli, "box_usable", lambda: True), \
+                unittest.mock.patch.object(cli, "take_pool_lock", lambda: None), \
+                unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err):
+            os.environ.pop("DELEGATE_DEPTH", None)  # not inside another delegated run, whatever runs these tests
+            try:
+                cli.cmd_run(argparse.Namespace(kind="review", effort=None, group="open", content=None, target=None, diverse=None,
+                                               write=False, in_place=False, chain=False, prompt="x", prompt_file=None))
+                code = 0
+            except Stop:
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, (final[-1][0] if final and code == 0 else []), err.getvalue()
+
+    def test_a_real_run_does_what_the_view_says_in_every_scene_busy_spacing_and_steering(self):
+        """cmd_run itself (stopped before anything starts) against explain() on the same state: it starts exactly where the
+        decision says, and refuses exactly when it says; a refusal carries the decision's reasons."""
+        self.addCleanup(setattr, cli, "leases_active", cli.leases_active)
+        cli.leases_active = lambda *a, **k: []
+        self.addCleanup(setattr, cli, "own_instead", cli.own_instead)
+        for scene, make in self.SCENES.items():
+            for busy in ((), ("agy:personal2",), ("agy:personal2", "claude:personal2")):
+                for gap in (0, 900):
+                    for steer_away in (False, True):  # the caller's own pool has headroom: a held work account is for subagents
+                        with self.subTest(scene=scene, busy=busy, gap=gap, steer_away=steer_away):
+                            self.readings_all(make())
+                            self.gaps = {"codex:work": gap}
+                            cli.slot_held = lambda t, k=0: t in busy and k == 0
+                            cli.own_instead = (lambda t, *a: "not started: use the Agent tool" if t in cli.METERED_TARGETS else None) \
+                                if steer_away else (lambda t, *a: None)
+                            d = cli.explain("open", NOW, kind="review", effort="medium", no_box=False)
+                            code, targets, err = self.run_it()
+                            self.assertEqual(code == 0, bool(d["targets"]), (d, err))
+                            if steer_away:  # a held account steered to a subagent is not ok, even when the run then refuses
+                                for t, x in d["accounts"].items():
+                                    if t in cli.METERED_TARGETS and x["state"] != "left out":
+                                        self.assertNotEqual(x["state"], "ok", (t, d))
+                            if code == 0:
+                                self.assertEqual(targets, d["targets"])
+                                for t in targets:
+                                    self.assertEqual(d["accounts"][t]["state"], "ok", d)
+                            elif not d["instead"]:
+                                self.assertIn(cli.refusal_why(d, NOW).split("; ")[0], err)
+
+    def test_the_view_follows_this_sessions_content_class(self):
+        """An internal-content session sees only work accounts (as run does), and the advice for no account is the class's."""
+        self.readings_all([row("agy:personal2", "ok", 1.2), row("claude:personal2", "ok", 1.2), row("codex:personal", "ok", 1.2),
+                           row("codex:work", "ok", 1.5)])
+        with unittest.mock.patch.dict(os.environ, {"DELEGATE_CONTENT": "internal"}):
+            d = cli.decision_for(NOW)
+        self.assertTrue(set(d["accounts"]) <= set(b.group_targets("internal")), d["accounts"])
+        self.assertNotIn("codex:personal", d["accounts"])
+        with unittest.mock.patch.dict(os.environ, {"DELEGATE_CONTENT": "personal"}):
+            d = cli.decision_for(NOW)
+        self.assertFalse(set(d["accounts"]) & {"codex:work", "claude:work"}, d["accounts"])
+
+    def test_a_shared_account_is_marked_unconfirmed_in_the_view_only(self):
+        """A run reads a shared account again first: the view says its answer is the last reading's; a refusal does not."""
+        self.readings_all([row("claude:personal2", "ok", 1.2)])
+        seen = cli.explain("open", NOW, kind="review", view=True)
+        self.assertTrue(seen["accounts"]["claude:personal2"]["unconfirmed"])
+        self.assertTrue(seen["unconfirmed"])
+        self.assertIn("a run reads it again first", seen["accounts"]["claude:personal2"]["why"])
+        self.assertIn("this may change", cli.decision_summary(seen, NOW))
+        plain = cli.explain("open", NOW, kind="review")
+        self.assertNotIn("unconfirmed", plain["accounts"]["claude:personal2"])
+        self.assertFalse(cli.CACHE_ONLY or b.NO_COLLECT, "the read-only mode ends with the call")
+
+    def test_a_busy_shared_account_is_unconfirmed_too(self):
+        """Busy by slot count from a cached reading: a run rereads it and may find another slot free, so the view says so."""
+        self.readings_all([row("claude:personal2", "ok", 1.2)])
+        cli.slot_held = lambda t, k=0: t == "claude:personal2" and k == 0  # setUp saves and restores the stub
+        d = cli.explain("open", NOW, kind="review", view=True)
+        x = d["accounts"]["claude:personal2"]
+        self.assertEqual(x["state"], "busy")
+        self.assertTrue(x["unconfirmed"], x)
+        self.assertIn("claude:personal2", d["unconfirmed"])
+        self.assertRegex(cli.decision_summary(d, NOW).replace("\n", " "), r"busy: .*claude:personal2 \(free by [^)]*\)\?")
+        self.assertNotIn("unconfirmed", cli.explain("open", NOW, kind="review")["accounts"]["claude:personal2"])
+
+    def test_a_shared_account_at_its_full_slot_count_is_busy_flat(self):
+        """slots_busy() returns at LAPSE_SLOTS without a reading: a run never rereads it, so the view promises no reread."""
+        self.readings_all([row("claude:personal2", "ok", 1.2)])
+        cli.slot_held = lambda t, k=0: t == "claude:personal2" and k < cli.LAPSE_SLOTS
+        d = cli.explain("open", NOW, kind="review", view=True)
+        x = d["accounts"]["claude:personal2"]
+        self.assertEqual(x["state"], "busy")
+        self.assertNotIn("unconfirmed", x)
+        self.assertNotIn("claude:personal2", d["unconfirmed"])
+
+    def test_a_missing_or_old_reading_of_any_account_makes_the_answer_unconfirmed(self):
+        """A run reads again what is missing, expired or voided: the view says so, for ordinary accounts as for shared ones,
+        and a refusal built on such a reading is marked, not stated flat."""
+        for label, cache in (("cold", {}),
+                             ("expired", {"codex:personal": {"at": NOW.timestamp() - 7200, "pools": []}}),
+                             ("voided", {"codex:personal": {"at": NOW.timestamp(), "pools": [], "invalid": True}})):
+            with self.subTest(label):
+                self.cache = cache
+                self.readings_all([row("codex:personal", "ok", 1.2)])
+                d = cli.explain("open", NOW, kind="review", view=True)
+                x = d["accounts"]["codex:personal"]
+                self.assertEqual(x["state"], "ok")
+                self.assertTrue(x["unconfirmed"], x)
+                self.assertIn("a run reads it again first", x["why"])
+                self.assertIn("not read yet" if label == "cold" else "last reading", x["why"])
+                self.assertIn("codex:personal", d["unconfirmed"])
+                self.assertIn("this may change", cli.decision_summary(d, NOW))
+                self.assertIn("codex:personal?", cli.decision_summary(d, NOW))
+                self.assertNotIn("unconfirmed", cli.explain("open", NOW, kind="review")["accounts"]["codex:personal"])
+
+    def test_a_refusal_judged_on_a_shared_accounts_last_reading_says_a_run_may_still_start(self):
+        self.cache = {t: {"at": NOW.timestamp(), "pools": []} for t in b.TARGETS}
+        self.readings_all([row("claude:personal2", "blocked", why="1d 0% <= 10% floor")])
+        d = cli.explain("open", NOW, kind="review", view=True)
+        self.assertEqual(d["targets"], [])
+        self.assertIn("claude:personal2", d["unconfirmed"])
+        text = cli.decision_summary(d, NOW)
+        self.assertIn("would refuse", text)
+        self.assertIn("may change", text)
+
+    def test_where_marks_the_usable_accounts_it_judged_on_old_readings(self):
+        self.cache = {}
+        self.readings_all([row("codex:personal", "ok", 1.2)])
+        self.assertIn("codex:personal?", cli.where_lines(NOW)[0])
+
+    def test_the_read_only_view_creates_no_lease_file_or_lock_and_reads_a_read_only_one(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        leases = os.path.join(tmp, "cache", "leases.json")
+        with unittest.mock.patch.object(cli, "LEASES", leases), cli.read_only():
+            self.assertEqual(cli.leases_active("codex:work"), [])
+        self.assertEqual(os.listdir(tmp), [], "the view made the cache directory")
+        os.makedirs(os.path.dirname(leases))
+        with open(leases, "w") as f:
+            json.dump({"codex:work": [{"id": "a", "until": time.time() + 600}]}, f)
+        os.chmod(leases, 0o444)
+        os.chmod(os.path.dirname(leases), 0o555)  # a read-only filesystem for what the view may create
+        self.addCleanup(os.chmod, os.path.dirname(leases), 0o755)
+        with unittest.mock.patch.object(cli, "LEASES", leases), cli.read_only():
+            self.assertEqual([x["id"] for x in cli.leases_active("codex:work")], ["a"])
+        self.assertEqual(os.listdir(os.path.dirname(leases)), ["leases.json"], "the view made a lock file")
+
+    def test_a_refusal_names_each_accounts_reason_and_when_a_busy_one_frees(self):
+        """Another session's run holds the shared accounts: the refusal says so, and says when to retry."""
+        self.addCleanup(setattr, cli, "leases_active", cli.leases_active)
+        cli.leases_active = lambda *a, **k: []
+        self.readings_all([row("agy:personal", "blocked", why="Gemini week empty, resets in 2d00h"),
+                           row("codex:personal", "blocked", why="1d 0% <= 10% floor"), row("codex:work", "logged out", why="logged out"),
+                           row("agy:personal2", "ok", 1.5), row("claude:personal2", "ok", 1.5)])
+        cli.slot_held = lambda t, k=0: t in ("agy:personal2", "claude:personal2") and k == 0
+        d = cli.explain("open", NOW, kind="review")
+        self.assertEqual(d["targets"], [])
+        self.assertEqual({t: d["accounts"][t]["state"] for t in ("agy:personal2", "claude:personal2")}, {"agy:personal2": "busy", "claude:personal2": "busy"})
+        text = cli.refusal_why(d, NOW)
+        self.assertIn("agy:personal2: busy with another delegated run", text)
+        self.assertIn("claude:personal: left out (this session's own account)", text)
+        self.assertIn("Gemini week empty", text)
+        self.assertIn("retry after", text)
+        self.assertEqual(text.count("agy:personal2: busy"), 1, "each account once")
+        summary = cli.decision_summary(d, NOW)
+        self.assertIn("busy: agy:personal2", summary)
+        self.assertIn("refuse", summary)
 
     def test_a_held_work_account_takes_one_run_per_call_only_when_its_spacing_is_up(self):
         self.readings([row("codex:work", "hold", 0.2, why="budget 90% used: behind pace"), row("agy:personal", "blocked")])
@@ -1229,9 +1475,9 @@ class NoTarget(unittest.TestCase):
         b.load_cache = lambda: {"codex:work": {"at": NOW.timestamp(), "pools": "logged out: x"},
                                 "codex:personal": {"at": NOW.timestamp(), "pools": "no usage source: y"},
                                 "claude:personal": {"at": NOW.timestamp() - 7200, "pools": "no quota: z"}}
-        personal, rule = cli.where_lines(NOW)
-        self.assertTrue(personal.startswith("usable: codex:personal; not picked: claude:personal (this session's"),
-                        personal)
+        personal, decision, rule = cli.where_lines(NOW)
+        self.assertIn("not picked: claude:personal (this session's", personal)
+        self.assertTrue(decision.startswith("For a default review run delegate would"), decision)
         self.assertIn("Built-in subagents", rule)
 
 

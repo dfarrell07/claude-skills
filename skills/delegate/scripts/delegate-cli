@@ -2,6 +2,7 @@
 """delegate: hand a self-contained task to agents on other models and accounts. See HELP."""
 import argparse
 import collections
+import contextlib
 import fcntl
 import json
 import os
@@ -331,11 +332,23 @@ def leases_active(target, now=None):
     hold no slot file); `delegate lease` takes and releases them, and they lapse on their own at their ttl."""
     now = time.time() if now is None else now
     try:
-        os.makedirs(os.path.dirname(LEASES), exist_ok=True)
-        with open(LEASES + ".lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_SH)  # waits for a lease being taken: its check and write are one step under the lock
+        lock = None
+        if CACHE_ONLY:  # the read-only view creates nothing: it waits on the lock only where one exists and can be opened
+            try:
+                lock = open(LEASES + ".lock", "r")
+            except OSError:
+                pass
+        else:
+            os.makedirs(os.path.dirname(LEASES), exist_ok=True)
+            lock = open(LEASES + ".lock", "a")
+        try:
+            if lock:
+                fcntl.flock(lock, fcntl.LOCK_SH)  # waits for a lease being taken: its check and write are one step under the lock
             with open(LEASES) as f:
                 return [x for x in json.load(f).get(target, []) if isinstance(x.get("until"), (int, float)) and x["until"] > now]
+        finally:
+            if lock:
+                lock.close()
     except (OSError, ValueError, AttributeError, TypeError):
         return []
 
@@ -372,6 +385,28 @@ def held_slots(target):
     return sum(slot_held(target, k) for k in range(LAPSE_SLOTS_MAX)) + len(leases_active(target))
 
 
+def free_at(target, now):
+    """Epoch seconds by which the earliest run (or lease) holding another person's account has to be done, else None."""
+    ends = []
+    for k in range(LAPSE_SLOTS_MAX):
+        if not slot_held(target, k):
+            continue
+        try:
+            with open(slot_file(target, k)) as f:
+                text = f.read().strip()
+            ends.append(float(text) if text else now.timestamp() + SLOT_MAX_RUN)  # empty: being written
+        except (OSError, ValueError):
+            ends.append(now.timestamp() + SLOT_MAX_RUN)
+    ends += [x["until"] for x in leases_active(target)]
+    return min(ends) if ends else None
+
+
+def busy_text(target, now):
+    """Why a held account is skipped: the one wording `run`, `where` and `tokens` all print."""
+    end = free_at(target, now)
+    return "busy with another delegated run" + (f" (free by {datetime.fromtimestamp(end, timezone.utc):%H:%M}Z at the latest)" if end else "")
+
+
 def slots_busy(target, now):
     """No run may start on this account now: as many runs hold it as it allows (one, or in a lapse more while its 5h
     window has room). Reads the account only when a run holds it and a second could be allowed."""
@@ -384,9 +419,36 @@ def slots_busy(target, now):
     return held >= (slots_allowed(why) if good else 1)
 
 
+CACHE_ONLY = False  # set by read_only(): what `tokens`, `where` and a refusal print is worked out from the last readings
+
+
+@contextlib.contextmanager
+def read_only():
+    """The decision view makes no request, collects no reading and writes no cache: shared accounts are judged on their last
+    reading (CACHE_ONLY), every other account on the cache as it is (budget.NO_COLLECT)."""
+    global CACHE_ONLY
+    saved = CACHE_ONLY, b.NO_COLLECT
+    CACHE_ONLY, b.NO_COLLECT = True, True
+    try:
+        yield
+    finally:
+        CACHE_ONLY, b.NO_COLLECT = saved
+
+
 def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE):
     """A read of a shared account, judged by its owner-first rule: every read is a real request on the owner's
-    account, so one a run took less than `reuse` seconds ago is used again."""
+    account, so one a run took less than `reuse` seconds ago is used again. CACHE_ONLY: the last reading only (a run
+    reads the account again first), and an account never read counts as usable, to be read when a run starts."""
+    if CACHE_ONLY:
+        got = b.rows([target], now)
+        if not got:
+            return False, "no reading"
+        row = got[0]
+        if row["age"] is None:
+            return True, "not read yet: a run reads it first"
+        if row["verdict"] in ("ok", "spare", "stale"):
+            return True, row["why"] or row["verdict"]
+        return False, row["why"] or row["verdict"]
     (row,) = b.rows([target], now, probe_shared=[target], reuse=reuse)
     return row["verdict"] in ("ok", "spare"), row["why"] or row["verdict"]
 
@@ -405,6 +467,26 @@ def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None, skip=(
                      careful=write or kind == "audit" or effort in ("high", "xhigh"), skip=skip, cheap_first=spent if kind == "lookup" else (),
                      last=spent if kind == "review" else ())
     return got, notes + more
+
+
+def steer(targets, notes, now, group, diverse, exclude_agy, write, guessed, effort, kind, unfit, named=False):
+    """-> (targets, notes, instead): a lone run on a work account that is behind pace goes to the caller's own built-in
+    subagent instead (`instead` says so), unless another account with room serves first. The step `run` takes after
+    picking, shared with `explain` so that what `tokens` shows is what `run` does."""
+    instead = None
+    if len(set(targets)) == 1 and (diverse or 0) < 2:
+        instead = own_instead(targets[0], now, group)
+        if instead and not named:  # a picked org-billed account steered away: any other account with room serves first
+            skipping, other, more = set(METERED_TARGETS) | {targets[0]} | set(unfit), [], []
+            for _ in range(len(b.TARGETS)):  # the best pick may be a held account: look past it for one with room
+                other, more = pick_for_run(group, 0, now, exclude_agy, write, guessed, effort, skip=skipping, kind=kind)
+                if not other or all(r["verdict"] in ("ok", "spare", "surge") for r in b.rows(other, now)):
+                    break
+                skipping, other = skipping | set(other), []
+            if other and not set(other) & METERED_TARGETS:
+                why = instead.split(". Use")[0].removeprefix("not started: ")
+                targets, notes, instead = other, notes + [f"{why}; using {', '.join(other)} instead"] + more, None
+    return targets, notes, instead
 
 
 def spill_pick(group, now, exclude_agy, guessed, effort, kind, refused):
@@ -594,12 +676,12 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         t = r["target"]
         if b.TARGETS[t].other and not b.TARGETS[t].shared:  # one run at a time: a held account is skipped, not failed later
             if held_slots(t):
-                notes.append(f"skipped {t}: busy with another delegated run")
+                notes.append(f"skipped {t}: {busy_text(t, now)}")
             return not held_slots(t)
         if not b.TARGETS[t].shared:
             return True
         if t not in checked:
-            checked[t] = (False, "busy with another delegated run") if slots_busy(t, now) else shared_ok(t, now)
+            checked[t] = (False, busy_text(t, now)) if slots_busy(t, now) else shared_ok(t, now)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
         return checked[t][0]
@@ -1035,7 +1117,7 @@ def cmd_run(a):
             if not b.TARGETS[t].other:
                 continue
             if slots_busy(t, now):
-                refusal = "busy with another delegated run"
+                refusal = busy_text(t, now)
             else:
                 good, why = owner_ok(t, now)
                 refusal = why if not good else (f"not in a lapse ({why})"
@@ -1069,24 +1151,15 @@ def cmd_run(a):
         targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, skip=unfit,
                                       kind=a.kind)
         if not targets and FENCED:  # a built-in subagent is no stand-in: it has neither the guard nor the web switch
-            die(f"no account can take this --web off/--guard/--confine run now ({why_none(a.group, now, exclude_agy, guessed, no_box)})", 3)
+            die(f"no account can take this --web off/--guard/--confine run now "
+                f"({why_none(a.group, now, exclude_agy, guessed, no_box, unfit)})", 3)
         if not targets:
-            why = why_none(a.group, now, exclude_agy, a.write or guessed, no_box)
-            die(no_target(a.group, "; ".join([why] + [n for n in notes if n.startswith("skipped")])), 3)
-    if len(set(targets)) == 1 and (a.diverse or 0) < 2:
-        instead = own_instead(targets[0], now, a.group)
-        if instead and not a.target:  # a picked org-billed account steered away: any other account with room serves first
-            skipping, other, more = set(METERED_TARGETS) | {targets[0]} | unfit, [], []
-            for _ in range(len(b.TARGETS)):  # the best pick may be a held account: look past it for one with room
-                other, more = pick_for_run(a.group, 0, now, exclude_agy, a.write, guessed, a.effort, skip=skipping, kind=a.kind)
-                if not other or all(r["verdict"] in ("ok", "spare", "surge") for r in b.rows(other, now)):
-                    break
-                skipping, other = skipping | set(other), []
-            if other and not set(other) & METERED_TARGETS:
-                why = instead.split(". Use")[0].removeprefix("not started: ")
-                targets, notes, instead = other, notes + [f"{why}; using {', '.join(other)} instead"] + more, None
-        if instead:
-            die(instead, 3)
+            die(no_target(a.group, refusal_why(explain(a.group, now, exclude_agy, a.write, guessed, a.kind, a.effort, no_box, unfit,
+                                                       a.diverse or 0), now)), 3)
+    targets, notes, instead = steer(targets, notes, now, a.group, a.diverse, exclude_agy, a.write, guessed, a.effort, a.kind,
+                                    unfit, named=bool(a.target))
+    if instead:
+        die(instead, 3)
     if auto:
         notes.insert(0, auto)
     if os.environ.get("DELEGATE_MODEL") and len({b.TARGETS[t].kind for t in targets}) > 1:
@@ -1174,19 +1247,95 @@ def only_asked(path):
     return len(text) < 400 and text.endswith("?") and verdict_of(path) == "no VERDICT line"
 
 
-def why_none(group, now, exclude_agy, exclude_shared, no_box=False):
+def left_reason(t, own, exclude_agy, exclude_shared, no_box=False, unfit=()):
+    """Why a run leaves this account out before any reading (the words `left_out` decides by), or None."""
+    if t == own:
+        return "this session's own account"
+    if t in unfit:
+        return "cannot take this run's --web off/--guard/--confine"
+    if exclude_agy and b.TARGETS[t].tool == "agy":
+        return "agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here" if no_box else "agy has no read-only mode"
+    if exclude_shared and b.TARGETS[t].other:
+        return "another person's account: not for --write or content not confirmed yours"
+    if b.unmade(t):
+        return f"not set up (~/{b.SHARED_HOMES[t]} missing)"
+    if sys.platform == "darwin" and b.TARGETS[t].tool == "agy" and b.TARGETS[t].account == "personal":
+        return "its login is in the Keychain, which the macOS box hides"
+    return None
+
+
+def explain(group, now, exclude_agy=False, write=False, guessed=False, kind=None, effort=None, no_box=False, unfit=(), diverse=0,
+            view=False):
+    """What `delegate run` would do right now, and why, for each account: the one decision `run`, `where` and `tokens` print.
+    -> {"accounts": {target: {"state": ok|busy|no|left out, "why": text, "free_at": epoch?, "unconfirmed": bool?}},
+    "targets": [...], "notes": [...], "instead": text or None}. "targets" is what a run takes (the real pick, then the real
+    steer); an account's state is what the same pick does with it alone, so an account is `ok` only if a run could start
+    there. It reads nothing new (read_only). view: it is shown ahead of a run, so a shared account, which a run reads again
+    first, is marked unconfirmed (as is the decision, which lists them): its last reading may be out of date or missing."""
+    with read_only():
+        return _explain(group, now, exclude_agy, write, guessed, kind, effort, no_box, unfit, diverse, view)
+
+
+def _explain(group, now, exclude_agy, write, guessed, kind, effort, no_box, unfit, diverse, view):
+    own = b.caller()[1]
+    targets = b.here(b.group_targets(group))
+    accounts = {}
+    for t in targets:
+        why = left_reason(t, own, exclude_agy, write or guessed, no_box, unfit)
+        if why:
+            accounts[t] = {"state": "left out", "why": why}
+    for t in targets:
+        if t in accounts:
+            continue
+        solo = set(unfit) | (set(targets) - {t})
+        got, notes = pick_for_run(group, 0, now, exclude_agy, write, guessed, effort, skip=solo, kind=kind)
+        got, notes, instead = steer(got, notes, now, group, 0, exclude_agy, write, guessed, effort, kind, solo)
+        if got == [t] and not instead:
+            hold = next((n for n in notes if n.startswith(f"{t} is on hold")), None)
+            accounts[t] = {"state": "ok", "why": "behind pace: takes a run now and then" if hold else "room"}
+        else:
+            why = instead.removeprefix("not started: ") if instead else next(
+                (n.split(": ", 1)[1] for n in notes if n.startswith(f"skipped {t}: ")), None)
+            if not why:
+                got_rows = b.rows([t], now)
+                why = (got_rows[0]["why"] or got_rows[0]["verdict"]) if got_rows else "no reading"
+            accounts[t] = {"state": "busy" if "busy with another delegated run" in why else "no", "why": why}
+            if accounts[t]["state"] == "busy":
+                accounts[t]["free_at"] = free_at(t, now)
+        # a shared account is busy by its slot count from the last reading: a run may reread it and find another slot free
+        # (unless it is held at LAPSE_SLOTS, where no run reads it)
+        if view and (accounts[t]["state"] in ("ok", "no") or accounts[t]["state"] == "busy" and b.TARGETS[t].shared
+                                                                  and held_slots(t) < LAPSE_SLOTS) and b.needs_read(
+                t, b.load_cache().get(t), now.timestamp(), probe=b.TARGETS[t].shared, reuse=b.SHARED_PROBE_MAX_AGE):
+            accounts[t]["unconfirmed"] = True  # a run reads this account again first: the answer may change
+            accounts[t]["why"] += " (" + ("not read yet" if t not in b.load_cache() else "last reading") + "; a run reads it again first)"
+    got, notes = pick_for_run(group, diverse, now, exclude_agy, write, guessed, effort, skip=unfit, kind=kind)
+    got, notes, instead = steer(got, notes, now, group, diverse, exclude_agy, write, guessed, effort, kind, unfit)
+    return {"accounts": accounts, "targets": [] if instead else got, "notes": list(dict.fromkeys(notes)), "instead": instead,
+            "unconfirmed": [t for t, x in accounts.items() if x.get("unconfirmed")]}
+
+
+def refusal_why(d, now):
+    """The sentence that says why nothing can take a run: each account's reason, the ones `tokens` shows, and when a busy one frees."""
+    parts = [f"{t}: left out ({a['why']})" if a["state"] == "left out" else f"{t}: {a['why']}" for t, a in d["accounts"].items()]
+    parts += [n for n in d["notes"] if n.startswith("skipped") and n.split(": ", 1)[0].removeprefix("skipped ") not in d["accounts"]]
+    ends = [a["free_at"] for a in d["accounts"].values() if a["state"] == "busy" and a.get("free_at")]
+    if ends and not any(a["state"] == "ok" for a in d["accounts"].values()):
+        parts.append(f"retry after {datetime.fromtimestamp(min(ends), timezone.utc):%H:%M}Z when a busy account frees, "
+                     "or run `delegate tokens` to see every account's state")
+    else:
+        parts.append("`delegate tokens` shows each account's state")
+    return "; ".join(parts) or "none set up on this machine"
+
+
+def why_none(group, now, exclude_agy, exclude_shared, no_box=False, unfit=()):
     """Why each target of the group went unpicked: what its reading says, or that this run leaves it out. A left-out
     target is named without a reading (a reading is a probe on the account)."""
     own, targets, left = b.caller()[1], b.here(b.group_targets(group)), {}
     for t in targets:
-        if t == own:
-            left[t] = "this session's own account"
-        elif exclude_agy and b.TARGETS[t].tool == "agy":
-            left[t] = "agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here" if no_box else "agy has no read-only mode"
-        elif exclude_shared and b.TARGETS[t].other:
-            left[t] = "another person's account: not for --write or content not confirmed yours"
-        elif b.unmade(t):
-            left[t] = f"not set up (~/{b.SHARED_HOMES[t]} missing)"
+        why = left_reason(t, own, exclude_agy, exclude_shared, no_box, unfit)
+        if why:
+            left[t] = why
     read = {r["target"]: r["why"] or r["verdict"]
             for r in b.rows([t for t in targets if t not in left], now)}
     parts = [f"{t}: left out ({left[t]})" if t in left else f"{t}: {read[t]}" for t in targets if t in left or t in read]
@@ -1434,48 +1583,47 @@ def cmd_nudge():
     sys.exit(0)
 
 
+def decision_summary(d, now, group="open"):
+    """The decision as `where` and `tokens` close with it: who can take a run, who is busy, and what a caller does when there
+    is nobody (the same advice a refused `run` prints). It speaks of a default `run --kind review`."""
+    ok = [f"{t}{' (behind pace)' if 'now and then' in x['why'] else ''}{'?' if x.get('unconfirmed') else ''}"
+          for t, x in d["accounts"].items() if x["state"] == "ok"]
+    if d.get("instead"):
+        line = f"For a default review run delegate would not start: {d['instead'].removeprefix('not started: ')}"
+    elif d["targets"]:
+        line = f"For a default review run delegate would start on: {', '.join(dict.fromkeys(d['targets']))}"
+    else:
+        line = f"For a default review run delegate would refuse. {no_target_advice(group, now)}"
+    if d.get("unconfirmed"):
+        n = len(d["unconfirmed"])
+        line += (f" [{n} account{'s are' if n > 1 else ' is'} judged on {'its' if n == 1 else 'their'} last reading, or none yet: "
+                 "a run reads again first, so this may change; `?` marks the usable and busy ones]")
+    busy = [(f"{t} (free by {datetime.fromtimestamp(x['free_at'], timezone.utc):%H:%M}Z at the latest)" if x.get("free_at") else t)
+            + ("?" if x.get("unconfirmed") else "") for t, x in d["accounts"].items() if x["state"] == "busy"]
+    return line + ("; can take a run: " + ", ".join(ok) if ok else "") + ("; busy: " + ", ".join(busy) if busy else "")
+
+
+def decision_for(now, kind="review"):
+    """explain() for a default run in a snapshot, as an agent about to call `delegate run --kind review` would get it: this
+    session's content class (DELEGATE_CONTENT), the kind's effort, no --write, --web or --confine."""
+    group = resolve_content(None)
+    effort = kind_settings(kind, None)[1]
+    no_box = not box_usable()
+    d = explain(group, now, exclude_agy=no_box, kind=kind, effort=effort, no_box=no_box,
+                unfit=unfit_targets(False, None, False), view=True)
+    d["summary"] = decision_summary(d, now, group)
+    return d
+
+
 def where_lines(now):
-    """-> lines for `delegate where`: per group, the targets this machine can use by their last reading (never a new
-    one: a target with no reading is 'unchecked')."""
-    cache, stamp = b.load_cache(), now.timestamp()
-    own = b.caller()[1]
-    out = []
-    for group in ("open",):  # every account that exists here
-        usable, unchecked = [], []
-        extra = []
-        for t in b.here(b.group_targets(group)):
-            if b.unmade(t):  # not enabled on this machine: nothing to check
-                continue
-            if t == own:
-                extra.append(t + " (this session's own account)")
-                continue
-            if b.TARGETS[t].tool == "agy" and not box_usable():  # a snapshot run needs it, and a read-only run has no other way
-                extra.append(t + " (agy needs bubblewrap (sandbox-exec on macOS), not usable here: only --in-place --write)")
-                continue
-            held = cache.get(t, {}).get("hold_until", 0) > stamp
-            if t in b.LOCAL and not held:  # this session's own settings decide it: checked now, locally (no request)
-                c = {"at": stamp, "pools": b.to_json(b.collect(t, now))}
-            else:
-                c = cache.get(t)
-            if c is None:
-                unchecked.append(t)
-                continue
-            verdict = b.judge(t, b.from_json(c["pools"]), now, None, c.get("ratio"))[0]
-            age = stamp - c["at"]
-            if verdict not in USABLE and age > b.CACHE_TTL and c.get("hold_until", 0) <= stamp:
-                unchecked.append(f"{t} (unusable {int(age // 60)}m ago)")  # `run` reads it again before picking
-                continue
-            if verdict in USABLE:
-                tag = " (behind pace)" if verdict == "hold" and t in METERED_TARGETS else ""
-                usable.append(t + tag + (f" (read {int(age // 3600)}h ago)" if age > 3600 else ""))
-        if usable:
-            line = ", ".join(usable)
-        elif unchecked:
-            line = f"none confirmed (`delegate run` checks the unchecked ones; if it exits 3, {builtin_fallback(now)})"
-        else:
-            line = f"none: {builtin_fallback(now)}"
-        out.append(f"usable: {line}" + (f"; unchecked: {', '.join(unchecked)}" if unchecked else "")
-                   + (f"; not picked: {', '.join(extra)}" if extra else ""))
+    """-> lines for `delegate where`: what a default `run` would do now, from the same decision `run` and `tokens` use."""
+    d = decision_for(now)
+    out = [f"usable: {', '.join(t + (' (behind pace)' if 'now and then' in x['why'] else '') + ('?' if x.get('unconfirmed') else '') for t, x in d['accounts'].items() if x['state'] == 'ok') or 'none'}"]
+    out[0] += "".join(f"; {x['state'] if x['state'] != 'no' else 'not usable'}: {t} ({x['why']})"
+                      for t, x in d["accounts"].items() if x["state"] in ("busy", "no"))
+    left = [f"{t} ({x['why']})" for t, x in d["accounts"].items() if x["state"] == "left out"]
+    out[0] += f"; not picked: {', '.join(left)}" if left else ""
+    out.append(d["summary"])
     if own_scarce(now):
         out.append("Your own week is nearly spent: built-in subagents are refused (haiku lookups excepted); "
                    "delegate takes the work, and what it cannot take is done in small parts or deferred.")
@@ -1982,10 +2130,12 @@ def cmd_tokens(argv):
                           "accounts": [dict(j, plan=[pl for pl in (b.plan(p, now) for p in x["pools"]) if pl])
                                        for j, x in zip(b.rows_json(accounts), accounts)],
                           "unauthenticated": [{"target": x["target"], "why": x["verdict"]}
-                                              for x in unauthenticated]}, indent=1))
+                                              for x in unauthenticated],
+                          "delegate": decision_for(now)}, indent=1))
         return
 
     summary = plan_summary(accounts, now)
+    decision = decision_for(now)
     if not a.verbose:
         import resets
         es = resets.load()  # declared limit resets (banked), shown under their account
@@ -2004,7 +2154,7 @@ def cmd_tokens(argv):
                                   f"{b.HOME}/.cache/delegate/plans.json", plan_of, now.timestamp(), b=b)
         models = models_view([x["target"] for x in accounts], now)
         print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, facts=facts, models=models,
-                            color=render.want_color(sys.stdout), width=render.width_of(sys.stdout),
+                            decision=decision, color=render.want_color(sys.stdout), width=render.width_of(sys.stdout),
                             expected=len(targets)))
         return
     print(f"{profile} machine  {now:%Y-%m-%dT%H:%MZ}")
@@ -2040,7 +2190,12 @@ def cmd_tokens(argv):
               "used until you log in:")
         for x in unauthenticated:
             print(f"  {x['target']}  {x['verdict']}")
-    print(f"Accounts usable now: {usable} of {len(targets)} expected.")
+    print(f"Accounts expected on this machine: {len(targets)}.")
+    print(decision["summary"])
+    shown = {x["target"] for x in accounts}  # an account with no home here is not listed above, so not here either
+    for t, x in decision["accounts"].items():
+        if t in shown:
+            print(f"  delegate on {t}: {x['state']}: {x['why']}")
 
 
 IDLE_LAPSE_MIN = knob("IDLE_LAPSE_MIN", 30, 5, 1440,

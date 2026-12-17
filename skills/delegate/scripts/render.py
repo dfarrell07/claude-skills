@@ -451,8 +451,10 @@ def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None):
     return sorted(out, key=lambda a: "<< " not in a[1])  # the worst first
 
 
-def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None, facts=None, models=None):
-    """-> the text of the default `delegate tokens` view. banked: {target: [text, ...]} of declared resets."""
+def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None, facts=None, models=None,
+           decision=None):
+    """-> the text of the default `delegate tokens` view. banked: {target: [text, ...]} of declared resets. decision: what
+    delegate-cli's explain() says `run` would do now: each account's line and the closing summary come from it, not from here."""
     banked = banked or {}
     models = models or {}
     facts = facts or {}
@@ -462,7 +464,9 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
 
     full = width >= 92
     judged = {x["target"]: judge_account(x, b, now) for x in accounts}
-    usable = sum(x["verdict"] in ("ok", "spare", "surge", "hold", "metered", "stale") for x in accounts)
+    decision = decision or {}
+    routes = decision.get("accounts", {})
+    has_decision = "summary" in decision
     total = expected if expected is not None else len(accounts) + len(unauth)
     local = now.astimezone()
     lines = [paint(ln, BOLD) for ln in textwrap.wrap(
@@ -487,11 +491,20 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         mark = " (this session)" if x["target"] == caller else ""
         text = ("Not read this time: the machine was busy and the reading timed out; run it again."
                 if busy(verdict) else summary(x, now))
+        held = routes.get(x["target"], {}).get("state")
+        if held in ("busy", "no", "left out") and text.startswith("Available"):
+            text = "Has quota left (the reading is fine)."  # the delegate line below says why a run will not use it now
         head = textwrap.wrap(f"{x['target']}{mark}  {text}", width, subsequent_indent="    ")
         idle_all = unused(x, judged, b)
         live = [e for e in banked.get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
         far = idle_all or any(j.get("far") or loud_idle(x, j, judged, live) for j in judged[x["target"]])
         lines += [paint(ln, RED + ";" + BOLD if far else BOLD if verdict in GOOD else DIM) for ln in head]
+        route = routes.get(x["target"])
+        if route:  # the one decision `delegate run` takes, for this account
+            word = {"ok": "can take a run now", "busy": "BUSY, cannot take a run now", "no": "will not be used now",
+                    "left out": "not used by this kind of run"}[route["state"]]
+            lines += [paint(ln, GREEN if route["state"] == "ok" else YELLOW) for ln in textwrap.wrap(
+                f"    delegate: {word}: {route['why']}", width, subsequent_indent="      ")]
         if b.TARGETS[x["target"]].tool == "claude" and x["pools"] and not any(
                 p.window <= b.H5 for p in x["pools"] if p.model is None):
             lines.append(paint(five_hour_note(facts.get(x["target"]), now)[:width], DIM))
@@ -526,7 +539,11 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
             "Models: an agent picks how demanding the job is (lookup, review or audit), not a model; each account turns "
             "that into its own model. Setting DELEGATE_MODEL forces one model, but only when every account in the run "
             "is the same CLI and model family (the others ignore it). A model an account refuses, or a work account's budget cap, falls back to the next one down.", width)]
-    lines += [""] + [paint(ln, BOLD) for ln in textwrap.wrap(f"Usable now: {usable} of {total} accounts on this machine.", width)]
+    if has_decision:
+        lines += [""] + [paint(ln, BOLD) for ln in textwrap.wrap(decision["summary"], width)]
+    else:
+        usable = sum(x["verdict"] in ("ok", "spare", "surge", "hold", "metered", "stale") for x in accounts)
+        lines += [""] + [paint(ln, BOLD) for ln in textwrap.wrap(f"Usable now: {usable} of {total} accounts on this machine.", width)]
     key = {"on": "on target = within a few points of the target: good",
            "under": f"N behind = N points under the target; the quota left will lapse unless used (red: {FAR_BEHIND}+ behind)",
            "ahead": "+N ahead = N points over the target: fine, an account may run down early",
