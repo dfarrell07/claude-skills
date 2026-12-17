@@ -130,7 +130,7 @@ check "codex in place: read-only" "$STUB_LOG.codex" '^--sandbox=read-only$' 'wri
 # --web off and --guard: no web tools, a shell with no network and no gh, and the guard's hooks in place of none
 run DELEGATE_SNAPSHOT="$repo" DELEGATE_GUARD="$tmp/guard" -- claude:personal
 log=$STUB_LOG.claude
-check "claude guarded: its hooks run" "$log" '"command": ".*guard-hook' 'disableAllHooks'
+check "claude guarded: its hooks are in the settings (test_cli runs them)" "$log" '"command": ".*guard-hook' 'disableAllHooks'
 check "claude guarded: its deny rules apply" "$log" '"deny": \["SendFeedback"\]'
 check "claude guarded: the shell reaches no host" "$log" '"allowedDomains": \[\]' '"pypi.org"'
 check "claude guarded: web tools stay (the guard checks them)" "$log" '^Read Grep Glob WebFetch WebSearch Bash$'
