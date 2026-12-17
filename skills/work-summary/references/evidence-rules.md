@@ -10,8 +10,12 @@ changing the collector. SKILL.md's credit rules are the short version.
 - Scan home and the current directory by default; explicit roots replace them.
   Find ordinary clones, bare backups and registered worktrees, following symlinks
   without loops. Skip dependency and tool-state caches, test fixtures and
-  directories owned by other accounts. A directory the user owns but cannot read is
-  a stated gap; never bypass its permissions.
+  directories owned by other accounts: by user ID, readable or not, including a
+  repository reached as a scan root, a registered worktree or through a symlink,
+  so recursive discovery does not find a user-owned clone inside a root-owned directory
+  (name it as a scan root to read it). The check
+  does not apply to root or where the platform has no user IDs. A directory the user
+  owns but cannot read is a stated gap; never bypass its permissions.
 - Credit commits only to configured or account-verified author emails. Names are
   leads. Committer time places a commit in the window; an older author time marks
   a rebase or cherry-pick, not new implementation.

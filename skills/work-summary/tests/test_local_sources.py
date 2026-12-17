@@ -127,6 +127,46 @@ class LocalSourcesTest(unittest.TestCase):
         self.assertEqual(data['metadata']['scan_unreadable'], [])
         self.assertEqual(warnings, [])
 
+    def test_readable_directories_owned_by_another_account_are_not_scanned(self):
+        scan = self.root / 'scan'
+        mine, theirs = self.repo(scan / 'mine'), self.repo(scan / 'theirs')
+        (scan / 'mine-link').symlink_to(theirs, target_is_directory=True)
+        owner = scan.stat().st_uid
+        with patch.object(local_sources.os, 'getuid', return_value=owner + 1, create=True):
+            data = self.capture(scan)
+        self.assertEqual(data['metadata']['repositories'], [])
+        self.assertEqual(data['commits'], {})
+        self.assertIn(str(theirs), data['metadata']['scan_exclusions'])
+        self.assertEqual(data['metadata']['scan_unreadable'], [])
+        # Only the other account's directory (and a link into it) is skipped.
+        def foreign(path):
+            return Path(path).resolve() == theirs
+        with patch.object(local_sources, 'foreign_owned', side_effect=foreign):
+            data = self.capture(scan)
+        self.assertEqual([entry['path'] for entry in data['metadata']['repositories']], [str(mine)])
+        self.assertIn(str(theirs), data['metadata']['scan_exclusions'])
+        self.assertIn(str(scan / 'mine-link'), data['metadata']['scan_exclusions'])
+
+    def test_a_foreign_root_or_registered_worktree_supplies_no_identity(self):
+        scan = self.root / 'scan'
+        repo = self.repo(scan / 'repository')
+        linked = self.root / 'linked-elsewhere'
+        self.git(repo, 'worktree', 'add', '--detach', str(linked), 'HEAD')
+
+        def foreign(target):
+            return Path(target).resolve() in (linked.resolve(), repo.resolve() / 'nowhere')
+        with patch.object(local_sources, 'foreign_owned', side_effect=foreign):
+            data = self.capture(scan)
+        entry, = data['metadata']['repositories']
+        self.assertEqual(entry['path'], str(repo))
+        self.assertNotIn(str(linked), entry['paths'])
+        self.assertIn(str(linked), data['metadata']['scan_exclusions'])
+        with patch.object(local_sources, 'foreign_owned', side_effect=lambda target: Path(target).resolve() == repo):
+            data = self.capture(repo)
+        self.assertEqual(data['metadata']['repositories'], [])
+        self.assertEqual(data['commits'], {})
+        self.assertIn(str(repo), data['metadata']['scan_exclusions'])
+
     def test_home_application_data_is_pruned_but_nested_library_projects_remain(self):
         home = self.home
         app_data = self.repo(home / 'Library' / 'Application Support' / 'tool')
