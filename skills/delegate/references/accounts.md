@@ -26,6 +26,7 @@ protection of other people's accounts and of the caller's own scarce week, below
   `~/.codex-personal2`, agy's personal2 login). A home that is missing is hidden, unless machine.json lists its tool in
   `personal2_accounts` (laptop-setup writes it): then `budget` shows it as "not set up". Their owner has given standing
   consent for agents to use them within these caps: don't ask.
+  A scheduled call (`DELEGATE_SCHEDULED=1`) is the exception: it never uses them (see the scheduler notes below).
 - **The shared accounts** (`claude:personal2`, `codex:personal2`) are read and used only when a run is about to start.
   Each one's longest window (a week, or the 30 days a Codex plan may have) is paced on the even line, scaled to end at
   90%: a run may start while the window's use is under that line plus 10 points (`SHARED_MARGIN`; at least 25%, at
@@ -151,8 +152,11 @@ never renamed or dropped.
 - `pick --help`, and `run --help`, print their usage to stderr with exit 2 (so does a bad flag). The usage names
   `usage: delegate pick` (or `run`) and `--content`; a scheduler may match on those words. With `--kind` missing, only
   `pick` prints usage; `run` prints `delegate: --kind is required`.
-- `pick` takes no `--target` or `--diverse`, and delegate reads no `DELEGATE_SCHEDULED`; the scheduler passes the
-  account it picked to `agent-start` itself.
+- `pick` takes no `--target` or `--diverse`; the scheduler passes the account it picked to `agent-start` itself.
+  A call with `DELEGATE_SCHEDULED=1` (delegate-cron sets it on every call) never reads, picks or starts another
+  person's account, as `--own-only` does for `pick`; `run` refuses a named one with exit 1 (`a scheduled run never
+  uses one`), and `delegate.sh` refuses it too. When `pick --baseline` reads the anchor and does not take it, the skip
+  `reason` names it with its verdict (`claude:personal reserved`); it is never one of the listed `accounts`.
 - A scheduler may also read `run`'s stdout (first line the run folder, later a `next: delegate wait DIR` line) and exit
   codes (2 usage, 3 no usable target, 4 content refused, 1 a named account of another person not started); `status DIR`'s
   exit codes for a run folder (0 ok, 1 failed, 124 running); and in that folder `N.md` (the answer, when there is one),

@@ -902,6 +902,8 @@ def cmd_run(a):
         for t in a.target:
             if t not in b.TARGETS:
                 die(f"unknown target {t}; use one of {', '.join(b.TARGETS)}")
+            if not b.available(t):  # before anything is read: a reading is a request on the account
+                die(f"{t} is another person's account: a scheduled run never uses one", 1)
             if exclude_agy and b.TARGETS[t].tool == "agy":
                 die("agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here; name another target" if no_box
                     else "agy cannot run read-only; drop --in-place, or add --write")
@@ -1487,7 +1489,7 @@ def run_one(rundir, i, target, prompt_file, plan):
         env["DELEGATE_EFFORT"] = effort
     lock = None
     if not b.available(target):
-        return {"target": target, "ok": False, "line": f"FAIL {target}: not on a work machine", "secs": 0}
+        return {"target": target, "ok": False, "line": f"FAIL {target}: not available here (a work machine, or a scheduled call)", "secs": 0}
     if target == b.ANCHOR:  # the floor is checked again as the run starts: a chain step may start late
         for r in b.rows([target], datetime.now(timezone.utc)):
             if r["verdict"] not in ("ok", "spare", "surge", "hold"):  # reserved, empty or unreadable: fail closed
@@ -2104,13 +2106,14 @@ def cmd_pick(argv):
     advice = [advised(i, t) for i, t in enumerate(tiers) if t]
     got = pick_from(advice)
     flat = [x for t in advice for x in t]
-    baseline = None
+    baseline, anchor_read = None, []
     if not got and a.baseline:  # a clock-driven run that must happen: the least-bad account that is not blocked
         cands = [x for x in flat if x["verdict"] in ("ok", "spare", "surge", "metered", "hold")
                  and (not b.TARGETS[x["target"]].other or x["verdict"] in ("ok", "spare", "surge"))  # never past a shared hold
                  and not (b.TARGETS[x["target"]].other and not x["runs_now"])]  # held, or all its runs already going
         if not cands and anchor_here:  # last resort: the anchor, read only now, and never below its floor
-            cands = [x for t in [advised(0, [b.ANCHOR])] for x in t if x["verdict"] in ("ok", "spare")
+            anchor_read = advised(0, [b.ANCHOR])
+            cands = [x for x in anchor_read if x["verdict"] in ("ok", "spare")
                      and not b.TARGETS[b.ANCHOR].other
                      and not any(b.reserved(b.ANCHOR, r["pools"], now) for r in b.rows([b.ANCHOR], now))]  # even the caller's own
         if cands:
@@ -2124,7 +2127,9 @@ def cmd_pick(argv):
                "read_age_s": got["read_age_s"], "baseline": baseline is not None}
     else:
         soon = min((x["next_reset"] for x in flat if x["next_reset"]), default=None)
-        why = "; ".join(f"{x['target']} {x['verdict']}" for x in flat) or "no account may take this group here"
+        anchor_why = [f"{x['target']} {x['verdict'] if x['verdict'] not in ('ok', 'spare') else 'reserved'}"
+                      for x in anchor_read]  # read as the last resort and not taken: say why (ok or spare: under its floor)
+        why = "; ".join([f"{x['target']} {x['verdict']}" for x in flat] + anchor_why) or "no account may take this group here"
         unknown = [x["target"] for x in flat if x["verdict"] == "metered" and not b.recorded(x["target"], now)]
         hint = f"; no figure for {', '.join(unknown)}: record one with `delegate used`" if unknown else ""
         out = {"action": "skip", "group": group, "kind": a.kind, "reason": why + hint, "next_reset": soon}

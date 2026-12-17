@@ -140,9 +140,16 @@ def group_targets(content):
     return [t for t in TARGETS if content_ok(t, content) and work_routable(t)]
 
 
+def scheduled():
+    """Whether a timer made this call: delegate-cron sets DELEGATE_SCHEDULED=1 on every call it makes."""
+    return os.environ.get("DELEGATE_SCHEDULED") == "1"
+
+
 def available(target):
-    """Whether this machine may use the target: any account whose home exists here (unmade() hides the rest)."""
-    return True
+    """Whether this call may use the target: any account whose home exists here (unmade() hides the rest), except
+    that a scheduled call never uses another person's account (the owner's rule for timers): none is read, picked or
+    started, whichever path asks."""
+    return not (scheduled() and TARGETS[target].other)
 
 
 def here(targets):

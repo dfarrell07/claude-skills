@@ -229,6 +229,8 @@ RANK = 2  # bump when a ranking changes: lists cached under another ranking are 
 def listed(tool, account, now):
     if tool == "claude":
         return CLAUDE.get(account)
+    if account == "personal2" and budget.scheduled():
+        return None  # another person's account: a scheduled call never lists it, whoever asks
     key = tool if tool in ("agy", "agy-claude") else f"{tool}:{account}"
     cached = load().get("lists", {}).get(key)
     if cached and cached.get("rank") == RANK and now - cached.get("at", 0) < (LIST_TTL if cached.get("models")
@@ -312,8 +314,8 @@ def tier_chain(target, tier, fallbacks=(), now=None):
     its static list."""
     now = now or time.time()
     tool, account = target.split(":", 1)
-    if account == "personal2" and budget.machine_profile() != "personal":
-        return []  # another person's account: personal machines only
+    if account == "personal2" and (budget.machine_profile() != "personal" or not budget.available(target)):
+        return []  # another person's account: personal machines only, and never for a timer's call
     if tier not in TIERS:
         raise ValueError(f"unknown tier {tier}")
     by = tier_models(target, now)
@@ -376,8 +378,8 @@ def matrix(targets, now=None):
 def candidates(target, fallbacks=(), now=None):
     now = now or time.time()
     tool, account = target.split(":", 1)
-    if account == "personal2" and budget.machine_profile() != "personal":
-        return []  # another person's account: personal machines only
+    if account == "personal2" and (budget.machine_profile() != "personal" or not budget.available(target)):
+        return []  # another person's account: personal machines only, and never for a timer's call
     try:
         got = listed(tool, account, now) or []
     except OSError:
