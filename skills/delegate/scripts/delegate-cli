@@ -2440,6 +2440,13 @@ def record_feed(path, source, now):
 
 def cmd_used(argv):
     """Record, clear or show the shared work budget (claude:work and codex:work draw on one dollar budget)."""
+    try:
+        used_command(argv)
+    except b.UsedUnreadable as e:
+        die(f"{e}; it is left as it is. Fix or remove it, then run this again.", 1)
+
+
+def used_command(argv):
     p = argparse.ArgumentParser(prog="delegate used", add_help=False)
     p.add_argument("target", nargs="?", choices=sorted(METERED_TARGETS | {"work"}))
     p.add_argument("percent", nargs="?")
@@ -2478,6 +2485,10 @@ def cmd_used(argv):
     if a.clear and (not a.target or a.percent is not None):
         die("--clear takes a target and no percent")
     if not a.target or (a.percent is None and a.spent is None and not a.clear):
+        try:
+            b.load_used(strict=True)
+        except b.UsedUnreadable as e:  # stderr, so that --json keeps a clean stdout
+            print(f"delegate: {e}; the figures shown may be incomplete", file=sys.stderr)
         if a.json:
             print(json.dumps([pool_json("codex:work", now)], indent=2))
             return

@@ -1182,6 +1182,26 @@ class Recorded(unittest.TestCase):
     def judged(self, now):
         return b.judge("codex:work", "no usage source: API-key auth", now)
 
+    def test_a_figures_file_that_cannot_be_read_is_none_to_readers_and_never_rewritten(self):
+        self.record(60)
+        path = b.USED_FILE
+        for bad in ("{bad", "", "[1]", "nope", '{"a": null, "a": {"used": 1}}'):
+            with open(path, "w") as f:
+                f.write(bad)
+            if "twice" not in bad and '"a": null' not in bad:  # a repeated key is read (the last one) but never rewritten
+                self.assertEqual(b.load_used(), {}, bad)
+            with self.assertRaises(b.UsedUnreadable):
+                b.load_used(strict=True)
+            for write in (lambda: self.record(10), lambda: b.save_used_many({"work": None}),
+                          lambda: b.save_week("codex:work", {"used": 5, "at": 1, "reset": 2}),
+                          lambda: b.save_month({"used": 5, "at": 1, "reset": 2})):
+                with self.assertRaises(b.UsedUnreadable, msg=bad):
+                    write()
+                with open(path) as f:
+                    self.assertEqual(f.read(), bad)
+        os.remove(path)
+        self.assertEqual(b.load_used(strict=True), {})  # none yet is not a broken file
+
     def test_ahead_of_the_month_holds_and_stays_held_until_the_reset(self):
         self.record(60)
         for now in (self.at, self.at + timedelta(days=15), self.reset - H):
@@ -1213,8 +1233,8 @@ class Recorded(unittest.TestCase):
         import threading
         load = b.load_used
 
-        def slow_load():
-            data = load()
+        def slow_load(**kw):
+            data = load(**kw)
             time.sleep(0.3)
             return data
 

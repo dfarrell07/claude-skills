@@ -972,13 +972,36 @@ def next_month(now):
     return datetime(y, m, 1).astimezone()
 
 
-def load_used():
+class UsedUnreadable(ValueError):
+    """The usage-figures file exists and cannot be read as a JSON object: a writer must not replace it."""
+
+
+def load_used(strict=False):
+    """The recorded figures; a missing or broken file is none. With `strict`, for a caller about to rewrite the file,
+    a broken one raises UsedUnreadable instead: writing back "none plus this one" would lose every other figure."""
+    path = os.path.join(HOME, USED_FILE)
+
+    def once(pairs):  # a key given twice: the later one would silently replace the earlier figure
+        if len({k for k, _ in pairs}) != len(pairs):
+            raise ValueError("a key is given twice")
+        return dict(pairs)
+
     try:
-        with open(os.path.join(HOME, USED_FILE)) as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+        with open(path) as f:
+            data = json.load(f, object_pairs_hook=once if strict else None)
+    except FileNotFoundError:
+        if strict and os.path.islink(path):  # a link to somewhere that is not there now: not "no figures yet"
+            raise UsedUnreadable(f"{path} is a link to a file that is not there") from None
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, RecursionError) as e:
+        if strict:
+            raise UsedUnreadable(f"{path} is unreadable: {e}") from None
+        return {}
+    if not isinstance(data, dict):
+        if strict:
+            raise UsedUnreadable(f"{path} is unreadable: it is not a JSON object")
+        return {}
+    return data
 
 
 def save_used(target, entry):
@@ -1026,7 +1049,7 @@ def edit_used(change):
     other's figures. A `change` returning False writes nothing."""
     path = os.path.join(HOME, USED_FILE)
     with file_locked(path):
-        data = load_used()
+        data = load_used(strict=True)
         if change(data) is False:
             return False
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}"

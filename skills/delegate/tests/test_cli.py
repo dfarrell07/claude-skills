@@ -2613,6 +2613,55 @@ class Used(NudgeFixture, unittest.TestCase):
         self.used("codex:work", "--clear")
         self.assertIn("no figure for this month", self.used("codex:work"))
 
+    def test_an_unreadable_figures_file_is_never_overwritten(self):
+        """A corrupt file read as empty and then rewritten lost every other recorded figure: each way to record or
+        clear one now stops, names the file and leaves its bytes as they were. Readers still see no figure."""
+        two = '{"codex:work": {"period": "week", "used": 51, "at": 1, "reset": 2}, "codex:work": null}'
+        for bad in ("{bad", "", "[1, 2]", "null", '{"codex:work": {"used": 5, "at": 1, "reset": 2}', two):
+            with open(b.USED_FILE, "w") as f:
+                f.write(bad)
+            for args in (("codex:work", "40%"), ("codex:work", "40%", "--week", "--resets", (self.now + timedelta(days=3)).strftime("%Y-%m-%d")), ("codex:work", "--clear"),
+                         ("work", "--spent", "100"), ("work", "--clear")):
+                err = io.StringIO()
+                with self.assertRaises(SystemExit, msg=(bad, args)) as cm, contextlib.redirect_stderr(err):
+                    self.used(*args)
+                self.assertEqual(cm.exception.code, 1, (bad, args))
+                self.assertIn(b.USED_FILE, err.getvalue())
+                self.assertIn("left as it is", err.getvalue())
+                with open(b.USED_FILE) as f:
+                    self.assertEqual(f.read(), bad, (bad, args))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertIn("no figure for this month", self.used())
+                json.loads(self.used("--json"))  # stdout stays JSON
+            self.assertEqual(err.getvalue().count("delegate: "), 2, "showing the figures, in either form, says why")
+            self.assertIn(b.USED_FILE, err.getvalue())
+        with open(os.path.join(HERE, "fixtures", "usage-feed.json")) as f:  # a valid feed does not get past a bad file
+            got = json.load(f)
+        del got["resets"]
+        month = b.month_before(b.next_month(self.now).replace(tzinfo=None)).astimezone()
+        got["as_of"] = (self.now - timedelta(minutes=min(20, (self.now - month).total_seconds() / 60) / 2)).isoformat()
+        feed = os.path.join(os.path.dirname(b.USED_FILE), "result.json")
+        with open(feed, "w") as f:
+            json.dump(got, f)
+        with open(b.USED_FILE, "w") as f:
+            f.write("{bad")
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(err):
+            self.used("work", "--from", feed)
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("left as it is", err.getvalue(), "it stopped at the destination, not at the feed")
+        with open(b.USED_FILE) as f:
+            self.assertEqual(f.read(), "{bad")
+        os.remove(b.USED_FILE)
+        os.symlink(os.path.join(os.path.dirname(b.USED_FILE), "gone.json"), b.USED_FILE)  # a link to nothing
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+            self.used("codex:work", "40%")
+        self.assertEqual(cm.exception.code, 1)
+        self.assertTrue(os.path.islink(b.USED_FILE), "the link is still there")
+        os.remove(b.USED_FILE)  # a missing file is simply no figures: recording works
+        self.assertIn("work: metered", self.used("codex:work", "100%"))
+
     def test_a_readers_result_file_is_recorded_and_a_bad_one_changes_nothing(self):
         d = os.path.dirname(b.USED_FILE)
         path = os.path.join(d, "result.json")
