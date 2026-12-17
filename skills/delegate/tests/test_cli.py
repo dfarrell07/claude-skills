@@ -3096,8 +3096,8 @@ class Refusals(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         self.assertEqual(p.stderr, b"denied\n", "the hook's message still reaches Claude Code")
         self.assertLess(time.monotonic() - t0, 5, "a child left running holds none of the wrapper's pipes")
-        p = subprocess.run(["/bin/sh", "-c", fence.guarded("echo '{\"a\": 1}'", d)], capture_output=True, timeout=20)
-        self.assertEqual((p.returncode, p.stdout), (0, b'{"a": 1}\n'), "a passing hook's output is replayed on stdout")
+        p = subprocess.run(["/bin/sh", "-c", fence.guarded("cat; echo '{\"a\": 1}'", d)], input=b"in\n", capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout), (0, b'in\n{"a": 1}\n'), "stdin reaches the hook, its output stays on stdout")
         p = subprocess.run(["bash", "-e", "-c", fence.guarded("exit 1", d)], capture_output=True, timeout=20)
         self.assertEqual(p.returncode, 2, "an errexit shell around the wrapper still gets 2")
         nothing = tempfile.mkdtemp()  # a PATH that holds no program at all
