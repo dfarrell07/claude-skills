@@ -2322,6 +2322,7 @@ class Advice(unittest.TestCase):
                 self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
                 self.assertIn(f"usage: delegate {sub}", p.stderr)
                 self.assertIn("--content", p.stderr)
+                self.assertIn("DELEGATE_SCHEDULED=1: a scheduled call; never uses another person's account\n", p.stderr)
 
     def test_pick_with_content_never_names_an_account_the_class_forbids(self):
         rows = [self.week_row("codex:personal", "surge", 20, 2), self.week_row("codex:work", "surge", 20, 2)]

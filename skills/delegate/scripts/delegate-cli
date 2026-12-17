@@ -808,6 +808,14 @@ def own_instead(target, now, group):
                      "implementation); do not retry on another target")
 
 
+class Parser(argparse.ArgumentParser):
+    """The parser of `run` and `pick`: its usage text ends with a line delegate-cron matches on, to refuse an installed
+    delegate that predates the scheduled-call rule (an older one ignores DELEGATE_SCHEDULED=1 without a word)."""
+
+    def format_usage(self):
+        return super().format_usage() + "DELEGATE_SCHEDULED=1: a scheduled call; never uses another person's account\n"
+
+
 class Once(argparse.Action):
     """A flag that narrows what a run may do: given twice, the later value would silently undo the earlier one."""
 
@@ -2160,7 +2168,7 @@ def cmd_lease(argv):
 def cmd_pick(argv):
     """Which account the next scheduled run should use: computed from live budget against time to reset, so a scheduler
     never hard-codes a pair or asks anyone. Prints `run PAIR ...` or `skip: reason (next reset ...)`; --json for scripts."""
-    p = argparse.ArgumentParser(prog="delegate pick", add_help=False)
+    p = Parser(prog="delegate pick", add_help=False)
     p.add_argument("--group", default="auto", choices=["work", "personal", "auto"], help="accepted and ignored: every account here may serve any work")
     p.add_argument("--content", choices=list(b.CONTENTS), help="personal: never a work account; internal: only a work account; open (default)")
     p.add_argument("--kind", required=True, choices=list(KINDS), metavar="{lookup,review,audit}")
@@ -2597,7 +2605,7 @@ def main():
             die("not available inside a delegated run")
         cmd_tokens(rest)
     elif cmd == "run":
-        p = argparse.ArgumentParser(prog="delegate run", add_help=False)
+        p = Parser(prog="delegate run", add_help=False)
         p.add_argument("--group", default="auto", choices=["work", "personal", "auto"], help="accepted and ignored: every account here may serve any work")
         p.add_argument("--content", choices=list(b.CONTENTS), help="personal: never a work account; internal: only a work account; open (default)")
         p.add_argument("--diverse", type=int, default=0)
