@@ -3071,6 +3071,20 @@ class Refusals(unittest.TestCase):
             with self.assertRaises(fence.FenceError, msg=bad):
                 fence.guard_dir(f"{d}/{bad}")
 
+    def test_a_hook_that_runs_past_its_timeout_blocks_and_so_does_a_missing_timeout_tool(self):
+        d = self.guard_project()
+        t0 = time.monotonic()
+        p = subprocess.run(["/bin/sh", "-c", fence.guarded("sleep 30", d, limit=4)], capture_output=True)
+        self.assertEqual(p.returncode, 2, "cut by the inner limit: Claude Code would let a killed hook through")
+        self.assertLess(time.monotonic() - t0, 10)
+        p = subprocess.run(["/bin/sh", "-c", fence.guarded("true", d)], env={"PATH": "/nonexistent"}, capture_output=True)
+        self.assertEqual(p.returncode, 2, "no GNU timeout: the hook cannot be bounded, so it blocks")
+        hook = fence.settings(self.guard_project([{"type": "command", "command": "true"}]))["hooks"]["PreToolUse"][0]["hooks"][0]
+        self.assertEqual(hook["timeout"], fence.DEFAULT_TIMEOUT, "written out, so the inner limit is the shorter one")
+        for bad in (0, -1, "9", True):
+            with self.assertRaises(fence.FenceError, msg=bad):
+                fence.settings(self.guard_project([{"type": "command", "command": "true", "timeout": bad}]))
+
     def test_a_guard_carries_its_prompt_hooks_too(self):
         d = self.guard_project()
         with open(f"{d}/.claude/settings.json", "w") as f:

@@ -35,15 +35,22 @@ def guard_dir(path):
     return real
 
 
-def guarded(command, directory):
+DEFAULT_TIMEOUT = 60  # seconds Claude Code gives a hook that names none: written out, so the inner limit can be shorter
+
+
+def guarded(command, directory, limit=DEFAULT_TIMEOUT):
     """One hook command as the child runs it: for the guard's project, and blocking on any failure (Claude Code lets a
-    call through on every exit code but 2). The variable is replaced here because the child's own project dir is its
-    empty snapshot."""
+    call through on every exit code but 2, and on a hook it killed for running past its timeout). So the hook runs under
+    GNU timeout with a limit shorter than the one Claude Code enforces, and a hook that is cut or has no timeout tool
+    exits 2. The variable is replaced here because the child's own project dir is its empty snapshot."""
     command = PROJECT_VAR.sub(lambda _: directory, command)
-    # The status is tested afterwards: `( ... ) || exit 2` would switch off the hook's own `set -e`. A relative command
-    # must find the guard's files, not the reviewed checkout's.
+    # The status is tested afterwards, so the hook's own `set -e` stays its own. A relative command must find the guard's
+    # files, not the reviewed checkout's.
     project = shlex.quote(directory)
-    return (f"export CLAUDE_PROJECT_DIR={project}; cd -- {project} || exit 2\n(\n{command}\n)\n"
+    inner = max(1, int(limit) - 2)
+    return (f"export CLAUDE_PROJECT_DIR={project}; cd -- {project} || exit 2\n"
+            'T=$(command -v timeout || command -v gtimeout) || exit 2\n'
+            f'"$T" -k 1 {inner} sh -c {shlex.quote(command)}\n'
             '[ "$?" -eq 0 ] || exit 2')
 
 
@@ -56,8 +63,10 @@ def carried(entries, source, event, directory):
             command = hook.get("command")
             if hook.get("type") != "command" or not isinstance(command, str) or "args" in hook:
                 raise FenceError(f"{source}: a {event} hook is not a plain command: it cannot be carried over")
-            kept = {k: hook[k] for k in ("timeout",) if k in hook}
-            hooks.append({"type": "command", "command": guarded(command, directory), **kept})
+            limit = hook.get("timeout", DEFAULT_TIMEOUT)
+            if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
+                raise FenceError(f"{source}: a {event} hook has a timeout that is not a positive number")
+            hooks.append({"type": "command", "command": guarded(command, directory, limit), "timeout": limit})
         if not hooks:
             raise FenceError(f"{source}: a {event} entry has no hooks")
         out.append({**({"matcher": entry["matcher"]} if "matcher" in entry else {}), "hooks": hooks})

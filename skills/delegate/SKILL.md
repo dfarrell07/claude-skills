@@ -260,5 +260,9 @@ Two flags tighten a read-only run (not `--write`), for unattended runs and sensi
   (`scripts/fence.py`; a guard that cannot be carried over refuses the run). Only a Claude child can, so a guarded run
   never picks Codex or agy, with the web on or off. Each hook runs as it does in DIR's own project: with DIR as its
   working directory and `CLAUDE_PROJECT_DIR` set to DIR, so a hook sees DIR's files, never the reviewed checkout's.
+  A hook runs under GNU `timeout` two seconds short of its own `timeout` (60 s when it sets none), because Claude Code
+  lets a call through when it kills a slow hook: a hook that is cut, or a machine with no `timeout` or `gtimeout`,
+  blocks the call. Deny rules are copied as written: write them with no relative path (a `./` or `/` rule is read against
+  the reviewed checkout's directory in the child, not DIR), or use tool-name rules.
 
 `DELEGATE_CONTENT` is a floor: `--content open` does not loosen a stricter value already set.
