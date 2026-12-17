@@ -35,15 +35,22 @@ def collect(days_text, roots, now=None, *, since=None, until=None):
     start, end, window = resolve_window(days_text, now, since=since, until=until)
     reset_network_state()
     progress(f"collecting {iso(start)} to {iso(end)}")
-    warnings, printed, failed = [], set(), set()
+    warnings, printed, hidden, failed = [], set(), set(), set()
 
     def warn(message):
         # The capture keeps every warning; stderr shows each distinct one once, bounded,
         # so per-item failures cannot flood the agent's context.
         warnings.append(message)
-        if message not in printed and len(printed) < 40:
+        if message in printed or message in hidden:
+            return
+        if len(printed) < 40:
             printed.add(message)
             print(f"Warning: {message}", file=sys.stderr)
+            return
+        if not hidden:
+            print("Warning: more distinct warnings than are listed here; all of them are in the capture's metadata.warnings.",
+                  file=sys.stderr)
+        hidden.add(message)
 
     def phase(name, run, fallback):
         """Run one source; an unexpected failure is a stated gap, never a lost collection."""

@@ -60,7 +60,8 @@ different accounts or sites, keep their evidence separate.
    ```
 
    `collect.log` shows `[work-summary m:ss]` progress lines and each distinct
-   warning once. Local discovery scans home and the current directory; positional
+   warning once, up to 40, then one line saying the rest are only in the
+   capture's `metadata.warnings`. Local discovery scans home and the current directory; positional
    paths after `$DAYS` replace those roots. A non-zero exit means read
    `collect.log`; never reuse an older capture silently. Keep the exact
    `RUN_DIR` path across tool calls.
