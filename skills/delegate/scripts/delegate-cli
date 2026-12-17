@@ -4,6 +4,7 @@ import argparse
 import collections
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -2094,7 +2095,79 @@ def plan_summary(accounts, now):
             + (f" and lapsing unless used ({', '.join(behind)})" if behind else "") + ".")
 
 
+FEEDBACK_REPO = os.environ.get("DELEGATE_FEEDBACK_REPO") or "dfarrell07/claude-skills"
+FEEDBACK_LABEL = "tk-feedback"
+FEEDBACK_GAP = 3600  # seconds before the same report is filed again
+
+
+def feedback_body(text, now):
+    """The issue body: the report, then what the reporter's machine said (account states, never budget figures or other
+    reasons of a work account: the repository is public)."""
+    d = decision_for(now)
+    own = b.caller()[1]
+    lines = [f"- account states (`delegate tokens` as `explain` saw them): " + ", ".join(
+        f"{t} {x['state']}" + ("" if b.TARGETS[t].group == "work" else f" ({x['why'][:90]})") for t, x in d["accounts"].items()),
+             f"- would start: {', '.join(dict.fromkeys(d['targets'])) or 'nothing'}" + (f"; steered: {d['instead'][:90]}" if d["instead"] else "")]
+    return "\n".join([text.strip(), "", "---", "Filed by `tk feedback`.",
+                      f"- machine: {b.machine_profile()} profile, {sys.platform}; caller {own or 'unknown'}",
+                      f"- time: {now:%Y-%m-%d %H:%M}Z",
+                      f"- delegate: {'.'.join(map(str, skill_version(os.path.realpath(__file__)))) or 'unknown'}"] + lines)
+
+
+def feedback_title(text):
+    first = " ".join(text.split())
+    return "tk: " + (first if len(first) <= 70 else first[:67] + "...")
+
+
+def cmd_feedback(argv):
+    """`delegate tokens feedback "text"` (`tk feedback`): file what looks wrong in tk as a labeled issue on the skill's repository
+    (machine, time, version and what delegate decided are added), through gh, else agent-issue, else print the text and the link
+    to file it. The same report is filed once an hour."""
+    text = " ".join(argv).strip() or ("" if sys.stdin.isatty() else sys.stdin.read().strip())
+    if not text:
+        die('say what looked wrong: tk feedback "what you saw and what you expected"', 2)
+    now = datetime.now(timezone.utc)
+    title, body = feedback_title(text), feedback_body(text, now)
+    stamp = os.path.join(b.HOME, ".cache", "delegate", "feedback-last.json")
+    key = hashlib.sha256(text.encode()).hexdigest()[:16]
+    try:
+        with open(stamp) as f:
+            last = json.load(f)
+    except (OSError, ValueError):
+        last = {}
+    if now.timestamp() - last.get(key, 0) < FEEDBACK_GAP:
+        print("delegate: this report was already filed in the last hour; not filing it again")
+        return
+    done = None
+    if shutil.which("gh"):
+        for labels in (["--label", FEEDBACK_LABEL], []):  # a reporter without triage rights cannot label: file it unlabeled
+            r = subprocess.run(["gh", "issue", "create", "--repo", FEEDBACK_REPO, "--title", title, "--body-file", "-", *labels],
+                               input=body, capture_output=True, text=True, timeout=120)
+            if r.returncode == 0:
+                done = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "filed"
+                break
+    if not done and shutil.which("agent-issue"):
+        r = subprocess.run(["agent-issue", "add", "--repo", FEEDBACK_REPO], input=f"{title}\n\n{body}", capture_output=True,
+                           text=True, timeout=120)
+        if r.returncode == 0:
+            done = "queued with agent-issue"
+    if done:
+        last[key] = now.timestamp()
+        os.makedirs(os.path.dirname(stamp), mode=0o700, exist_ok=True)
+        with open(stamp, "w") as f:
+            json.dump({k: v for k, v in last.items() if now.timestamp() - v < 86400}, f)
+        print(f"delegate: thank you, filed: {done}")
+        return
+    from urllib.parse import quote
+    print("delegate: could not file it (no gh login, no agent-issue). File it by hand with this text:\n")
+    print(f"{title}\n\n{body}\n")
+    print(f"https://github.com/{FEEDBACK_REPO}/issues/new?title={quote(title)}")
+    sys.exit(1)
+
+
 def cmd_tokens(argv):
+    if argv and argv[0] == "feedback":
+        return cmd_feedback(argv[1:])
     p = argparse.ArgumentParser(prog="delegate tokens")
     p.add_argument("--json", action="store_true")
     p.add_argument("--fresh", action="store_true")
@@ -2193,6 +2266,7 @@ def cmd_tokens(argv):
     for t, x in decision["accounts"].items():
         if t in shown:
             print(f"  delegate on {t}: {x['state']}: {x['why']}")
+    print(render.FEEDBACK_LINE)
 
 
 IDLE_LAPSE_MIN = knob("IDLE_LAPSE_MIN", 30, 5, 1440,

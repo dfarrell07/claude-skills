@@ -42,6 +42,7 @@ delegate subagent-gate                      the plugin's PreToolUse hook: an unn
 delegate group [--dir D] [--strict]         a stub for old launchers: prints personal, exits 0 (use `run --content`)
 delegate budget [--json] [--fresh] [--probe-shared] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
 delegate tokens [--json] [--fresh] [--verbose]       every account this machine should use: each window's use against its even-spend target, and resets
+delegate tokens feedback "text"             report what looks wrong in tokens: files an issue on the skill's repository (alias: `tk feedback`)
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
 delegate limits list|get|set|reset [NAME [VALUE]]  the tunable limits (runs at once, pacing, timeouts, caps): references/limits.md
 delegate pick --kind K [--json]      the account for a scheduled run (agent-start pair), or skip with the next reset;
@@ -116,7 +117,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   makes a request on another person's account. A refused `run` prints the same per-account reasons.
 - **Before you say there is no capacity, run `delegate tokens` (`tk`)**: it is the one place that says what delegate
   would do. If it and reality disagree (it says a run starts and `run` refuses, or the reverse), that is a bug in delegate:
-  report it, do not work around it.
+  report it with `tk feedback "what tk said, what happened, the command"` (it files a labeled issue with the machine, time,
+  version and what delegate decided; public repository, so no secrets or work details in the text) and do not work around
+  it. A report is triaged like a pull request: reproduced with a failing test, fixed, reviewed and merged.
 - **`--kind` is required** and sets the model tier and effort; `delegate models` shows the result per account.
   `lookup` (find or summarize; cheap model, low effort), `review` (a second opinion or diff review, the usual case;
   balanced, medium), `audit` (security review, hard debugging, release gating; best model, high effort, org-billed accounts

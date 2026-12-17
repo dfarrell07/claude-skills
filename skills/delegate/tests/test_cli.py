@@ -674,6 +674,7 @@ class Tokens(unittest.TestCase):
             out = self.compact()
         self.assertNotIn("codex:work", out)
         self.assertIn("claude:work", out)  # logged in: shown whatever the machine
+        self.assertIn('tk feedback "what you saw"', out)  # how to report a view that looks wrong
         self.assertNotIn("needs a login", out)
         self.assertNotIn("Usable now", out)  # what a run would do, not a count of readings
         self.assertIn("For a default review run delegate would start on: claude:work", out)
@@ -750,6 +751,88 @@ class Tokens(unittest.TestCase):
         out = self.output()
         self.assertIn("For a default review run delegate would start on: claude:personal2", out)
         self.assertIn("delegate on claude:personal2: ok", out)
+
+
+class Feedback(unittest.TestCase):
+    """`tk feedback "text"`: a labeled issue on the skill's repository, with what delegate decided and no work details."""
+
+    def setUp(self):
+        self.calls, self.fail_label, self.have = [], False, {"gh", "agent-issue"}
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+        def fake_run(cmd, input=None, **kw):
+            self.calls.append((cmd, input))
+            bad = cmd[0] == "gh" and self.fail_label and "--label" in cmd
+            return subprocess.CompletedProcess(cmd, 1 if bad else 0, "https://github.com/x/y/issues/7\n" if cmd[0] == "gh" else "", "")
+        patches = [unittest.mock.patch.object(cli.subprocess, "run", fake_run),
+                   unittest.mock.patch.object(cli.shutil, "which", lambda n: f"/bin/{n}" if n in self.have else None),
+                   unittest.mock.patch.object(b, "HOME", self.tmp),
+                   unittest.mock.patch.object(cli, "decision_for", self.decision),
+                   unittest.mock.patch.object(b, "caller", lambda: ("claude", "claude:personal")),
+                   unittest.mock.patch.object(b, "machine_profile", lambda: "personal")]
+        for pt in patches:
+            pt.start()
+            self.addCleanup(pt.stop)
+
+    def decision(self, now, kind="review"):
+        return {"accounts": {"codex:work": {"state": "no", "why": "budget 97% used ($1,800 of $2,000) read by an-internal-tool"},
+                             "agy:personal2": {"state": "busy", "why": "busy with another delegated run"}},
+                "targets": [], "instead": None, "notes": [], "summary": "x"}
+
+    def file(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.cmd_tokens(["feedback", *argv])
+        return out.getvalue()
+
+    def test_files_a_labeled_issue_with_machine_time_version_and_the_decision(self):
+        out = self.file("tk said", "usable", "but run refused")
+        (cmd, body), = self.calls
+        self.assertEqual(cmd[:5], ["gh", "issue", "create", "--repo", "dfarrell07/claude-skills"])
+        self.assertIn("--label", cmd)
+        self.assertIn("tk-feedback", cmd)
+        self.assertTrue(cmd[cmd.index("--title") + 1].startswith("tk: tk said usable but run refused"))
+        for want in ("tk said usable but run refused", "personal profile", "claude:personal", "delegate: ",
+                     "agy:personal2 busy (busy with another delegated run)", "codex:work no"):
+            self.assertIn(want, body)
+        self.assertIn("filed: https://github.com/x/y/issues/7", out)
+
+    def test_a_work_accounts_reasons_never_reach_the_public_issue(self):
+        self.file("wrong")
+        body = self.calls[0][1]
+        self.assertNotIn("an-internal-tool", body)
+        self.assertNotIn("$1,800", body)
+        self.assertNotIn("97%", body)
+
+    def test_a_reporter_who_cannot_label_files_it_unlabeled(self):
+        self.fail_label = True
+        out = self.file("wrong")
+        self.assertEqual(["--label" in c for c, _ in self.calls], [True, False])
+        self.assertIn("filed:", out)
+
+    def test_without_gh_it_goes_through_agent_issue_else_prints_the_text_and_link(self):
+        self.have = {"agent-issue"}
+        self.assertIn("queued with agent-issue", self.file("wrong"))
+        self.assertEqual(self.calls[0][0], ["agent-issue", "add", "--repo", "dfarrell07/claude-skills"])
+        self.have, self.calls = set(), []
+        out = io.StringIO()
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(out):
+            cli.cmd_tokens(["feedback", "another", "report"])
+        self.assertEqual(e.exception.code, 1)
+        self.assertIn("issues/new?title=tk%3A%20another%20report", out.getvalue())
+        self.assertIn("another report", out.getvalue())
+
+    def test_the_same_report_is_filed_once_an_hour_and_an_empty_one_is_refused(self):
+        self.file("wrong")
+        self.assertIn("already filed", self.file("wrong"))
+        self.assertEqual(len(self.calls), 1)
+        self.file("different")
+        self.assertEqual(len(self.calls), 2)
+        with unittest.mock.patch.object(sys.stdin, "isatty", lambda: True), self.assertRaises(SystemExit) as e, \
+                contextlib.redirect_stderr(io.StringIO()):
+            cli.cmd_tokens(["feedback"])
+        self.assertEqual(e.exception.code, 2)
 
 
 class Pick(unittest.TestCase):
