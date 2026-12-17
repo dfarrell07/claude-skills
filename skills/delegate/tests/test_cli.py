@@ -3066,6 +3066,14 @@ class Refusals(unittest.TestCase):
             f.write("exit 2\n")
         p = subprocess.run(["sh", "-c", fence.guarded("sh ./check.sh", d)], cwd=elsewhere)
         self.assertEqual(p.returncode, 0, "a relative command runs the guard's file, not the checkout's")
+        os.chmod(f"{d}/.claude/settings.json", 0o666)
+        with self.assertRaises(fence.FenceError, msg="a settings file others can write"):
+            fence.guard_dir(d)
+        os.chmod(f"{d}/.claude/settings.json", 0o600)
+        os.chmod(d, 0o777)
+        with self.assertRaises(fence.FenceError, msg="a folder others can write"):
+            fence.guard_dir(d)
+        os.chmod(d, 0o700)
         for bad in ('a b', "a'b", 'a$b', 'a;b'):
             os.makedirs(f"{d}/{bad}")
             with self.assertRaises(fence.FenceError, msg=bad):

@@ -264,6 +264,9 @@ Two flags tighten a read-only run (not `--write`), for unattended runs and sensi
   is killed with its process group when it overruns, because Claude Code lets a call through when it kills a slow hook.
   A hook that is cut, or a machine with no `timeout` or `gtimeout`,
   blocks the call. Deny rules are copied as written: write them with no relative path (a `./` or `/` rule is read against
-  the reviewed checkout's directory in the child, not DIR), or use tool-name rules.
+  the reviewed checkout's directory in the child, not DIR), or use tool-name rules. The guard is trusted code: its hooks run
+  as you, outside the child's sandbox, so DIR and its `.claude/settings.json` must be yours and not writable by group or
+  others, and only `settings.json` is read (a `settings.local.json` is ignored). Hook output is replayed after the hook
+  ends, so a child a hook leaves running holds no pipe of the wrapper.
 
 `DELEGATE_CONTENT` is a floor: `--content open` does not loosen a stricter value already set.
