@@ -1949,8 +1949,7 @@ def cmd_tokens(argv):
                 st = json.loads(b.run(["claude", "auth", "status"], env, timeout=20))
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 return None
-            tier = st.get("planTier") or st.get("subscriptionType")  # as the account reports it: no table of names
-            return tier if isinstance(tier, str) else None
+            return render.tier_of(st)
         facts = render.plan_facts([x for x in accounts if b.TARGETS[x["target"]].tool == "claude"
                                    and x["target"] != "claude:work"],
                                   f"{b.HOME}/.cache/delegate/plans.json", plan_of, now.timestamp(), b=b)
