@@ -477,6 +477,39 @@ class Local(unittest.TestCase):
         finally:
             b.collect = saved
 
+    def test_no_collect_returns_the_cache_and_collects_writes_and_kicks_nothing(self):
+        """The view `tokens` and `where` print from (delegate-cli read_only) makes no request on any account."""
+        calls = []
+        os.makedirs(f"{self.tmp}/.claude-per2")
+        b.collect, saved = (lambda t, now: calls.append(t) or [week(50, b.WEEK)]), b.collect
+        self.addCleanup(setattr, b, "collect", saved)
+        saved_save, b.save_cache = b.save_cache, lambda c: calls.append("save")
+        self.addCleanup(setattr, b, "save_cache", saved_save)
+        saved_kick, b.kick = b.kick, lambda *a, **k: calls.append("kick")
+        self.addCleanup(setattr, b, "kick", saved_kick)
+        b.NO_COLLECT = True
+        self.addCleanup(setattr, b, "NO_COLLECT", False)
+        got = b.readings(["codex:personal", "claude:personal2", "agy:personal2"], NOW, refresh=True,
+                         probe_shared=["claude:personal2"])
+        self.assertEqual(calls, [])
+        self.assertTrue(got["codex:personal"][0].startswith("unread"), "no reading: unread, not collected")
+        self.assertTrue(got["claude:personal2"][0].startswith("unread"))
+        self.assertIn("not read on this machine yet", got["codex:personal"][0], "an ordinary account is not 'shared'")
+        self.assertIn("shared account", got["claude:personal2"][0])
+
+    def test_needs_read_is_the_rule_readings_follows(self):
+        stamp = NOW.timestamp()
+        fresh, old = {"at": stamp, "pools": []}, {"at": stamp - 7200, "pools": []}
+        self.assertTrue(b.needs_read("codex:personal", None, stamp))
+        self.assertFalse(b.needs_read("codex:personal", fresh, stamp))
+        self.assertTrue(b.needs_read("codex:personal", old, stamp))
+        self.assertTrue(b.needs_read("codex:personal", dict(fresh, invalid=True), stamp))
+        self.assertFalse(b.needs_read("codex:personal", dict(old, hold_until=stamp + 60), stamp))  # under a sign-in hold
+        saved, b.unmade = b.unmade, lambda t: False  # the account's home exists
+        self.addCleanup(setattr, b, "unmade", saved)
+        self.assertFalse(b.needs_read("claude:personal2", None, stamp), "a shared account is read only when asked to")
+        self.assertTrue(b.needs_read("claude:personal2", None, stamp, probe=True))
+
     def test_an_error_reading_is_read_again_sooner_than_a_good_one(self):
         reads = []
         saved = b.collect
