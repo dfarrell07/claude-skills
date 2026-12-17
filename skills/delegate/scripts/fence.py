@@ -32,6 +32,14 @@ def guard_dir(path):
         raise FenceError(f"--guard {path}: not a directory")
     if not PLAIN_DIR.fullmatch(real):
         raise FenceError(f"--guard {path}: the path may hold only letters, digits and . _ / @ + -")
+    for item in (real, os.path.join(real, ".claude", "settings.json")):
+        try:
+            info = os.stat(item)
+        except OSError:
+            continue  # a missing settings file is reported by settings()
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise FenceError(f"--guard {path}: {item} is not yours alone to write: the guard's hooks run as you, "
+                             "outside the child's sandbox")
     return real
 
 
