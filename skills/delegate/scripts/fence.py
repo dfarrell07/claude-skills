@@ -46,14 +46,18 @@ def guarded(command, directory, limit=DEFAULT_TIMEOUT):
     machine with no timeout tool, exits 2). The variable is replaced here because the child's own project dir is its
     empty snapshot."""
     command = PROJECT_VAR.sub(lambda _: directory, command)
-    # `|| exit 2` is on the call itself, so an `errexit` in the shell that runs this does not turn a failure into its own
+    # The status is tested with `[ ... ] ||`, so an `errexit` in the shell that runs this does not turn a failure into its own
     # status; the hook's own `set -e` stays inside `sh -c`. A relative command must find the guard's files, not the
     # reviewed checkout's.
     project = shlex.quote(directory)
     inner = int(limit) - 3
     return (f"export CLAUDE_PROJECT_DIR={project}; cd -- {project} || exit 2\n"
             'T=$(command -v timeout || command -v gtimeout) || exit 2\n'
-            f'"$T" -s KILL {inner} sh -c {shlex.quote(command)} || exit 2')
+            # the hook's output goes to files and is replayed after it ends, so a child it left running holds no pipe of ours
+            'D=$(mktemp -d) || exit 2\n'
+            f'r=0; "$T" -s KILL {inner} sh -c {shlex.quote(command)} >"$D/o" 2>"$D/e" || r=$?\n'
+            'cat "$D/o"; cat "$D/e" >&2; rm -rf "$D"\n'
+            '[ "$r" -eq 0 ] || exit 2')
 
 
 def carried(entries, source, event, directory):
