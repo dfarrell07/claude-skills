@@ -3120,6 +3120,19 @@ class Refusals(unittest.TestCase):
             with self.assertRaises(fence.FenceError, msg=bad):
                 fence.settings(self.guard_project([{"type": "command", "command": "true", "timeout": bad}]))
 
+    def test_a_hook_runs_under_the_interpreter_it_names_and_only_bash_or_sh_are_carried(self):
+        d = self.guard_project()
+        hook = "[[ a == a ]] && exit 2; exit 0"  # bash only: under plain sh this would not block
+        p = subprocess.run(["/bin/sh", "-c", fence.guarded(hook, d)], capture_output=True, timeout=20)
+        self.assertEqual(p.returncode, 2, "a hook with no shell runs under bash")
+        carried = fence.settings(self.guard_project([{"type": "command", "command": "true", "shell": "sh"}]))
+        self.assertIn("command -v sh", carried["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+        with self.assertRaises(fence.FenceError):
+            fence.settings(self.guard_project([{"type": "command", "command": "true", "shell": "powershell"}]))
+        os.chmod(f"{d}/.claude", 0o777)
+        with self.assertRaises(fence.FenceError, msg="a .claude folder others can write"):
+            fence.guard_dir(d)
+
     def test_a_guard_carries_its_prompt_hooks_too(self):
         d = self.guard_project()
         with open(f"{d}/.claude/settings.json", "w") as f:
