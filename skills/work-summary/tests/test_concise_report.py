@@ -608,6 +608,15 @@ class ConciseReportTest(unittest.TestCase):
         self.assertIn('metadata.warnings', log)
         self.assertEqual(len([w for w in source['metadata']['warnings'] if w.startswith('Problem number')]), 45)
 
+    def test_an_empty_analysis_over_unavailable_sources_still_names_the_coverage_gap(self):
+        with patch.object(ws.shutil,'which',return_value=None), patch.dict(os.environ,{'GH_HOST':'github.com'}):
+            source=ws.collect('7',[])
+        report=ws.render({**source,'analysis':{'themes':[]}})
+        self.assertIn('No supported work found',report)
+        self.assertIn('GitHub unavailable',report)
+        self.assertIn('Jira unavailable',report)
+        self.assertIn('local Git unavailable',report)
+
     def test_no_execution_capabilities_returns_honest_empty_note_and_named_sources(self):
         with patch.object(ws.shutil,'which',return_value=None), patch.dict(os.environ,{'GH_HOST':'github.com'}):
             source=ws.collect('7',[])
