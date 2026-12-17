@@ -1521,22 +1521,28 @@ def reusable(c, stamp, reuse):
     return isinstance(c.get("pools"), list) or str(c.get("pools")).startswith(LOGIN_PROBLEMS)
 
 
+def needs_read(t, c, stamp, refresh=False, probe=False, reuse=0):
+    """Whether readings() would read target t (cached as c) again now: the one rule for it, which the decision view uses to say
+    which answers a run may change by reading first."""
+    if unmade(t):  # a local check, no request
+        return False
+    if TARGETS[t].shared:
+        return probe and (c or {}).get("hold_until", 0) <= stamp and not reusable(c, stamp, reuse)  # not under a sign-in hold
+    return bool(refresh or not c or (c.get("hold_until", 0) <= stamp and (t in LOCAL or expired(c, stamp))))
+
+
+NO_COLLECT = False  # set by delegate-cli's read_only(): readings() returns the cache and never collects, writes or kicks
+
+
 def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
     """{target: (pools or status, age in seconds)}. Cached readings younger than CACHE_TTL are reused unless
     `refresh`. A shared account is never read here unless named in `probe_shared` (each read is a real request on
     the owner's account) and its last run reading is older than `reuse` seconds; otherwise its last reading is
     returned with its age, or a status saying it is unread. Targets on one tool and account share one read."""
     cache, stamp = load_cache(), now.timestamp()
-    want = []
-    for t in targets:
-        c = cache.get(t)
-        if unmade(t):  # a local check, no request
-            continue
-        if TARGETS[t].shared:
-            if t in probe_shared and (c or {}).get("hold_until", 0) <= stamp and not reusable(c, stamp, reuse):
-                want.append(t)  # not under a sign-in hold
-        elif refresh or not c or (c.get("hold_until", 0) <= stamp and (t in LOCAL or expired(c, stamp))):
-            want.append(t)
+    want = [t for t in targets if needs_read(t, cache.get(t), stamp, refresh, t in probe_shared, reuse)]
+    if NO_COLLECT:
+        want = []
     if want:
         holds = {t: (cache.get(t) or {}).get("hold_until") for t in want}
         same = {}  # one read per tool and account: agy:personal and agy-claude:personal run the same /usage
@@ -1582,7 +1588,8 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
         if unmade(t):
             out[t] = (f"not set up (~/{SHARED_HOMES[t]} missing)", None)
         elif c is None:
-            out[t] = ("unread: a shared account is read only when a run is about to use it", None)
+            out[t] = ("unread: a shared account is read only when a run is about to use it" if TARGETS[t].shared
+                      else "unread: not read on this machine yet; a run reads it first", None)
         else:
             out[t] = (from_json(c["pools"]), stamp - c["at"])
     return out
