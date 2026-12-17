@@ -485,10 +485,11 @@ def render(data):
               ('local Git', data['metadata'].get('local_status')),
               ('GitLab API', data.get('gitlab', {}).get('metadata', {}).get('status'))]
     unavailable = [name + ' unavailable' for name, status in states if status == 'unavailable']
-    # With an analysis the agent writes the one source sentence the reader needs.
-    if unavailable and 'analysis' not in data:
+    # With an analysis the agent writes the one source sentence the reader needs,
+    # unless it found no work: then the gap must not read as "nothing happened".
+    if unavailable and ('analysis' not in data or not topics):
         notes.append('Coverage is incomplete: ' + '; '.join(unavailable) + '.')
-    if any(status == 'partial' for _, status in states) and 'analysis' not in data:
+    if any(status == 'partial' for _, status in states) and ('analysis' not in data or not topics):
         notes.append('Some sources were only partly read; the run directory has the details.')
     if notes:
         lines += ['', ' '.join(notes)]
