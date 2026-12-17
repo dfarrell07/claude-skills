@@ -499,16 +499,22 @@ class Digest:
             if copies:
                 lines.append(f"  - same commits also in {len(copies)} other checkout(s): "
                              + ', '.join(copies[:3]) + (' …' if len(copies) > 3 else ''))
-            shown, seen = [], set()
+            shown, by_subject = [], {}
             for entry in own:
                 subject = text(entry['message'], 90)
-                if subject in seen:
+                full = text(entry['message'], 10 ** 9)  # two long subjects may share their first 90 characters
+                if full in by_subject:
+                    # Distinct commits sharing a subject stay citeable from the line that shows it.
+                    by_subject[full].append(entry['hash'])
                     continue
-                seen.add(subject)
+                by_subject[full] = repeats = []
                 rebased = entry.get('authored_at') and not self.in_window(entry['authored_at'])
-                shown.append(f"    - {entry['hash']} {subject}"
-                             + (f" [authored {local(entry['authored_at']).date()}; rebased or cherry-picked]"
-                                if rebased else ''))
+                shown.append([f"    - {entry['hash']} {subject}"
+                              + (f" [authored {local(entry['authored_at']).date()}; rebased or cherry-picked]"
+                                 if rebased else ''), repeats])
+            shown = [line + (f" (+{len(more)} more with this subject: " + ' '.join(more[:3])
+                             + (f" +{len(more) - 3} more" if len(more) > 3 else '') + ')' if more else '')
+                     for line, more in shown]
             lines.append('  - commits (newest first; cite the full hash):')
             lines.extend(shown[:limit])
             if len(shown) > limit:
