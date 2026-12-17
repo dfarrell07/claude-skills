@@ -88,6 +88,24 @@ class CandidatesTest(unittest.TestCase):
         data['commits'] = commits
         return candidates(data)
 
+    def test_distinct_commits_with_one_subject_each_stay_citeable(self):
+        second = dict(commit('b', 'Bump deps'), authored_at='2026-10-12T00:00:00Z', committed_at='2026-10-12T00:00:00Z')
+        third = dict(commit('c', 'Bump deps'), authored_at='2026-10-13T00:00:00Z', committed_at='2026-10-13T00:00:00Z')
+        digest = self.commit_digest({'/work/repo': [commit('a', 'Bump deps'), second, third]})
+        self.assertIn('(1 repositories, 3 commits)', digest)
+        for sha in 'abc':
+            self.assertIn(sha * 40, digest)
+        self.assertEqual(digest.count('Bump deps'), 1)
+        self.assertIn('+2 more with this subject', digest)
+
+    def test_subjects_that_differ_only_after_the_display_cut_are_not_merged(self):
+        stem = 'Refactor the very long module name ' * 4
+        other = dict(commit('b', stem + 'second'), authored_at='2026-10-12T00:00:00Z', committed_at='2026-10-12T00:00:00Z')
+        digest = self.commit_digest({'/work/repo': [commit('a', stem + 'first'), other]})
+        self.assertNotIn('more with this subject', digest)
+        self.assertIn('a' * 40, digest)
+        self.assertIn('b' * 40, digest)
+
     def test_same_hash_in_two_clones_counts_once(self):
         row = commit('a', 'Fix the parser')
         digest = self.commit_digest({'/work/repo': [row], '/scratch/repo-copy': [dict(row)]})
