@@ -4,6 +4,7 @@ import argparse
 import collections
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -2283,7 +2284,135 @@ def plan_summary(accounts, now):
             + (f" and lapsing unless used ({', '.join(behind)})" if behind else "") + ".")
 
 
+FEEDBACK_REPO = os.environ.get("DELEGATE_FEEDBACK_REPO") or "dfarrell07/claude-skills"
+FEEDBACK_GAP = 3600  # seconds before the same report is filed again
+
+
+FEEDBACK_REASONS = ((r"\blogged out\b", "logged out"), (r"\bbusy\b", "busy with another run"),
+                    (r"\bown account\b", "own account"), (r"\bnot set up\b", "not set up"),
+                    (r"read-only mode|cannot run read-only|needs bubblewrap", "agy cannot run here"),
+                    (r"\bfloor\b", "at its floor"), (r"\bon hold\b", "on hold"), (r"\bnot read yet\b", "not read yet"),
+                    (r"\bno reading\b", "no reading"), (r"\bspent\b", "quota spent"), (r"\bused\b", "quota used"),
+                    (r"\broom\b", "has room"))  # the only reasons a report may carry: never the text delegate printed
+
+
+def feedback_reason(why):
+    return next((label for pat, label in FEEDBACK_REASONS if re.search(pat, why, re.I)), "other")
+
+
+def feedback_age(t, now):
+    at = (b.load_cache().get(t) or {}).get("at")
+    if not isinstance(at, (int, float)):
+        return "no reading"
+    secs = max(0, now.timestamp() - at)
+    return f"reading {int(secs // 86400)}d old" if secs >= 86400 else f"reading {int(secs // 3600)}h old" if secs >= 3600 \
+        else f"reading {int(secs // 60)}m old"
+
+
+def feedback_body(text, now):
+    """The issue body: the report, then what the reporter's machine said. The repository is public, so each account gets only
+    its state, a reason from a fixed list and the reading's age; a work account gets no reason; delegate's own wording
+    (budget figures, who read them, error text, what it steered to) never goes in. A session marked personal or internal
+    adds nothing about accounts at all."""
+    head = [text.strip(), "", "---", "Filed by `tk feedback`.",
+            f"- machine: {b.machine_profile()} profile, {sys.platform}",
+            f"- time: {now:%Y-%m-%d %H:%M}Z",
+            f"- delegate: {'.'.join(map(str, skill_version(os.path.realpath(__file__)))) or 'unknown'}"]
+    if resolve_content(None) != "open":
+        return "\n".join(head)
+    d = decision_for(now)
+    lines = [f"- caller: {b.caller()[1] or 'unknown'}", "- accounts (state; reason; reading age):"]
+    for t, x in d["accounts"].items():
+        work = b.TARGETS[t].group == "work"
+        lines.append(f"  - {t}: {x['state']}" + ("" if work else f"; {feedback_reason(x['why'])}") + f"; {feedback_age(t, now)}")
+    lines.append(f"- would start: {', '.join(dict.fromkeys(d['targets'])) or 'nothing'}" + ("; steered to a built-in subagent" if d["instead"] else ""))
+    return "\n".join(head + lines)
+
+
+def feedback_title(text):
+    first = " ".join(text.split())
+    return "tk: " + (first if len(first) <= 70 else first[:67] + "...")
+
+
+FEEDBACK_MAX = 4000  # characters of the user's text a report carries
+
+
+def feedback_stamp(path, change=None, check=None):
+    """The report stamps (hash -> seconds), read and changed under a lock and written whole through a temp file."""
+    with b.file_locked(path):
+        try:
+            with open(path) as f:
+                last = json.load(f)
+        except (OSError, ValueError):
+            last = {}
+        last = {k: v for k, v in last.items() if isinstance(v, (int, float))} if isinstance(last, dict) else {}
+        if check and not check(last):
+            return False
+        if change:
+            change(last)
+            write_json(path, last)
+        return True
+
+
+def cmd_feedback(argv):
+    """`delegate tokens feedback "text"` (`tk feedback`): report what looks wrong in tk through `agent-issue add` for the skill's
+    repository (machine, time, version and what delegate decided are added); without agent-issue, print the text and the link
+    to file it. The same report is filed once an hour. Text from standard input: `tk feedback -`."""
+    if argv[:1] in (["-h"], ["--help"]):
+        print(cmd_feedback.__doc__)
+        return
+    text = " ".join(argv).strip()
+    if text == "-":
+        text = (sys.stdin.read(FEEDBACK_MAX + 1) if sys.stdin and not sys.stdin.isatty() else "").strip()
+    text = text[:FEEDBACK_MAX]
+    if not text:
+        die('say what looked wrong: tk feedback "what you saw and what you expected" (or `tk feedback -` with the text on stdin)', 2)
+    now = datetime.now(timezone.utc)
+    title, body = feedback_title(text), feedback_body(text, now)
+    stamp = os.path.join(b.HOME, ".cache", "delegate", "feedback-last.json")
+    key = hashlib.sha256(text.encode()).hexdigest()[:16]
+    done, why = None, ""
+    if shutil.which("agent-issue"):  # the fleet's one path for what an agent finds wrong in a repository
+        def fresh(last):
+            return now.timestamp() - last.get(key, 0) >= FEEDBACK_GAP
+
+        def mark(value):
+            def change(last):
+                last[key] = value
+                for k in [k for k, v in last.items() if now.timestamp() - v >= 86400]:
+                    del last[k]
+            return change
+        # the stamp goes in before the call: a slow agent-issue that did queue the report must not make a retry queue it twice
+        if not feedback_stamp(stamp, mark(now.timestamp()), fresh):
+            print("delegate: this report was already filed in the last hour; not filing it again")
+            return
+        try:
+            r = subprocess.run(["agent-issue", "add", "--repo", FEEDBACK_REPO], input=f"{title}\n\n{body}", capture_output=True,
+                               text=True, timeout=120)
+            if r.returncode == 0:
+                done = "queued with agent-issue"
+            else:
+                why = (r.stderr or "").strip()[-500:]
+                feedback_stamp(stamp, mark(0))
+        except subprocess.TimeoutExpired:
+            done = "sent to agent-issue (it did not answer in 2 minutes; it may have queued it)"
+        except OSError as e:
+            why = str(e)
+            feedback_stamp(stamp, mark(0))
+    if done:
+        print(f"delegate: thank you, filed: {done}")
+        return
+    from urllib.parse import quote
+    print("delegate: could not file it (agent-issue is not installed or failed" + (f": {why}" if why else "")
+          + "). File it by hand with this text:\n")
+    print(f"{title}\n\n{body}\n")
+    print(f"https://github.com/{FEEDBACK_REPO}/issues/new?title={quote(title)}")
+    sys.exit(1)
+
+
 def cmd_tokens(argv):
+    if argv and argv[0] == "feedback":
+        return cmd_feedback(argv[1:])
     p = argparse.ArgumentParser(prog="delegate tokens")
     p.add_argument("--json", action="store_true")
     p.add_argument("--fresh", action="store_true")
@@ -2382,6 +2511,7 @@ def cmd_tokens(argv):
     for t, x in decision["accounts"].items():
         if t in shown:
             print(f"  delegate on {t}: {x['state']}: {x['why']}")
+    print(render.FEEDBACK_LINE)
 
 
 IDLE_LAPSE_MIN = knob("IDLE_LAPSE_MIN", 30, 5, 1440,

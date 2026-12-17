@@ -456,6 +456,9 @@ def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None, r
     return sorted(out, key=lambda a: "<< " not in a[1])  # the worst first
 
 
+FEEDBACK_LINE = 'Does this look wrong, or differ from what delegate does? Report it: tk feedback "what you saw"'
+
+
 def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None, facts=None, models=None,
            decision=None):
     """-> the text of the default `delegate tokens` view. banked: {target: [text, ...]} of declared resets. decision: what
@@ -558,4 +561,6 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
            "fresh": "not started = the window opens at its first use, so no target yet"}
     seen = {j["state"] for js in judged.values() for j in js}
     lines += [paint(ln, DIM) for ln in wrap_words("  ".join(v + "." for k, v in key.items() if k in seen), width)]
+    if has_decision:
+        lines += [paint(FEEDBACK_LINE, DIM)]
     return "\n".join(lines)
