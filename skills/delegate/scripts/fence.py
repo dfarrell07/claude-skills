@@ -64,7 +64,7 @@ def guarded(command, directory, limit=DEFAULT_TIMEOUT):
             'T=$(command -v timeout || command -v gtimeout) || exit 2\n'
             # timeout's group is the hook's: killed once the hook has ended, a child it left running holds no pipe of ours
             # stdin is saved on fd 3 first: an async command gets /dev/null for fd 0 in dash, whatever `<&0` says
-            'exec 3<&0\n'
+            'command exec 3<&0 || exit 2\n'
             f'"$T" -s KILL {inner} sh -c {shlex.quote(command)} <&3 3<&- &\n'
             'p=$!; exec 3<&-; r=0; wait "$p" || r=$?; kill -s KILL -- "-$p" 2>/dev/null || :\n'
             '[ "$r" -eq 0 ] || exit 2')

@@ -3104,6 +3104,10 @@ class Refusals(unittest.TestCase):
         for shell in {"/bin/sh", shutil.which("dash") or "/bin/sh", shutil.which("bash") or "/bin/sh"}:  # dash gives an async command no stdin
             p = subprocess.run([shell, "-c", fence.guarded("cat; echo '{\"a\": 1}'", d)], input=b"in\n", capture_output=True, timeout=20)
             self.assertEqual((p.returncode, p.stdout), (0, b'in\n{"a": 1}\n'), shell + ": stdin reaches the hook")
+        for shell in (["bash", "-e", "-c"], ["/bin/sh", "-e", "-c"]):  # no stdin at all: still 2, never a status that lets the call through
+            p = subprocess.run(shell + [fence.guarded("true", d)], stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+                               preexec_fn=lambda: os.close(0))
+            self.assertEqual(p.returncode, 2, shell)
         p = subprocess.run(["bash", "-e", "-c", fence.guarded("exit 1", d)], capture_output=True, timeout=20)
         self.assertEqual(p.returncode, 2, "an errexit shell around the wrapper still gets 2")
         nothing = tempfile.mkdtemp()  # a PATH that holds no program at all
