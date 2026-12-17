@@ -599,6 +599,14 @@ class Tokens(unittest.TestCase):
         long_id = dict(weekly, tier="x" * 80)
         self.assertLessEqual(len(render.five_hour_note(long_id, now)), 100)
 
+    def test_the_plan_id_is_what_the_status_names_and_a_blank_one_is_no_answer(self):
+        self.assertEqual(render.tier_of({"planTier": "id-l", "subscriptionType": "max"}), "id-l")
+        self.assertEqual(render.tier_of({"subscriptionType": "max"}), "max")
+        self.assertEqual(render.tier_of({"planTier": None, "subscriptionType": "max"}), "max")
+        for st in ({"planTier": "", "subscriptionType": "max"}, {"planTier": "  "}, {}, [], None, {"planTier": 5}):
+            self.assertIn(render.tier_of(st), ("", "  ", None), st)  # never the other id for a blank one
+        self.assertNotEqual(render.tier_of({"planTier": "", "subscriptionType": "max"}), "max")
+
     def test_plan_facts_learn_once_cache_and_survive_junk(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
@@ -633,6 +641,14 @@ class Tokens(unittest.TestCase):
         keep = real_plan_facts(acc(0, used_more), path, lambda t: None, t0 + 16 * 86400, b=b)  # a failed read keeps the id
         self.assertEqual(keep["claude:personal"]["tier"], "id-l")
         self.assertEqual(keep["claude:personal2"]["obs"], 1)  # and a missing window counts only after the last one
+        for i, blank in enumerate(("", "  ", "\n")):  # a status that names no plan is a failed read too, not a new plan
+            erased = real_plan_facts(acc(0, used_more), path, lambda t: blank, t0 + (30 + 10 * i) * 86400, b=b)
+            self.assertEqual(erased["claude:personal"]["tier"], "id-l", repr(blank))
+        for stored in ("  ", "\n"):  # a blank id already stored is no id: it is asked again, and never shown
+            with open(path, "w") as f:
+                json.dump({"claude:personal": {"tier": stored, "at": t0 + 90 * 86400 - 4000}}, f)
+            got = real_plan_facts(acc(0, week), path, lambda t: "  \npro ", t0 + 90 * 86400, b=b)
+            self.assertEqual(got["claude:personal"]["tier"], "pro", repr(stored))  # one line, no padding
         fresh = os.path.join(d, "new.json")
         real_plan_facts(acc(0, week), fresh, lambda t: None, t0, b=b)
         calls = []

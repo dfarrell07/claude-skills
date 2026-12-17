@@ -317,6 +317,18 @@ WATCH_READINGS = 6  # distinct readings with no 5-hour window, before an account
 LAST_SEEN_DAYS = 30  # a 5-hour window not seen for this long no longer counts as one the account has
 
 
+def tier_of(status):
+    """The plan id a `claude auth status` answer names, as the account reports it (no table of names), else None:
+    planTier, or subscriptionType when there is no planTier. A planTier present but blank is a failed read, not a reason
+    to switch to the other id."""
+    if not isinstance(status, dict):
+        return None
+    tier = status.get("planTier")
+    if tier is None:
+        tier = status.get("subscriptionType")
+    return tier if isinstance(tier, str) else None
+
+
 def plan_facts(accounts, path, run_status=None, now=None, max_age=7 * 86400, retry=3600, b=None):
     """{target: {"tier", "first", "last_5h", "obs"}} for Claude accounts, learned from real data and kept in a small
     cache: `tier` is the plan id the account itself reports (`run_status(target)` runs the slow `claude auth status`, at
@@ -338,7 +350,7 @@ def plan_facts(accounts, path, run_status=None, now=None, max_age=7 * 86400, ret
     for x in accounts:
         t = x["target"]
         c = cache.get(t) if isinstance(cache.get(t), dict) else {}
-        rec = {"tier": c.get("tier") if isinstance(c.get("tier"), str) else None, "at": num(c.get("at")) or 0,
+        rec = {"tier": c["tier"].strip() if isinstance(c.get("tier"), str) and c["tier"].strip() else None, "at": num(c.get("at")) or 0,
                "first": num(c.get("first")) or now, "last_5h": num(c.get("last_5h")),
                "obs": max(0, int(min(num(c.get("obs")) or 0, 10**6))), "last_obs": num(c.get("last_obs")) or 0,
                "used": num(c.get("used"))}
@@ -353,8 +365,8 @@ def plan_facts(accounts, path, run_status=None, now=None, max_age=7 * 86400, ret
             rec["used"] = long_used
         if run_status and now - rec["at"] >= (max_age if rec["tier"] else retry):
             tier = run_status(t)
-            if isinstance(tier, str):
-                rec["tier"], rec["at"] = tier, now
+            if isinstance(tier, str) and tier.strip():  # a blank answer names no plan: a failed read, the id stays
+                rec["tier"], rec["at"] = " ".join(tier.split()), now
             else:
                 rec["at"] = now - max_age + retry if rec["tier"] else now
             changed = True
