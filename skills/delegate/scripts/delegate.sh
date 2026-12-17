@@ -36,6 +36,8 @@ shared=''; [[ $target == claude:personal2 || $target == codex:personal2 ]] && sh
   echo "refusing $target: a shared account is started only by \`delegate run\`, which checks its owner's headroom" >&2; exit 2; }
 [[ $target != *:personal2 || -z ${DELEGATE_WRITE:-} ]] || {
   echo "refusing $target: another person's account runs read-only" >&2; exit 2; }
+[[ $target != *:personal2 || ${DELEGATE_SCHEDULED:-} != 1 ]] || {  # a timer's call (delegate-cron sets it)
+  echo "refusing $target: another person's account: a scheduled run never uses one" >&2; exit 2; }
 out=${3:-$(mktemp "${TMPDIR:-/tmp}/delegate-${tool}-${account}-XXXXXX.md")}
 err="$out.err"
 mkdir -p "$(dirname "$out")"

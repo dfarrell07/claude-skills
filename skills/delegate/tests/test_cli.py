@@ -2069,6 +2069,79 @@ class OwnSpare(NudgeFixture, unittest.TestCase):
         self.cache["claude:personal"]["at"] = NOW.timestamp() - 7 * 3600
         self.assertIsNone(cli.own_spare(NOW), "stale reading")
 
+class Scheduled(unittest.TestCase):
+    """DELEGATE_SCHEDULED=1 (a timer started this): another person's account is never read, picked or started."""
+    OTHERS = {t for t in b.TARGETS if b.TARGETS[t].other}
+
+    def setUp(self):
+        self.asked = []
+        self.rows = [row("codex:personal", r=1.0), row("claude:personal2", "surge", 9, "surge"),
+                     row("codex:personal2", "surge", 8, "surge"), row("agy:personal2", r=7)]
+
+        def read(ts, now, *a, **k):
+            self.asked.extend(ts)
+            self.asked.extend(k.get("probe_shared") or ())
+            return [dict(r) for r in self.rows if r["target"] in ts]
+        for obj, name, val in ((sys, "platform", "linux"), (b, "rows", read), (b, "caller", lambda: ("other", None)),
+                               (b, "unmade", lambda t: False), (b, "load_cache", lambda: {}),
+                               (b, "spare_possible", lambda t, *a: b.TARGETS[t].shared and b.available(t)),
+                               (cli, "shared_ok", lambda *a, **k: (True, "shared: fine")),
+                               (cli, "slot_held", lambda t, k=0: False), (cli, "leases_active", lambda t, now=None: []),
+                               (cli.mdl, "quota_spent", lambda *a, **k: False)):
+            patch = unittest.mock.patch.object(obj, name, val)
+            patch.start()
+            self.addCleanup(patch.stop)
+        env = unittest.mock.patch.dict(os.environ, {"DELEGATE_SCHEDULED": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_the_fixture_would_use_another_persons_account_without_the_mark(self):
+        del os.environ["DELEGATE_SCHEDULED"]
+        got, _ = cli.pick_for_run("open", 3, NOW, False, False, False, kind="review")
+        self.assertTrue(self.OTHERS & set(got), got)
+
+    def test_run_never_reads_or_picks_one(self):
+        got, _ = cli.pick_for_run("open", 3, NOW, False, False, False, kind="review")
+        self.assertEqual(set(got), {"codex:personal"})
+        self.assertEqual(cli.pick_for_run("open", 0, NOW, False, False, False, kind="review")[0], ["codex:personal"])
+        self.assertIsNone(cli.spill_pick("open", NOW, False, False, None, "review", {}))
+        self.assertFalse(self.OTHERS & set(self.asked), self.asked)
+
+    def test_pick_leaves_them_out_without_own_only(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.cmd_pick(["--content", "open", "--kind", "review", "--json", "--probe-shared", "--baseline"])
+        got = json.loads(out.getvalue())
+        self.assertFalse(self.OTHERS & {a["target"] for a in got["accounts"]}, got["accounts"])
+        self.assertNotIn(got.get("target"), self.OTHERS)
+        self.assertFalse(self.OTHERS & set(self.asked), self.asked)
+
+    def test_naming_one_is_refused_before_anything_is_read(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        env = {"HOME": home, "PATH": "/usr/bin:/bin", "DELEGATE_SCHEDULED": "1"}
+        for target, extra in (("claude:personal2", ()), ("codex:personal2", ("--lapse-only",)),
+                              ("agy:personal2", ()), ("claude:personal2", ("--spill",))):
+            p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "run", "--kind", "review",
+                                "--content", "open", "--target", target, "--prompt", "x", *extra],
+                               capture_output=True, text=True, cwd=home, env=env)
+            self.assertEqual(p.returncode, 1, (target, extra, p.stderr))
+            self.assertIn("a scheduled run never uses one", p.stderr)
+
+    def test_the_launcher_refuses_one_too(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        prompt = os.path.join(home, "p.md")
+        with open(prompt, "w") as f:
+            f.write("x")
+        env = {"HOME": home, "PATH": "/usr/bin:/bin", "TMPDIR": home, "DELEGATE_SCHEDULED": "1", "DELEGATE_SHARED_OK": "1"}
+        for target in ("claude:personal2", "codex:personal2", "agy:personal2"):
+            p = subprocess.run(["bash", os.path.join(SCRIPTS, "delegate.sh"), target, prompt],
+                               capture_output=True, text=True, cwd=home, env=env, stdin=subprocess.DEVNULL, timeout=60)
+            self.assertEqual(p.returncode, 2, (target, p.stderr))
+            self.assertIn("a scheduled run never uses one", p.stderr)
+
+
 class Leases(unittest.TestCase):
     """`delegate lease`: a slot hold for a session a scheduler starts itself."""
 
@@ -2285,6 +2358,12 @@ class Advice(unittest.TestCase):
         reserved = self.week_row(b.ANCHOR, "reserved", 80, 3)
         self.assertEqual(self.pick_json([reserved, held], tiers, "--baseline")["target"], "codex:personal")
         self.assertEqual(self.pick_json([reserved], tiers, "--baseline")["action"], "skip", "never below the floor")
+        for verdict in ("reserved", "hold", "logged out"):  # say why the last resort was not taken
+            got = self.pick_json([self.week_row(b.ANCHOR, verdict, 80, 3)], tiers, "--baseline")
+            self.assertIn(f"{b.ANCHOR} {verdict}", got["reason"])
+            self.assertEqual(got["accounts"], [], "it is still not one of the listed accounts")
+        got = self.pick_json([self.week_row("codex:personal", "ok", 80, 5)], [["codex:personal"]], "--in-flight", "codex:personal=1")
+        self.assertEqual(got["reason"], "codex:personal ok", "an ordinary account keeps its own verdict")
 
     def test_pick_family_and_own_only_narrow_the_accounts(self):
         rows = [self.week_row("codex:personal", "surge", 20, 2), self.week_row("claude:personal2", "ok", 20, 2)]
@@ -3311,6 +3390,7 @@ case "$FAKE_MODE" in
   quota) echo "FAIL $1: You have hit your limit delegate: codex x exited 1" >&2; exit 1 ;;
   timeout) echo "FAIL $1: delegate: codex x exited 124" >&2; exit 1 ;;
   signin) echo "signin failed: $1 (ERROR: 401 Unauthorized)" >&2; exit 1 ;;
+  scheduled) printf "VERDICT: scheduled=${DELEGATE_SCHEDULED-unset}\\n" > "$out" ;;
   timeout_env) printf "VERDICT: timeout=${DELEGATE_TIMEOUT-unset}\\n" > "$out" ;;
   kind) printf "VERDICT: tier=${DELEGATE_TIER-unset} effort=${DELEGATE_EFFORT-unset}\\n" > "$out" ;;
   question) printf 'Shall I go ahead?\\n' > "$out" ;;
@@ -3352,6 +3432,16 @@ esac
         self.assertEqual(res["model"], "m1")
         self.assertEqual(res["line"], f"{self.rundir}/1.md 14B VERDICT: fine")
         self.assertEqual(os.listdir(self.rundir), ["1.md"], "no pid file is left")
+
+    def test_a_scheduled_call_keeps_its_mark_and_a_late_step_never_starts_another_persons_account(self):
+        """A chain step or retry re-picks later in a supervisor: the mark reaches the child, and run_one still refuses one."""
+        with unittest.mock.patch.dict(os.environ, {"DELEGATE_SCHEDULED": "1"}):
+            got = self.run_one("scheduled")
+            refused = self.run_one("ok", "claude:personal2")
+        self.assertTrue(got["ok"], got)
+        self.assertTrue(got["line"].endswith("VERDICT: scheduled=1"), got["line"])
+        self.assertFalse(refused["ok"])
+        self.assertIn("not available here", refused["line"])
 
     def test_only_a_snapshot_run_is_marked_as_one(self):
         """delegate.sh lets a child write (and run any command) only where the copy is thrown away."""
@@ -3402,7 +3492,7 @@ esac
     def test_a_target_not_on_this_machine_never_starts(self):
         with unittest.mock.patch.object(b, "available", lambda t: False):
             res = self.run_one("ok")
-        self.assertEqual((res["ok"], res["secs"], res["line"]), (False, 0, "FAIL claude:personal: not on a work machine"))
+        self.assertEqual((res["ok"], res["secs"], res["line"]), (False, 0, "FAIL claude:personal: not available here (a work machine, or a scheduled call)"))
         self.assertFalse(os.path.exists(f"{self.rundir}/1.md"))
 
     def test_another_persons_account_runs_alone_after_a_fresh_look_and_says_why_it_did_not(self):

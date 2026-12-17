@@ -102,6 +102,18 @@ class Ranking(Base):
         m.codex_list = lambda account: None
         self.assertEqual(m.candidates("codex:work", ["a", "b"], T), ["a", "b"])
 
+    def test_another_persons_account_gets_nothing_for_a_scheduled_call(self):
+        calls = []
+        m.codex_list = lambda account: calls.append(account) or list(self.codex)
+        with mock.patch.dict(os.environ, {"DELEGATE_SCHEDULED": "1"}):
+            self.assertEqual(m.candidates("codex:personal2", ["gpt-6-luna"], T), [])
+            self.assertEqual(m.tier_chain("codex:personal2", "balanced", ["gpt-6-luna"], T), [])
+            self.assertEqual(m.candidates("agy:personal2", ["gemini-4-neon"], T), [])
+            self.assertIsNone(m.listed("codex", "personal2", T), "the listing boundary refuses it too")
+            self.assertEqual(m.tier_models("codex:personal2", T), {})
+        self.assertEqual(calls, [])
+        self.assertTrue(m.candidates("codex:personal2", ["gpt-6-luna"], T), "an ordinary call still gets models")
+
     def test_another_persons_account_on_a_work_machine_gets_nothing(self):
         m.budget.machine_profile = lambda: "work"
         calls = []
