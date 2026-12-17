@@ -110,10 +110,17 @@ class JiraPublicHistoryTest(unittest.TestCase):
 
     def test_pages_follow_offsets_until_the_last_page(self):
         jira = self.collect([page([history(1), history(2)], last=False, capacity=3),
-                             page([history(3)], offset=3, capacity=3)])
-        self.assertEqual(self.calls, [changelog_url(1), changelog_url(1, 3)])
+                             page([history(3)], offset=2, capacity=3)])
+        # The next page starts after the rows received, not after the page size asked for.
+        self.assertEqual(self.calls, [changelog_url(1), changelog_url(1, 2)])
         self.assertEqual(jira['metadata']['public_history']['history_rows'], 3)
         self.assertEqual(jira['issues'][0]['public_history']['status'], 'ok')
+
+    def test_an_empty_page_that_is_not_last_is_invalid_not_a_skip(self):
+        record = self.collect([page([], last=False)])['issues'][0]['public_history']
+        self.assertEqual((record['status'], record['pages']), ('partial', []))
+        self.assertEqual(record['errors'][0]['reason'], 'invalid_history_page')
+        self.assertEqual(len(self.warnings), 1)
 
     def test_page_limit_and_malformed_pages_are_partial_and_warned(self):
         with patch.object(ph, 'MAX_PAGES', 2):

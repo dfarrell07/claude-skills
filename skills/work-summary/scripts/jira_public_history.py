@@ -158,12 +158,13 @@ def collect_public_history(jira, warn, workers=4, reader=None, reuse=False):
                 record['status'] = 'partial'  # Jira answered, so the ticket is public
                 require(isinstance(page, dict) and integer(page.get('startAt')) and page['startAt'] == offset
                         and integer(page.get('maxResults'), 1) and type(page.get('isLast')) is bool
-                        and isinstance(page.get('values'), list), 'invalid_history_page')
+                        and isinstance(page.get('values'), list) and (page['isLast'] or page['values']),
+                        'invalid_history_page')
                 record['pages'].append(page)
                 if page['isLast']:
                     record['status'] = 'ok'
                     break
-                offset += page['maxResults']
+                offset += len(page['values'])  # Jira may return fewer rows than it allowed
             else:
                 record['errors'].append({'reason': 'page_limit_reached'})
         except PublicReadError as error:
