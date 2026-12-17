@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 
 # The directory is written into shell commands, quoted or not by their authors: only plain characters.
@@ -34,10 +35,10 @@ def guard_dir(path):
         raise FenceError(f"--guard {path}: the path may hold only letters, digits and . _ / @ + -")
     for item in (real, os.path.join(real, ".claude", "settings.json")):
         try:
-            info = os.stat(item)
+            info = os.lstat(item)  # a link in place of the settings file is refused by the owner check below
         except OSError:
             continue  # a missing settings file is reported by settings()
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
             raise FenceError(f"--guard {path}: {item} is not yours alone to write: the guard's hooks run as you, "
                              "outside the child's sandbox")
     return real
@@ -61,10 +62,9 @@ def guarded(command, directory, limit=DEFAULT_TIMEOUT):
     inner = int(limit) - 3
     return (f"export CLAUDE_PROJECT_DIR={project}; cd -- {project} || exit 2\n"
             'T=$(command -v timeout || command -v gtimeout) || exit 2\n'
-            # the hook's output goes to files and is replayed after it ends, so a child it left running holds no pipe of ours
-            'D=$(mktemp -d) || exit 2\n'
-            f'r=0; "$T" -s KILL {inner} sh -c {shlex.quote(command)} >"$D/o" 2>"$D/e" || r=$?\n'
-            'cat "$D/o"; cat "$D/e" >&2; rm -rf "$D"\n'
+            # timeout's group is the hook's: killed once the hook has ended, a child it left running holds no pipe of ours
+            f'"$T" -s KILL {inner} sh -c {shlex.quote(command)} <&0 &\n'
+            'p=$!; r=0; wait "$p" || r=$?; kill -s KILL -- "-$p" 2>/dev/null || :\n'
             '[ "$r" -eq 0 ] || exit 2')
 
 
