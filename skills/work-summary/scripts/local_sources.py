@@ -103,6 +103,15 @@ def stale_worktree_heads(repo, common, record):
     return [], False
 
 
+def foreign_owned(path):
+    """True when another account owns the directory (the symlink target, not the link)."""
+    try:
+        uid = os.getuid()
+        return uid != 0 and os.stat(path).st_uid != uid
+    except (OSError, AttributeError):
+        return False
+
+
 def collect_local(roots, start, end, warn, api=None, identity=None, author_emails=()):
     identity = identity or {}
     host = os.environ.get('GH_HOST', 'github.com').lower()
@@ -122,6 +131,11 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
                 canonical = Path(git(directory, 'rev-parse', '--show-toplevel').removesuffix('\n')).resolve()
             common = Path(git(canonical, 'rev-parse', '--git-common-dir').removesuffix('\n'))
             common = (common if common.is_absolute() else canonical / common).resolve()
+            if foreign_owned(canonical) or foreign_owned(common):
+                # Roots, registered worktrees and bare backups reach here too: another
+                # account's repository config must never supply the user's identity.
+                exclusions.append(str(canonical))
+                return
             entry = entries.setdefault(str(common), {'path': str(canonical), 'common_dir': str(common), 'bare': bare,
                                                       'identities': set(), 'paths': set(), 'worktrees': []})
             if str(canonical) in entry['paths']:
@@ -279,6 +293,10 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
                 if name in PRUNED or name.startswith('pytest-of-') or dependency_cache or hidden_state or excluded_target:
                     if name != '.git':
                         exclusions.append(str(child))
+                elif foreign_owned(target):
+                    # Another account's tree, readable or not, holds none of the user's clones;
+                    # its git config must never supply the user's identity.
+                    exclusions.append(str(child))
                 else:
                     keep.append(name)
                     walk_targets[child] = target
