@@ -873,7 +873,7 @@ class Pick(unittest.TestCase):
                             if t in d["accounts"] and d["accounts"][t]["state"] != "left out":
                                 self.assertNotEqual(d["accounts"][t]["state"], "ok", f"{t} is held by a run")
 
-    def run_it(self, group_env=None):
+    def run_it(self, group_env=None, wait=0):
         """The real cmd_run on the fixtures, stopped where it would start the run: -> (exit code, the targets steer left, stderr)."""
         class Stop(Exception):
             pass
@@ -895,7 +895,8 @@ class Pick(unittest.TestCase):
             os.environ.pop("DELEGATE_DEPTH", None)  # not inside another delegated run, whatever runs these tests
             try:
                 cli.cmd_run(argparse.Namespace(kind="review", effort=None, group="open", content=None, target=None, diverse=None,
-                                               write=False, in_place=False, chain=False, prompt="x", prompt_file=None))
+                                               write=False, in_place=False, chain=False, prompt="x", prompt_file=None,
+                                               wait=wait))
                 code = 0
             except Stop:
                 code = 0
@@ -932,6 +933,49 @@ class Pick(unittest.TestCase):
                                     self.assertEqual(d["accounts"][t]["state"], "ok", d)
                             elif not d["instead"]:
                                 self.assertIn(cli.refusal_why(d, NOW).split("; ")[0], err)
+
+    def test_wait_holds_a_run_for_a_busy_account_and_refuses_at_once_for_anything_else(self):
+        """--wait: only busy accounts are waited on, polling until one frees; a pace hold, or nothing busy, refuses with no sleep."""
+        self.addCleanup(setattr, cli, "leases_active", cli.leases_active)
+        cli.leases_active = lambda *a, **k: []
+        slept, state = [], {"busy": True}
+        self.addCleanup(setattr, cli.time, "sleep", cli.time.sleep)
+        cli.time.sleep = lambda s: (slept.append(s), state.update(busy=len(slept) < 3))
+
+        def held(t, k=0):
+            return state["busy"] and t == "agy:personal2" and k == 0
+        cli.slot_held = held
+        self.readings_all([row("agy:personal2", "ok", 1.5)])
+        code, targets, err = self.run_it(wait=0)  # no --wait: refused now, nothing slept
+        self.assertEqual((code, slept), (3, []))
+        state["busy"] = True
+        code, targets, err = self.run_it(wait=300)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(targets, ["agy:personal2"])
+        self.assertEqual(len(slept), 3)
+        self.assertIn("waiting up to 300s for agy:personal2", err)
+        # nothing a wait frees (no busy account): refused with no sleeping
+        slept.clear()
+        state["busy"] = False
+        self.readings_all([row("agy:personal2", "blocked", why="week empty")])
+        code, targets, err = self.run_it(wait=300)
+        self.assertEqual((code, slept), (3, []))
+        self.assertNotIn("Waited", err)
+
+    def test_wait_ends_at_its_deadline_and_says_how_long_it_waited(self):
+        self.addCleanup(setattr, cli, "leases_active", cli.leases_active)
+        cli.leases_active = lambda *a, **k: []
+        cli.slot_held = lambda t, k=0: t == "agy:personal2" and k == 0
+        clock = {"t": 1000.0}
+        self.addCleanup(setattr, cli.time, "sleep", cli.time.sleep)
+        self.addCleanup(setattr, cli.time, "monotonic", cli.time.monotonic)
+        cli.time.sleep = lambda s: clock.update(t=clock["t"] + s)
+        cli.time.monotonic = lambda: clock["t"]
+        self.readings_all([row("agy:personal2", "ok", 1.5)])
+        code, targets, err = self.run_it(wait=40)
+        self.assertEqual(code, 3)
+        self.assertIn("Waited 40s", err)
+        self.assertIn("busy with another delegated run", err)
 
     def test_the_view_follows_this_sessions_content_class(self):
         """An internal-content session sees only work accounts (as run does), and the advice for no account is the class's."""

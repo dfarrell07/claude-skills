@@ -78,9 +78,11 @@ delegate: hand a self-contained task to agents on other models and accounts.
       value, default, allowed range and where the value came from. `set` writes ~/.config/delegate/limits.json (refused
       outside the range); DELEGATE_LIMIT_<NAME>=v sets one for one process tree. A change reaches the next command.
   delegate run --kind lookup|review|audit [--content personal|internal|open] [--diverse N | --target T ...] [--chain]
-               [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F | --prompt-file -)
+               [--in-place [--write]] [--lapse-only] [--spill] [--wait SECS] (--prompt "text" | --prompt-file F | --prompt-file -)
                [--confine [--allow-read DIR]... [--allow-write DIR]...]
-      Starts in the background and prints the run directory at once. --confine (not with --chain): the run starts in an empty folder and its
+      Starts in the background and prints the run directory at once. --wait SECS (up to WAIT_MAX): when only accounts held by another
+      run stand in the way, wait for one to free instead of refusing; a pace hold, spent or logged-out account refuses at once.
+      --confine (not with --chain): the run starts in an empty folder and its
       tools read only that, the allowed folders and the system, never the home (claude; codex on Linux; not agy).
   delegate where                              (what this machine can use per group, from cached readings;
                                                unchecked: not read lately, a run checks it; not picked: never
@@ -1038,6 +1040,36 @@ def kind_settings(kind, effort):
     return tier, effort or kind_effort
 
 
+WAIT_MAX = knob("WAIT_MAX", 1800, 0, 7200, "longest `run --wait` waits for an account another run holds, in seconds")
+WAIT_POLL = 15  # seconds between looks at the held accounts
+
+
+def wait_for_room(a, now, exclude_agy, guessed, no_box, unfit):
+    """`run --wait SECS`: the pick found nobody. When accounts another run holds are what stands in the way, and one frees
+    within the wait, look again every WAIT_POLL seconds until a run can start. Nothing a wait could free (a pace hold, a
+    spent or logged-out account) is waited on: refuse at once, as without --wait. -> (targets, notes, now); a.waited is
+    the seconds spent."""
+    start = time.monotonic()
+    deadline = start + min(a.wait, WAIT_MAX)
+    said, targets, notes = False, [], []
+    while not targets:
+        d = explain(a.group, now, exclude_agy, a.write, guessed, a.kind, a.effort, no_box, unfit, a.diverse or 0)
+        busy = {t: x for t, x in d["accounts"].items() if x["state"] == "busy"}
+        left = deadline - time.monotonic()
+        ends = [x["free_at"] for x in busy.values() if x.get("free_at")]
+        if not busy or left <= 0:  # a held account's deadline is an upper bound: runs mostly end sooner
+            break
+        if not said:
+            soonest = f" (free by {datetime.fromtimestamp(min(ends), timezone.utc):%H:%M}Z at the latest)" if ends else ""
+            print(f"delegate: waiting up to {min(a.wait, WAIT_MAX)}s for {', '.join(busy)}{soonest}", file=sys.stderr)
+            said = True
+        time.sleep(min(WAIT_POLL, left))
+        now = datetime.now(timezone.utc)
+        targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, skip=unfit, kind=a.kind)
+    a.waited = time.monotonic() - start if said else 0
+    return targets, notes, now
+
+
 def cmd_run(a):
     if nested():
         die("not available inside a delegated run; do the task yourself")
@@ -1150,12 +1182,14 @@ def cmd_run(a):
     else:
         targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, skip=unfit,
                                       kind=a.kind)
+        if not targets and getattr(a, "wait", 0) > 0:
+            targets, notes, now = wait_for_room(a, now, exclude_agy, guessed, no_box, unfit)
         if not targets and FENCED:  # a built-in subagent is no stand-in: it has neither the guard nor the web switch
             die(f"no account can take this --web off/--guard/--confine run now "
                 f"({why_none(a.group, now, exclude_agy, guessed, no_box, unfit)})", 3)
         if not targets:
             die(no_target(a.group, refusal_why(explain(a.group, now, exclude_agy, a.write, guessed, a.kind, a.effort, no_box, unfit,
-                                                       a.diverse or 0), now)), 3)
+                                                       a.diverse or 0), now)) + (f" Waited {a.waited:.0f}s." if getattr(a, "waited", 0) else ""), 3)
     targets, notes, instead = steer(targets, notes, now, a.group, a.diverse, exclude_agy, a.write, guessed, a.effort, a.kind,
                                     unfit, named=bool(a.target))
     if instead:
@@ -2822,6 +2856,7 @@ def main():
         p.add_argument("--write", action="store_true")
         p.add_argument("--lapse-only", action="store_true")
         p.add_argument("--spill", action="store_true")
+        p.add_argument("--wait", type=int, default=0, metavar="SECS")
         p.add_argument("--prompt")
         p.add_argument("--prompt-file")
         a = p.parse_args(rest)
