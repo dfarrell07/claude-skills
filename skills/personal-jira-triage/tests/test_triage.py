@@ -629,6 +629,101 @@ class PacketCase(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "malformed native issue comment page"):
             triage.read_source(raw, source)
 
+    def offline_issue_import(self, name, sources):
+        manifest = self.run / (name + ".json")
+        write_json(manifest, {"schema_version": 1, "sources": sources})
+        destination = self.root / name
+        result = self.invoke("collect", "--offline", "--issue", KEY, "--imports", manifest, "--run-dir", destination)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)  # Discovery is not imported.
+        self.assertFalse(self.log.exists(), "Import-only collection called authenticated clients")
+        report = triage.check(destination)
+        self.assertTrue(report["valid"], report["errors"])
+        packet = json.loads((destination / "packet.json").read_text())
+        gaps = {g["source"] for g in packet["gaps"]} & {KEY + ":jira_issue", KEY + ":jira_comments"}
+        return destination, [s for s in packet["sources"] if s["kind"] == "jira_comments"], gaps
+
+    def test_offline_collection_takes_comments_from_a_complete_issue_capture(self):
+        empty = {"startAt": 0, "maxResults": 100, "total": 0, "comments": []}
+        for index, comments in enumerate((self.embedded_comments(), empty)):
+            for identity in (True, False):
+                with self.subTest(comments=comments, identity=identity):
+                    self.issue["fields"]["comment"] = comments
+                    self.update_source("issue", self.issue)
+                    sources = copy.deepcopy(self.packet["sources"][:2])
+                    if not identity:
+                        del sources[1]["identity_ref"], sources[0]
+                    destination, (source,), gaps = self.offline_issue_import(f"embedded-{index}-{identity}", sources)
+                    self.assertEqual(gaps, set())
+                    self.assertEqual((source["schema"], source["fidelity"]), ("acli-issue-comments-json-v1", "native"))
+                    self.assertEqual((source["captured_at"], source["site"]), (NOW, SITE))
+                    self.assertEqual(source.get("identity_ref"), "identity" if identity else None)
+                    self.assertEqual((destination / source["raw_path"]).read_bytes(),
+                                     (self.run / "raw/issue.json").read_bytes())
+                    self.assertEqual(triage.read_source(destination / source["raw_path"], source), comments)
+
+    def test_offline_unusable_embedded_comments_stay_a_named_gap(self):
+        native = self.embedded_comments()
+        rendered = copy.deepcopy(native)
+        rendered["comments"][0].update(body="Rendered report", author="Synthetic Owner")
+        malformed = copy.deepcopy(native)
+        malformed["comments"][0]["body"] = {"type": "doc", "content": [False]}
+        newest_page = {**native, "startAt": 37, "total": 37 + len(native["comments"])}
+        cases = [("absent", None, True), ("partial", {**native, "total": 2}, True), ("newest", newest_page, True),
+                 ("rendered", rendered, True), ("malformed", malformed, True), ("incomplete-issue", native, False)]
+        for name, comments, complete in cases:
+            with self.subTest(name):
+                self.issue["fields"]["comment"] = comments
+                self.update_source("issue", self.issue)
+                sources = copy.deepcopy(self.packet["sources"][:2])
+                sources[1]["complete"] = complete
+                _, found, gaps = self.offline_issue_import("unusable-" + name, sources)
+                self.assertEqual((found, gaps), ([], {KEY + ":jira_comments"}))
+
+    def test_offline_incomplete_comment_import_is_not_replaced_by_the_issue_capture(self):
+        self.issue["fields"]["comment"] = self.embedded_comments()
+        self.update_source("issue", self.issue)
+        later = {"id": "901", "body": document("Later report."), "author": {"accountId": "synthetic-owner"}}
+        self.update_source("comments", [later])
+        sources = copy.deepcopy(self.packet["sources"][:3])
+        sources[2]["complete"] = False
+        destination, (source,), _ = self.offline_issue_import("incomplete-comments", sources)
+        self.assertFalse(source["complete"])
+        self.assertEqual(triage.read_source(destination / source["raw_path"], source), [later])
+        packet = json.loads((destination / "packet.json").read_text())
+        self.assertIn({"source": "comments", "reason": "source capture explicitly incomplete"}, packet["gaps"])
+
+    def test_offline_same_key_on_two_sites_keeps_each_sites_comments_apart(self):
+        other = "https://other.example.invalid"
+        for name, embedded, sites, missing in [("both", (True, True), {SITE, other}, set()),
+                                               ("one", (True, False), {SITE}, {KEY + ":jira_comments"})]:
+            with self.subTest(name):
+                sources = []
+                for index, (site, has_comments) in enumerate(zip((SITE, other), embedded)):
+                    issue = copy.deepcopy(self.issue)
+                    issue["fields"]["comment"] = self.embedded_comments() if has_comments else None
+                    self.source(f"{name}-{index}", "jira_issue", KEY, issue)
+                    source = self.packet["sources"].pop()
+                    source["site"] = site
+                    del source["identity_ref"]
+                    sources.append(source)
+                _, found, gaps = self.offline_issue_import("two-sites-" + name, sources)
+                self.assertEqual({s["site"] for s in found}, sites)
+                self.assertEqual(gaps, missing)
+
+    def test_offline_capture_from_another_site_does_not_hide_the_listed_issue(self):
+        self.issue["fields"]["comment"] = self.embedded_comments()
+        self.update_source("issue", self.issue)
+        self.source("inventory", "jira_inventory", "assigned", [self.issue])
+        issue, inventory = self.packet["sources"][1], self.packet["sources"][-1]
+        del issue["identity_ref"], inventory["identity_ref"]
+        for site, missing in ((SITE, set()),
+                              ("https://other.example.invalid", {KEY + ":jira_issue", KEY + ":jira_comments"})):
+            with self.subTest(site=site):
+                issue["site"] = site
+                _, (comments,), gaps = self.offline_issue_import("listed-" + str(len(missing)), [inventory, issue])
+                self.assertEqual(comments["site"], site)
+                self.assertEqual(gaps, missing)
+
     def test_complete_empty_embedded_comments_need_no_fallback(self):
         self.issue["fields"]["comment"] = {"startAt": 0, "maxResults": 20, "total": 0, "comments": []}
         responses, _ = self.native_responses([self.issue])

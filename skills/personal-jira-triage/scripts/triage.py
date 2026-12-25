@@ -701,6 +701,33 @@ class Collector:
                         except ValueError as e:
                             self.gap(key + ':' + kind, e)
 
+    def offline_enrich(self, keys):
+        """Fill comments from complete native issue captures, then name what the imports still lack.
+
+        Each capture is read at its own site: the same key on another site is another issue.
+        """
+        jira = {(s['site'], s['kind'], s['resource']): s for s in self.packet['sources']
+                if s['kind'] in {'jira_issue', 'jira_comments'}}
+        listed = {i['key']: i['site'] for i in self.packet['inventory'] if i.get('site')}
+        for key in dict.fromkeys(keys):
+            sites = {site for site, _, resource in jira if resource == key} | ({listed[key]} if key in listed else set())
+            for site in sorted(sites) or ['']:
+                issue = jira.get((site, 'jira_issue', key))
+                comments_seen = (site, 'jira_comments', key) in jira
+                if issue and issue['complete'] and not comments_seen:
+                    try:
+                        comments = issue_comments(self.data[issue['id']])
+                        if comment_fidelity(comments) == 'native':
+                            self.add('jira', site, 'jira_comments', key, comments, schema='acli-issue-comments-json-v1',
+                                     captured_at=issue['captured_at'], identity_ref=issue.get('identity_ref'),
+                                     raw_bytes=contained_file(self.root, issue['raw_path']).read_bytes())
+                            comments_seen = True
+                    except ValueError:
+                        pass  # Missing/partial/malformed embedded comments stay a gap.
+                for kind, seen in [('jira_issue', issue), ('jira_comments', comments_seen)]:
+                    if not seen:
+                        self.gap(key + ':' + kind, 'selected issue capture unavailable in offline imports')
+
     def pr(self, url, host):
         try:
             resource = pr_resource(url, host)
@@ -1159,11 +1186,7 @@ def main(argv=None):
             for url in args.pr:
                 collector.pr(url, args.github_host)
         else:
-            resources = {(s['kind'], s['resource']) for s in collector.packet['sources']}
-            for key in selected:
-                for kind in ['jira_issue', 'jira_comments']:
-                    if (kind, key) not in resources:
-                        collector.gap(key + ':' + kind, 'selected issue capture unavailable in offline imports')
+            collector.offline_enrich(selected)
             for url in args.pr:
                 try:
                     resource = pr_resource(url, args.github_host)
