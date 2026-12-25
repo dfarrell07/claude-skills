@@ -305,7 +305,7 @@ def wanted(level, rated, leads=None, steps=None, known=None):
         rating = rated.get(key, 'not yet shown')
         todo = [' '.join(step.split()) for step in steps.get(key, [])]
         todo = list(dict.fromkeys(step for step in todo
-                                  if not step.lower().startswith('interview'))) or ['']
+                                  if not re.fullmatch(r'interview\W*', step, re.I))) or ['']
         texts = []
         for step in todo:
             if rating == 'exceeds':
