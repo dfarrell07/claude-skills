@@ -7,6 +7,7 @@ import importlib.util
 import io
 import itertools
 import json
+import math
 import os
 import time
 import shutil
@@ -1297,6 +1298,13 @@ class Pick(unittest.TestCase):
         other.close()
         again = cli.take_slot(t, 3)  # just taken, deadline not yet written: counted at the longest, not at 0
         self.assertGreater(cli.committed_burn(t, mine.name, time.time()), cli.LAPSE_BURN * 30)
+        for junk in ("nan", "inf", "-inf"):  # a deadline that parses but is no time: counted at the longest, never a crash
+            again.seek(0)
+            again.truncate()
+            again.write(junk)
+            again.flush()
+            burn = cli.committed_burn(t, mine.name, time.time())
+            self.assertTrue(math.isfinite(burn) and burn > cli.LAPSE_BURN * 30, (junk, burn))
         again.close()
         mine.close()
 
