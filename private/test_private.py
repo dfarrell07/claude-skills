@@ -66,7 +66,7 @@ class Lifecycle(unittest.TestCase):
     def push_recipients(self, computer, keys):
         repo = self.tmp / computer
         self.write_recipients(repo, keys)
-        git('commit', '-qam', 'keys', cwd=repo)
+        git('commit', '-qam', 'swap', cwd=repo)
         git('push', '-q', 'origin', 'HEAD:main', cwd=repo)
 
     def tool(self, computer, *args, key=0, extra_env=None):
@@ -180,6 +180,15 @@ class Lifecycle(unittest.TestCase):
         self.ok('a', 'sync', 'demo')
         self.store['b'].mkdir(parents=True)
         self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
+
+    def test_status_of_a_missing_directory_is_not_up_to_date(self):
+        self.ok('a', 'sync', 'demo')
+        shutil.rmtree(self.store['a'])
+        self.assertIn('demo: no data on this computer: run sync', self.ok('a', 'status'))
+        self.store['a'].mkdir()
+        self.assertIn('demo: no data on this computer: run sync', self.ok('a', 'status'))
+        self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
+        self.assertIn('demo: up to date', self.ok('a', 'status'))
 
     def test_edits_during_decrypt_are_kept(self):
         self.ok('a', 'sync', 'demo')

@@ -679,6 +679,8 @@ def status():
             word = f'no archive on {REMOTE}/{BRANCH} any more'
         elif not state:
             word = 'not opened on this computer: run sync'
+        elif local is None:
+            word = 'no data on this computer: run sync to open it'
         else:
             word = {(False, False): 'up to date', (True, False): 'newer archive pushed elsewhere: run sync',
                     (False, True): 'local changes: run sync to seal',
