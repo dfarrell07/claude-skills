@@ -2011,6 +2011,49 @@ class PacketCase(unittest.TestCase):
         self.review_and_refresh()
         self.check(False)
 
+    def test_explicit_pr_url_in_another_case_is_captured(self):
+        responses, _ = self.native_responses([])
+        pr = {"number": 42, "html_url": "https://github.com/example/demo/pull/42", "head": {"sha": "a" * 40},
+              "base": {"sha": "b" * 40, "repo": {"full_name": "example/demo"}}}
+        responses[json.dumps(["gh", "api", "--hostname", "github.com", "--method", "GET",
+                              "repos/Example/Demo/pulls/42"])] = {"stdout": json.dumps(pr)}
+        self.stub_clients(responses)
+        destination = self.root / "pr-case"
+        self.invoke("collect", "--pr", "https://github.com/Example/Demo/pull/42", "--run-dir", destination)
+        packet = json.loads((destination / "packet.json").read_text())
+        self.assertEqual([s["resource"] for s in packet["sources"] if s["kind"] == "git_pr"], ["example/demo#42"])
+        self.assertTrue(triage.check(destination)["valid"])
+
+    def test_explicit_pr_url_in_another_case_is_the_imported_pr(self):
+        old = {"number": 42, "html_url": "https://github.com/example/demo/pull/42", "head": {"sha": "old-head"},
+               "base": {"sha": "base", "repo": {"full_name": "example/demo"}}}
+        url = "https://github.com/Example/Demo/pull/42"
+        argv = ["gh", "api", "--hostname", "github.com", "--method", "GET", "repos/%s/pulls/42"]
+        self.complete_discovery_imports()
+        self.source("selected-pr", "git_pr", "example/demo#42", old)
+        source = self.packet["sources"][-1]
+        for resource in ("example/demo#42", "EXAMPLE/demo#42"):
+            source["resource"] = resource
+            with self.subTest(resource=resource, offline=True):
+                destination = self.root / ("offline-" + resource[:7])
+                result = self.invoke("collect", "--offline", "--imports", self.import_manifest(), "--run-dir", destination, "--pr", url)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            with self.subTest(resource=resource, offline=False):
+                responses, _ = self.native_responses([])
+                fresh = {**old, "head": {"sha": "fresh-head"}}
+                for name in ("Example/Demo", "example/demo"):
+                    responses[json.dumps([*argv[:-1], argv[-1] % name])] = {"stdout": json.dumps(fresh)}
+                self.stub_clients(responses)
+                destination = self.root / ("online-" + resource[:7])
+                self.invoke("collect", "--imports", self.import_manifest(), "--run-dir", destination,
+                            "--pr", url, "--pr", url.lower())
+                self.log.unlink()
+                packet = json.loads((destination / "packet.json").read_text())
+                (selected,) = [s for s in packet["sources"] if s["kind"] == "git_pr"]
+                self.assertEqual(selected["resource"], "example/demo#42")
+                self.assertEqual(json.loads((destination / selected["raw_path"]).read_text())["head"]["sha"], "fresh-head")
+                self.assertTrue(triage.check(destination)["valid"])
+
     def test_packet_raw_path_must_stay_inside_packet(self):
         source = next(item for item in self.packet["sources"] if item["id"] == "issue")
         outside = self.root / "outside.json"
