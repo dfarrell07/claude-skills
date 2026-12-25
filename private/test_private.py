@@ -241,6 +241,23 @@ class Lifecycle(unittest.TestCase):
         os.utime(recorded.with_suffix('.pushing'), (1, 1))
         self.assertIn('demo: up to date', self.ok('a', 'status'))
 
+    def test_a_full_disk_stops_without_changing_anything(self):
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('newer\n')
+        self.ok('a', 'sync', 'demo')
+        result = run(sys.executable, '-c', 'import errno, sys\n'
+                     f'sys.path.insert(0, {str(self.tmp / "b" / "private")!r})\nimport private\n'
+                     'def full(*a, **k):\n    raise OSError(errno.ENOSPC, "No space left on device")\n'
+                     'private.tarfile.TarFile.extractall = full\n'
+                     f'sys.exit(private.main(["sync", "demo", "-i", {str(self.keys[0])!r}]))\n',
+                     env=dict(os.environ, XDG_DATA_HOME=str(self.home['b'])))
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stderr, r'^private.py: stopped: .*No space left on device')
+        self.assertEqual([p.name for p in self.home['b'].iterdir()], ['demo'])
+        self.assertIn('newer archive pushed elsewhere', self.ok('b', 'status'))
+        self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
+
     def test_a_push_that_never_arrived_is_still_a_local_change(self):
         self.ok('a', 'sync', 'demo')
         (self.store['a'] / 'a.md').write_text('v2\n')

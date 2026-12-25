@@ -880,6 +880,9 @@ def main(argv=None):
     except Refused as error:
         print(f'private.py: {error}', file=sys.stderr)
         return 1
+    except OSError as error:  # a full disk, a directory that cannot be read
+        print(f'private.py: stopped: {error}. Run status to see where each side stands', file=sys.stderr)
+        return 1
     return 0
 
 
