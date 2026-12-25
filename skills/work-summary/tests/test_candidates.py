@@ -294,6 +294,21 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn('tickets you updated in other ways (2;', digest)
         self.assertNotIn('NET-1', digest)
 
+    def test_gitlab_mrs_show_how_they_ended(self):
+        def mr(number, author, **dates):
+            url = f'https://gitlab.example.test/group/catalog/-/merge_requests/{number}'
+            return {'url': url, 'host': 'gitlab.example.test', 'repo': 'group/catalog', 'number': number,
+                    'source': {'title': f'Change {number}', 'author': author, 'created_at': '2026-10-10T00:00:00Z',
+                               'merged_at': None, 'closed_at': None, **dates}}
+        data = capture()
+        me = {'id': 7, 'username': 'me'}
+        data['gitlab'] = {'metadata': {'identities': [{'host': 'gitlab.example.test', 'user_id': 7}]}, 'items': [
+            mr(1, me, merged_at='2026-10-11T00:00:00Z'), mr(2, me, closed_at='2026-10-12T00:00:00Z')]}
+        section = candidates(data).split('## GitLab merge requests\n')[1].split('\n\n')[0]
+        self.assertEqual(section, '\n'.join([
+            '- https://gitlab.example.test/group/catalog/-/merge_requests/1 "Change 1": opened, was merged',
+            '- https://gitlab.example.test/group/catalog/-/merge_requests/2 "Change 2": opened, was closed unmerged']))
+
     def test_rebased_commits_and_local_dates_are_marked(self):
         data = capture()
         data['commits']['/work/repo'][0]['authored_at'] = '2026-03-02T10:00:00Z'
