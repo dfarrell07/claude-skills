@@ -233,9 +233,10 @@ bullets, in order; `in_progress` may be omitted or `[]`.
 | `subtopics` | Child themes with the same fields. A parent may rely on its children's citations. |
 
 Every theme needs at least one citation or subtopic, even when it shows no links.
-A child cannot use its parent's or siblings' citations for its links. Optional
+A child cannot use its parent's or siblings' citations for its links. Any other field
+name is an error. Optional
 `in_progress` entries render after the themes as "Ongoing:" context. Each has a
-`description` and cites either one open GitHub item (`repo`, `number`, `url`) or
+`description`, may have a `name`, and cites either one open GitHub item (`repo`, `number`, `url`) or
 one unfinished Jira ticket (`key`, `url`). Put genuinely worked-on ongoing topics
 among the themes instead. Do not promote backlog roles.
 

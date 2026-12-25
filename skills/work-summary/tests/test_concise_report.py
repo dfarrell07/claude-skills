@@ -203,6 +203,26 @@ class ConciseReportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ws.render(enriched)
 
+    def test_misspelled_analysis_fields_fail_instead_of_dropping_work(self):
+        source=self.capture()
+        reference=self.reference(source['github']['prs'][0])
+        child={'name':'Part','description':'Second result','items':[reference]}
+        for where,field,value in (('theme','subtopic',[child]),('theme','pull_requests',[{**reference,'number':99}]),
+                                  ('theme','link',[]),('analysis','ongoing',[{**reference,'description':'More'}]),
+                                  ('in_progress','subtopics',[child])):
+            with self.subTest(field=field):
+                enriched=self.enrich(source)
+                analysis=enriched['analysis']
+                analysis['in_progress']=[{**reference,'description':'More'}]
+                target={'theme':analysis['themes'][0],'analysis':analysis,'in_progress':analysis['in_progress'][0]}[where]
+                target[field]=value
+                with self.assertRaisesRegex(ValueError,f"Unknown field '{field}'"):
+                    ws.render(enriched)
+        enriched=self.enrich(source)
+        enriched['github']['prs'][0].update(state='open',merged_at=None)
+        enriched['analysis']['in_progress']=[{**reference,'name':'Label','description':'More'}]
+        ws.render(enriched)  # themes have a name; the same label here is no mistake
+
     def test_fallback_uses_native_merge_time_and_events_not_backlog_roles(self):
         source=self.capture()
         pr=source['github']['prs'][0]
