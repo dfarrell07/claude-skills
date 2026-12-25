@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import sys
 
@@ -119,6 +120,10 @@ def unfit(tool, web_off, guard, confine=False):
         return "agy's file tools run inside agy itself: they cannot be kept from its login"
     if tool == "codex" and confine and sys.platform == "darwin":
         return "a confined Codex run is not supported on macOS"
+    if confine and sys.platform != "darwin":  # delegate.sh refuses it then, after the run said it started
+        gone = [x for x in (("bwrap", "socat") if tool == "claude" else ("bwrap",)) if not shutil.which(x)]
+        if gone:
+            return f"a confined {tool} run needs its sandbox ({', '.join(gone)} not on PATH)"
     if tool == "agy" and (web_off or guard):
         return "agy has no hooks and no switch for its web access"
     if tool == "codex" and guard:

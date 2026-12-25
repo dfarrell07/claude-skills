@@ -489,13 +489,17 @@ def free_at(target, now):
     ends += [x["until"] for x in leases_active(target)]
     if not ends:
         return None
-    allowed = 1
+    allowed, room = 1, None
     if b.TARGETS[target].shared and len(ends) > 1:  # in a lapse more than one may hold it: by its last reading
         (row,) = b.rows([target], now)
-        allowed = slots_allowed(row["why"]) if row["verdict"] in ("ok", "spare", "stale") else 1
+        if row["verdict"] in ("ok", "spare", "stale"):
+            allowed, room = slots_allowed(row["why"]), lapse_minutes(row["why"]) if row["why"].startswith("shared lapse") else None
     stamp = now.timestamp()
     ends = sorted(x if stamp < x < stamp + 86400 else float("inf") for x in ends)  # (nan compares false: unknown too)
-    end = ends[max(0, len(ends) - allowed)]
+    k = max(0, len(ends) - allowed)
+    while k < len(ends) - 1 and room is not None and room - sum(x - ends[k] for x in ends[k:]) / 60 < LAPSE_MIN_RUN:
+        k += 1  # a slot is free then, but the runs still going may spend the window it needs (lapse_cut): wait for one more
+    end = ends[k]
     return None if end == float("inf") else end
 
 
@@ -503,6 +507,13 @@ def busy_text(target, now):
     """Why a held account is skipped: the one wording `run`, `where` and `tokens` all print."""
     end = free_at(target, now)
     return "busy with another delegated run" + (f" (free by {datetime.fromtimestamp(end, timezone.utc):%H:%M}Z at the latest)" if end else "")
+
+
+def lapse_refusal(target, why, now):
+    """Why a run may not start in this lapse, or None: said as busy, with the time, where only the runs already going keep it out."""
+    short = lapse_cut(target, why, now)[1]
+    waits = short and not lapse_cut(target, why, now, 0)[1]
+    return f"{busy_text(target, now)}: {short}" if waits else short
 
 
 def slots_busy(target, now):
@@ -585,6 +596,10 @@ def steer(targets, notes, now, group, diverse, exclude_agy, write, guessed, effo
                 why = instead.split(". Use")[0].removeprefix("not started: ")
                 targets, notes, instead = other, notes + [f"{why}; using {', '.join(other)} instead"] + more, None
     return targets, notes, instead
+
+
+SPILL_NONE = ("spill: no other account of another person has room either (a run that names no --target may still find one "
+              "of your own)")
 
 
 def spill_pick(group, now, exclude_agy, guessed, effort, kind, refused):
@@ -774,9 +789,8 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         if t not in checked:  # a held account is skipped, not failed later
             checked[t] = ((False, busy_text(t, now)) if slots_busy(t, now)
                           else shared_ok(t, now) if b.TARGETS[t].shared else (True, ""))
-            if checked[t][0] and (short := lapse_cut(t, checked[t][1], now)[1]):
-                waits = not lapse_cut(t, checked[t][1], now, 0)[1]  # it is only the runs already going
-                checked[t] = (False, f"{busy_text(t, now)}: {short}" if waits else short)
+            if checked[t][0] and (short := lapse_refusal(t, checked[t][1], now)):
+                checked[t] = (False, short)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
         return checked[t][0]
@@ -1067,7 +1081,19 @@ def builtin_fallback(now=None):
     if why:
         return (f"{why}, so built-in subagents are off too (only haiku lookups): do the smallest part yourself, "
                 "defer the rest and tell the user")
+    room = subagents_refused(now)
+    if room:
+        return (f"built-in subagents are off while your own pool is spent and delegate has room ({room}): send the work through "
+                "a plain `delegate run --kind review`, or do it yourself")
     return "use your built-in subagents (the Agent tool)"
+
+
+def subagents_refused(now=None):
+    """-> where delegate has room while the PreToolUse hook refuses this session's built-in subagents, else None: the hook's own
+    answer, so that nothing here advises what it then refuses."""
+    now = now or datetime.now(timezone.utc)
+    got = subagent_steer({"tool_name": "Agent", "tool_input": {"model": "opus"}}, now)
+    return "; ".join(nudge_parts(now)[3]) if got and got[0] == "deny" else None
 
 
 def behind_note(now, group=None, floor=None, alone=True):
@@ -1077,6 +1103,8 @@ def behind_note(now, group=None, floor=None, alone=True):
     (nudge_parts), though it is "hold" below pace 1.00. None otherwise, and when a run's group cannot use that account."""
     cli_name, own = b.caller()
     if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other or own_scarce(now):
+        return None
+    if (group or resolve_content(None)) != "open":  # as in own_instead: the hooks ask with no group, this session's own class counts
         return None
     held = [(t, got) for t in sorted(METERED_TARGETS)  # the budget is shared: name an account the phase routes to
             if b.work_routable(t, now) and (not group or t in b.group_targets(group)) and (got := b.recorded(t, now)) and got[0] in ("hold", "blocked")]
@@ -1181,6 +1209,8 @@ def cmd_run(a):
         die("give --prompt \"text\" or --prompt-file F")
     if not prompt.strip():
         die("empty prompt")
+    if not re.fullmatch(r"[1-9][0-9]*|", os.environ.get("DELEGATE_TIMEOUT", "")):  # delegate.sh refuses it too, but only after "started"
+        die(f"bad DELEGATE_TIMEOUT: {os.environ['DELEGATE_TIMEOUT']} (whole seconds, at least 1)")
     # agy has no read-only mode, and in a snapshot it runs only inside bubblewrap or sandbox-exec (delegate.sh): neither leaves it unusable.
     no_box = not a.in_place and not box_usable()
     exclude_agy = (a.in_place and not a.write) or no_box
@@ -1200,6 +1230,8 @@ def cmd_run(a):
             if exclude_agy and b.TARGETS[t].tool == "agy":
                 die("agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here; name another target" if no_box
                     else "agy cannot run read-only; drop --in-place, or add --write")
+            if not a.in_place and keychain_only(t):
+                die(f"{t} not started: {KEYCHAIN}; name another target")
             if t == b.caller()[1]:
                 die(f"{t} is this session's own account: {builtin_fallback()}")
             if b.TARGETS[t].other and a.write:
@@ -1218,7 +1250,7 @@ def cmd_run(a):
                 good, why = owner_ok(t, now)
                 refusal = why if not good else (f"not in a lapse ({why})"
                                                 if a.lapse_only and not why.startswith("shared lapse")
-                                                else lapse_cut(t, why, now)[1] if b.TARGETS[t].shared else None)
+                                                else lapse_refusal(t, why, now) if b.TARGETS[t].shared else None)
             if refusal:
                 if not a.spill:
                     die(f"{t} not started: {refusal}", 1)
@@ -1234,7 +1266,7 @@ def cmd_run(a):
             first = next(iter(spilled))
             more = spill_pick(a.group, now, exclude_agy, guessed, a.effort, a.kind, set(spilled) | unfit)
             if not more:
-                die(f"{first} not started: {spilled[first]}; spill: no other personal account has room either", 1)
+                die(f"{first} not started: {spilled[first]}; {SPILL_NONE}", 1)
             targets = [more]
             a.lapse_only = False  # the lapse rule was for the named account
             notes.append(f"spill: {', '.join(f'{t} not started ({w})' for t, w in spilled.items())}; using {more}")
@@ -1343,6 +1375,14 @@ def only_asked(path):
     return len(text) < 400 and text.endswith("?") and verdict_of(path) == "no VERDICT line"
 
 
+KEYCHAIN = "its login is in the Keychain, which the macOS box hides"
+
+
+def keychain_only(t):
+    """Whether delegate.sh refuses this account in a snapshot: on macOS the box hides the Keychain, where its login is."""
+    return sys.platform == "darwin" and b.TARGETS[t].tool == "agy" and b.TARGETS[t].account == "personal"
+
+
 def left_reason(t, own, exclude_agy, exclude_shared, no_box=False, unfit=()):
     """Why a run leaves this account out before any reading, or None: the one rule, which `left_out` asks too."""
     if t == own:
@@ -1355,8 +1395,8 @@ def left_reason(t, own, exclude_agy, exclude_shared, no_box=False, unfit=()):
         return "another person's account: not for --write or content not confirmed yours"
     if b.unmade(t):
         return f"not set up (~/{b.SHARED_HOMES[t]} missing)"
-    if sys.platform == "darwin" and b.TARGETS[t].tool == "agy" and b.TARGETS[t].account == "personal":
-        return "its login is in the Keychain, which the macOS box hides"
+    if keychain_only(t):
+        return KEYCHAIN
     return None
 
 
@@ -1458,7 +1498,7 @@ def no_target_advice(group, now=None):
         return (f"This is {group} content: delegate runs it on no other account. Handle it in this session (a built-in "
                 f"subagent runs on the same account) only if that account may hold {group} content; otherwise stop and "
                 f"tell the user.")
-    if own_scarce(now):
+    if own_scarce(now) or subagents_refused(now):
         text = builtin_fallback(now)
         return f"{text[:1].upper()}{text[1:]}.{other}"
     return f"Use your built-in subagents (the Agent tool) instead: they run on your own account, which may handle this data.{other}"
@@ -1480,7 +1520,7 @@ def decision_room(now):
     """{target: its entry} of the accounts a default run here could start on, by a reading not voided and no older than
     NUDGE_MAX_AGE: a hook never names an account a run would refuse. No request; one bwrap/sandbox-exec probe."""
     cache, stamp = b.load_cache(), now.timestamp()
-    return {t: x for t, x in decision_for(now)["accounts"].items() if x["state"] == "ok"
+    return {t: x for t, x in decide(now)[0]["accounts"].items() if x["state"] == "ok"
             and t in cache and not cache[t].get("invalid") and stamp - cache[t].get("at", 0) <= NUDGE_MAX_AGE}
 
 
@@ -1720,14 +1760,18 @@ def decision_summary(d, now, group="open"):
     return line + ("; can take a run: " + ", ".join(ok) if ok else "") + ("; busy: " + ", ".join(busy) if busy else "")
 
 
+def decide(now, kind="review"):
+    """-> (decision_for() without its summary, the content class): the hooks need no more, and the summary asks the hooks."""
+    group = resolve_content(None)
+    no_box = not box_usable()
+    return explain(group, now, exclude_agy=no_box, kind=kind, effort=kind_settings(kind, None)[1], no_box=no_box,
+                   unfit=unfit_targets(False, None, False), view=True), group
+
+
 def decision_for(now, kind="review"):
     """explain() for a default run in a snapshot, as an agent about to call `delegate run --kind review` would get it: this
     session's content class (DELEGATE_CONTENT), the kind's effort, no --write, --web or --confine."""
-    group = resolve_content(None)
-    effort = kind_settings(kind, None)[1]
-    no_box = not box_usable()
-    d = explain(group, now, exclude_agy=no_box, kind=kind, effort=effort, no_box=no_box,
-                unfit=unfit_targets(False, None, False), view=True)
+    d, group = decide(now, kind)
     d["summary"] = decision_summary(d, now, group)
     return d
 
@@ -1744,9 +1788,14 @@ def where_lines(now):
     if own_scarce(now):
         out.append("Your own week is nearly spent: built-in subagents are refused (haiku lookups excepted); "
                    "delegate takes the work, and what it cannot take is done in small parts or deferred.")
+    elif subagents_refused(now):
+        out.append("Your own pool is spent: built-in subagents are refused (haiku lookups excepted) while delegate has room, "
+                   "so send the work through delegate.")
     else:
-        out.append("Built-in subagents share your account and model: use them for small work, work that needs your "
-                   "context, or when delegate has no target; delegate for other model families or to spare your quota.")
+        out.append("Built-in subagents share your account and model: use them for small work"
+                   + (", work that needs your context, or when delegate has no target" if resolve_content(None) == "open"
+                      else " or work that needs your context, only if that account may hold this content")
+                   + "; delegate for other model families or to spare your quota.")
     return out
 
 
@@ -2018,6 +2067,8 @@ def run_retrying(rundir, i, target, plan):
                                    kind=plan.get("kind"))
         except Exception:  # choosing again must not hide the first failure
             return res
+        if not more and spill:  # only other people's accounts were looked at: the user's own may still have room
+            return {**res, "hint": SPILL_NONE}
         if not more or own_instead(more[0], now, plan["group"]):
             stand_in = NO_STAND_IN if any(plan.get(k) for k in ("web_off", "guard", "confine")) else builtin_fallback()
             return {**res, "hint": "no other usable target" + (f": {stand_in}" if plan["group"] == "open"
@@ -2383,7 +2434,7 @@ def cmd_models(argv):
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     now = datetime.now(timezone.utc)
-    targets = [t for t in b.TARGETS if b.available(t)]
+    targets = [t for t in b.TARGETS if b.available(t) and not b.unmade(t)]
     rows = mdl.matrix(targets, now.timestamp())
     state = mdl.load()
     if a.json:
@@ -2470,7 +2521,7 @@ def cmd_lease(argv):
     allowed = 1  # more only in a lapse, while other holds are already there to be counted against its 5h room
     if holding(target):
         good, why = shared_ok(target, now)
-        allowed = slots_allowed(why) if good else 1
+        allowed = slots_allowed(why) if good and not lapse_cut(target, why, now)[1] else 1
     lid = f"{int(time.time())}-{os.urandom(3).hex()}"
     won = []
 
@@ -2519,7 +2570,10 @@ def cmd_pick(argv):
     now = datetime.now(timezone.utc)
     skip_other = a.own_only
     unfit = unfit_targets(a.web == "off", None, getattr(a, "confine", False))
-    tiers = [[x for x in b.here(t) if x and x not in unfit and not left_out(x, None, False, skip_other, ())
+    no_box = not box_usable()  # an agy run needs the box: `run --target` refuses it without one
+    if a.kind == "audit":  # and an audit on an account whose quota is spent
+        unfit = unfit | {t for t in b.TARGETS if mdl.quota_spent(t, tier="top")}
+    tiers = [[x for x in b.here(t) if x and x not in unfit and not left_out(x, None, no_box, skip_other, ())
               and (not a.family or a.family in (b.TARGETS[x].tool, pair_of(x)))] for t in b.group_tiers(group)]
     anchor_here = any(b.ANCHOR in t for t in tiers)  # never asked for filler, and not even read unless a baseline needs it
     tiers = [[x for x in t if x != b.ANCHOR] for t in tiers]
@@ -2699,6 +2753,11 @@ def cmd_advice(argv):
     targets = b.here(b.group_targets(resolve_content(content)))
     got = b.rows(targets, now)
     out = [account_advice(r, now) for r in got]
+    own, no_box = b.caller()[1], not box_usable()
+    for x in out:  # `run` refuses these whatever their quota: the same rule, so no runs to start there
+        why = left_reason(x["target"], own, no_box, False, no_box)
+        if why and x["runs_now"]:
+            x.update(runs_now=0, unattended=False, long_prompts=False, reason=why)
     anchor = b.anchor_line({r["target"]: r for r in got}, now)
     out.sort(key=lambda a: (-a["runs_now"], -a["urgency"]))
     declared = []

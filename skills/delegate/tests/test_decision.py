@@ -1185,7 +1185,7 @@ class Scenes(World):
     def test_a_lapse_with_two_runs_frees_when_the_first_ends(self):
         self.only("claude:personal2")
         self.lapse("claude:personal2", 25)  # two at once by its 5h window
-        for k, secs in enumerate((300, 900)):
+        for k, secs in enumerate((300, 540)):  # (what the second may still spend then leaves room for a third)
             self.hold("claude:personal2", secs, k)
         self.assertAlmostEqual(self.decision()["accounts"]["claude:personal2"]["free_at"], time.time() + 300, delta=30)
 
@@ -1395,6 +1395,119 @@ class Scenes(World):
         mine = next(x for x in " ".join(text.split()).split("! ") if x.startswith("claude:personal2: week:"))
         self.assertIn("will lapse", mine)
         self.assertNotIn("not using it now", mine)
+
+    def test_a_subagent_is_not_sent_to_the_shared_accounts_when_only_those_have_room(self):
+        """`run` takes them, but the hook is about the user's own accounts: with none free the subagent goes ahead."""
+        self.only("claude:personal2")
+        steer, nudge = self.hooks()
+        self.assertFalse(steer, steer)
+        self.assertNotIn("claude:personal2", nudge)
+
+    # ---- the surfaces and flags agree() does not ask
+
+    def own_spent(self):
+        self.read("claude:personal", usage("claude:personal", (20, 2 * HOUR), (60, 4 * DAY)))  # its 5h window is at the floor
+
+    def test_nothing_advises_the_subagents_the_hook_refuses(self):
+        """`where`'s last line, a named refusal and a run whose flags leave the default run's account out."""
+        for case, kw in (("own", dict(target=["claude:personal"])), ("logged out", dict(target=["codex:personal"])),
+                         ("in place", dict(in_place=True))):
+            with self.subTest(case):
+                self.new()
+                self.only("agy:personal")
+                self.own_spent()
+                self.read("codex:personal", "logged out: run codex login")
+                self.assertEqual(self.hooks()[0][0], "deny")
+                self.assertNotIn("use them for small work", self.lines()[2])
+                with self.machine():
+                    code, _, text, _ = self.run_it(**kw)
+                self.assertNotEqual(code, 0)
+                self.assertNotIn("(the Agent tool)", text)
+                self.assertIn("agy:personal", text)
+
+    def test_the_session_start_line_follows_the_content_class(self):
+        for content, said in ((None, True), ("internal", False), ("personal", False)):
+            with self.subTest(content):
+                self.new()
+                self.only("claude:personal", "codex:work")
+                self.read("claude:personal", usage("claude:personal", (95, 4 * HOUR), (95, 2 * DAY)))
+                self.read("codex:work", METERED["codex:work"])
+                self.work_budget(90)
+                if content:
+                    self.env["DELEGATE_CONTENT"] = content
+                self.assertEqual("instead of codex:work" in self.hooks()[1], said)
+                self.assertEqual("when delegate has no target" in self.lines()[2], said)
+                self.assertEqual(self.decision()["targets"], ["codex:work"] if content == "internal" else [])
+
+    def test_a_named_account_the_mac_box_shuts_out_is_refused(self):
+        self.only("agy:personal")
+        self.platform = "darwin"
+        with self.machine():
+            code, _, text, _ = self.run_it(target=["agy:personal"])
+        self.assertNotEqual(code, 0)
+        self.assertIn(self.decision()["accounts"]["agy:personal"]["why"], text)
+
+    def test_advice_and_pick_name_no_account_run_refuses_outright(self):
+        for case in ("mac", "no box", "own"):
+            with self.subTest(case):
+                self.new()
+                t = "claude:personal2" if case == "own" else "agy:personal"
+                self.only(t)
+                self.read(t, usage(t, (95, 4 * HOUR), (80, 3 * DAY)))
+                if case == "own":
+                    self.lapse(t, 95)
+                    self.env["CLAUDE_CONFIG_DIR"] = f"{HOME}/.claude-per2"
+                self.platform, self.box = "darwin" if case == "mac" else "linux", case != "no box"
+                with self.machine():
+                    text = self.said(cli.cmd_advice, [])
+                    advice = json.loads(self.said(cli.cmd_advice, ["--json"]))["accounts"]
+                    pick = json.loads(self.said(cli.cmd_pick, ["--kind", "review", "--json"]))
+                self.assertEqual([x["target"] for x in advice if x["runs_now"]], [])
+                self.assertNotIn("UNATTENDED", text)
+                if case != "own":  # (a scheduler may start a session there with agent-start)
+                    self.assertEqual(pick["action"], "skip")
+
+    def test_the_time_a_lapsing_account_frees_is_one_a_run_can_start_at(self):
+        """the first of two runs ends in 2 min, but the second may still spend the window a third needs."""
+        t = "claude:personal2"
+        self.only(t)
+        self.lapse(t, 40)
+        self.hold(t, 120)
+        self.hold(t, 1080, k=1)
+        end = self.agree()[0]["accounts"][t]["free_at"]
+        self.free_slots()
+        left = time.time() + 1080 - end  # what the second still has at that time
+        if left > 0:
+            self.hold(t, left, k=1)
+        self.assertEqual(self.agree()[1], [t])
+
+    def test_a_named_refusal_says_busy_and_until_when(self):
+        t = "claude:personal2"
+        self.only(t)
+        self.lapse(t, 60)
+        self.hold(t, 1800)
+        x = self.agree()[0]["accounts"][t]
+        with self.machine():
+            text = self.run_it(target=[t])[2]
+        self.assertEqual(x["state"], "busy")
+        self.assertIn(self.norm(x["why"]), self.norm(text))
+        with self.machine():
+            self.assertEqual(self.said(cli.cmd_lease, ["acquire", t, "--ttl", "30"]), "")
+
+    def test_a_bad_time_limit_is_refused_before_a_run_is_said_to_start(self):
+        for value, code in (("30m", 2), ("0", 2), ("600", 0), ("", 0)):
+            with self.subTest(value):
+                self.new()
+                self.env["DELEGATE_TIMEOUT"] = value
+                with self.machine():
+                    self.assertEqual(self.run_it()[0], code)
+
+    def test_a_spill_does_not_call_the_callers_own_accounts_full(self):
+        self.only("codex:personal")
+        self.hold("claude:personal2", 600)
+        with self.machine():
+            text = self.run_it(target=["claude:personal2"], spill=True)[2]
+        self.assertNotIn("no other personal account has room", text)
 
     def test_a_subagent_is_not_sent_to_the_shared_accounts_when_only_those_have_room(self):
         """`run` takes them, but the hook is about the user's own accounts: with none free the subagent goes ahead."""
