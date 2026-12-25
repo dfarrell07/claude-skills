@@ -2,7 +2,8 @@
 
 A panel attacks the draft so the committee can't. Each round uses two
 independent reviewers: with the delegate skill where it is set up
-(`--group work`); otherwise two independent Agent subagents.
+(`--content personal`: the packet is personal material, so no work account
+may see it); otherwise two independent Agent subagents.
 
 ## Prompt
 
