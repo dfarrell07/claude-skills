@@ -206,7 +206,7 @@ class World(unittest.TestCase):
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 cli.cmd_run(argparse.Namespace(**{**ARGS, **kw}))
-            rundir = out.getvalue().split("\n")[0]
+            rundir = next(x for x in out.getvalue().split("\n") if x.startswith(cli.RUNS))  # (after what a wait says)
             with open(f"{rundir}/plan.json") as f:
                 plan = json.load(f)
             return 0, plan["targets"], out.getvalue(), cli.run_retrying(rundir, 1, plan["targets"][0], plan)
@@ -1493,6 +1493,121 @@ class Scenes(World):
         steer, nudge = self.hooks()
         self.assertFalse(steer, steer)
         self.assertNotIn("claude:personal2", nudge)
+
+    # ---- run --wait
+
+    def waiting(self, secs, sleep=None, **kw):
+        """`run --wait` with every sleep handed to `sleep` -> (exit code, targets, everything printed, seconds slept)."""
+        slept, clock, real = [], [0.0], time.monotonic
+
+        def nap(s):
+            slept.append(s)
+            clock[0] += s
+            if sleep:
+                sleep(len(slept))
+        with um.patch.object(cli.time, "sleep", nap), um.patch.object(cli.time, "monotonic", lambda: real() + clock[0]), self.machine():
+            code, targets, text, _ = self.run_it(wait=secs, **kw)
+        return code, targets, text, slept
+
+    def test_a_waiting_run_starts_once_the_account_is_free_and_reads_nobody_meanwhile(self):
+        for t in ("agy:personal2", "claude:personal2"):
+            with self.subTest(t):
+                self.new()
+                self.only(t)
+                held, reads = self.hold(t, 900), []
+
+                def step(n):
+                    reads.append(len(self.collected))
+                    if n == 3:
+                        held.close()
+                code, targets, text, slept = self.waiting(300, step)
+                self.assertEqual((code, targets, len(slept)), (0, [t], 3), text)
+                self.assertIn(f"waiting up to 300s for {t} (free by ", text)
+                self.assertEqual(text.count("waiting up to"), 1)
+                self.assertEqual(len(set(reads)), 1, "the owner's account is not asked while a run waits")
+
+    def test_a_waiting_run_lets_other_runs_choose_meanwhile(self):
+        self.only("agy:personal2")
+        held, got = self.hold("agy:personal2", 900), []
+
+        def step(n):
+            lock = cli.take_pool_lock(0)
+            got.append(lock is not None)
+            if lock:
+                lock.close()
+            if n == 2:
+                held.close()
+        self.assertEqual(self.waiting(300, step)[0], 0)
+        self.assertEqual(got, [True, True])
+
+    def test_of_many_waiting_runs_one_takes_the_account_that_frees(self):
+        """Real processes: the others see it announced and go on waiting, then say so."""
+        t = "agy:personal2"
+        self.supervised()
+        self.only(t)
+        held, kids = self.hold(t, 900), []
+        with self.machine(), um.patch.object(cli, "WAIT_POLL", 0.1):
+            for _ in range(4):
+                pid = os.fork()
+                if not pid:
+                    text = ""
+                    with contextlib.suppress(BaseException):
+                        text = self.start(wait=3)
+                    os._exit(0 if f"1 {t}" in text else 3 if "Waited " in text and "busy with another" in text else 9)
+                kids.append(pid)
+            time.sleep(0.8)
+            fcntl.flock(held, fcntl.LOCK_UN)  # (not only close: the children have the file too)
+            self.assertEqual(sorted(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) for pid in kids), [0, 3, 3, 3])
+
+    def test_a_run_waits_for_nothing_but_another_run(self):
+        self.only()
+        self.assertEqual(self.waiting(300)[::3], (3, []))
+        self.new()
+        self.only("agy:personal2")
+        self.hold("agy:personal2", 900)
+        code, _, text, slept = self.waiting(40)
+        self.assertEqual((code, slept), (3, [15, 15, um.ANY]), text)
+        self.assertIn("Waited 40s", text)
+        self.assertIn("retry after", text)
+        self.assertNotIn("Waited", self.waiting(0)[2])
+
+    def test_a_waiting_run_never_chooses_without_the_pick_lock(self):
+        self.only("agy:personal2")
+        held, locks = self.hold("agy:personal2", 900), iter((True, False, True))
+        real = cli.take_pool_lock
+        with um.patch.object(cli, "take_pool_lock", lambda *a: real(*a) if next(locks) else None):
+            code, targets, text, slept = self.waiting(300, lambda n: held.close())
+        self.assertEqual((code, targets, len(slept)), (0, ["agy:personal2"], 2), text)
+
+    def test_a_waiting_run_that_just_lost_the_account_does_not_give_up_on_it(self):
+        """The run that got there first is done before this one looks again: the account is free, and nobody is busy."""
+        self.only("agy:personal2")
+        held, real, picks = self.hold("agy:personal2", 900), cli.pick_for_run, []
+
+        def pick(*a, **kw):
+            if kw.get("kind") != "review" or cli.CACHE_ONLY:  # (a look's own pick)
+                return real(*a, **kw)
+            picks.append(1)
+            return ([], []) if len(picks) == 2 else real(*a, **kw)
+        with um.patch.object(cli, "pick_for_run", pick):
+            code, targets, text, slept = self.waiting(300, lambda n: held.close())
+        self.assertEqual((code, targets, len(slept)), (0, ["agy:personal2"], 2), text)
+
+    def test_a_wait_for_the_pick_lock_ends_with_the_wait(self):
+        self.only("agy:personal2")
+        held, real, asked = self.hold("agy:personal2", 900), cli.take_pool_lock, []
+
+        def take(*wait):
+            asked.extend(wait)
+            return None if wait else real()
+        with um.patch.object(cli, "take_pool_lock", take):
+            self.assertEqual(self.waiting(40, lambda n: held.close())[0], 3)
+        self.assertEqual([round(x) for x in asked], [25, 10, 1])
+
+    def test_wait_takes_seconds_and_no_named_account(self):
+        for kw in (dict(wait=-5), dict(wait=30, target=["agy:personal2"])):
+            with self.machine():
+                self.assertEqual(self.run_it(**kw)[0], 2, kw)
 
     # ---- the surfaces and flags agree() does not ask
 

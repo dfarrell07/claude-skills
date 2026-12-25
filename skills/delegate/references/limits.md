@@ -81,3 +81,4 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `TIMEOUT_LAPSE` | 1800 | 60..1800 | seconds before a run on another person's account is killed in a lapse |
 | `TIMEOUT_SHARED` | 900 | 60..900 | seconds before a run on another person's account is killed (outside a lapse) |
 | `UNUSABLE_HOLD` | 21600 | 60..172800 | seconds a run-found sign-in failure keeps an account out |
+| `WAIT_MAX` | 1800 | 0..7200 | longest `run --wait` waits for an account another run holds, in seconds |
