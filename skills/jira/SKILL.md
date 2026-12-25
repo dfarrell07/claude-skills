@@ -73,4 +73,5 @@ If a write fails, report the error; do not retry it.
   then delete that file and directory by their literal paths whether or not
   the post worked.
 
-Afterwards, say what changed and give the issue link.
+Afterwards, view the issue again. Report the change as done only if it shows
+there, whatever `acli` printed or exited with, and give the issue link.
