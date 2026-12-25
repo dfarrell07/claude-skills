@@ -170,6 +170,14 @@ def associate_work(jira, github):
     items = github_items(github)
     canonical = {pr_identity(item['url']): item['url'] for item in reversed(items) if is_pr_url(item['url'])}
     relations = {}
+    ranks = {'github_title_key': 0, 'custom_field': 1, 'github_body_key': 2}
+
+    def relate(key, relation):
+        # Several places can name one pair; the strongest says how closely the two belong together.
+        current = relations.setdefault((key, relation['url']), relation)
+        if ranks.get(relation['proof'], len(ranks)) < ranks.get(current['proof'], len(ranks)):
+            relations[key, relation['url']] = relation
+
     for issue in issues.values():
         for pr in issue.get('pr_links', []):
             # Derived links must be rebuilt from current native observations.
@@ -180,7 +188,7 @@ def associate_work(jira, github):
             relation = {**pr, 'url': url, 'sensitive': bool(pr.get('sensitive', issue['sensitive']) or issue['sensitive'])}
             if pr['url'] != url:
                 relation['source_url'] = pr['url']
-            relations.setdefault((issue['key'], url), relation)
+            relate(issue['key'], relation)
     for item in items:
         if not is_pr_url(item['url']):
             continue
@@ -195,7 +203,7 @@ def associate_work(jira, github):
                             'evidence_url': item['url'], 'sensitive': issue['sensitive']}
                 if key != source_key:
                     relation.update(source_key=source_key, jira_source_url=f'https://{site}/browse/{source_key}')
-                relations.setdefault((key, item['url']), relation)
+                relate(key, relation)
     for comment in github_reference_comments(github):
         url = canonical.get(pr_identity(comment['item_url']))
         if url is None:
@@ -208,7 +216,7 @@ def associate_work(jira, github):
                             'sensitive': issue['sensitive']}
                 if key != source_key:
                     relation.update(source_key=source_key, jira_source_url=f'https://{site}/browse/{source_key}')
-                relations.setdefault((key, url), relation)
+                relate(key, relation)
     # The same PR may have several observed snapshots. Attach the same linked
     # ticket context to each while leaving original fields and states intact.
     for item in items:

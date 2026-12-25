@@ -9,6 +9,7 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from candidates import candidates, note  # noqa: E402
+from work_links import associate_work  # noqa: E402
 
 URL = 'https://github.com/org/repo/pull/7'
 OTHER = 'https://github.com/org/repo/pull/8'
@@ -336,6 +337,37 @@ class CandidatesTest(unittest.TestCase):
         digest = candidates(data)
         self.assertIn('### epic SEC-1 (title not checked): 1 items', digest)
         self.assertNotIn('Embargoed', digest)
+
+    def test_quarter_files_a_pr_under_the_ticket_it_is_for(self):
+        def heading(title, body='', fields=None):
+            data = capture()
+            data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
+            data['github']['prs'][0].update(title=title, body=body)
+            data['jira'] = {'metadata': {'status': 'ok', 'site': 'jira.example.test'}, 'activity': [], 'issues': [
+                {'key': key, 'url': f'https://jira.example.test/browse/{key}', 'title': f'About {key}', 'status': 'Done',
+                 'sensitive': False, 'roles': [], 'review_links': [],
+                 'pr_links': [{'url': URL, 'proof': proof, 'evidence_url': '', 'sensitive': False}
+                              for proof in (fields or {}).get(key, [])]}
+                for key in ('ACM-12', 'NET-900')]}
+            associate_work(data['jira'], data['github'])
+            digest = candidates(data)
+            return [line.split(' "')[0] for line in digest.splitlines() if line.startswith('### ticket')]
+
+        self.assertEqual(heading('NET-900: Fix failover', 'Follow-up to ACM-12.'), ['### ticket NET-900'])
+        self.assertEqual(heading('Fix failover', 'For NET-900.', {'ACM-12': ['comment']}), ['### ticket NET-900'])
+        self.assertEqual(heading('Fix failover', 'Like ACM-12.', {'NET-900': ['custom_field']}), ['### ticket NET-900'])
+        self.assertEqual(heading('Fix failover', '', {'ACM-12': ['comment']}), ['### ticket ACM-12'])
+        # Of two tickets named alike, the first named is the one it is for, whatever the alphabet says.
+        self.assertEqual(heading('Fix failover', 'Fixes NET-900. Similar to ACM-12.'), ['### ticket NET-900'])
+        self.assertEqual(heading('Fix failover', 'Fixes ACM-12. Similar to NET-900.'), ['### ticket ACM-12'])
+        self.assertEqual(heading('NET-900: Undo ACM-12', 'ACM-12 broke failover.'), ['### ticket NET-900'])
+        self.assertEqual(heading('Fix failover', 'https://jira.example.test/browse/NET-900, like ACM-12'),
+                         ['### ticket NET-900'])
+        # A comment that also links the PR does not weaken what the description or the PR field says.
+        self.assertEqual(heading('Fix failover', 'Fixes ACM-12. Similar to NET-900.', {'ACM-12': ['comment']}),
+                         ['### ticket ACM-12'])
+        self.assertEqual(heading('Fix failover', 'Similar to NET-900.', {'ACM-12': ['comment', 'custom_field']}),
+                         ['### ticket ACM-12'])
 
     def test_digest_shows_summaries_notes_and_true_pr_states(self):
         data = capture()
