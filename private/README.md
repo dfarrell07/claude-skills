@@ -45,7 +45,8 @@ guarantees:
   resolve it, run `make private-open NAME=<name> DIR=<new dir>` to get the
   other version; that only looks, and changes nothing about what this
   computer syncs. Merge by hand into your directory, then run `make
-  private-seal NAME=<name> FORCE=1`.
+  private-seal NAME=<name> FORCE=1`. If the pushed archive changed meanwhile,
+  that says so once instead of replacing it: open and merge again.
 - `open` with `FORCE=1` sets the old directory aside as
   `<dir>.replaced-<time>`. So does any open that finds the directory changed
   during the YubiKey touch, or a branch rewritten by `squash`. Nothing is

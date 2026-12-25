@@ -176,6 +176,36 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(len(aside), 1)
         self.assertEqual((aside[0] / 'a.md').read_text(), 'unsealed\n')
 
+    def test_forced_seal_after_a_merge_never_drops_a_third_computers_push(self):
+        # a and b conflict; while b merges a's version, c opens it, edits it and pushes.
+        git('clone', '-q', str(self.tmp / 'remote.git'), str(self.tmp / 'c'), cwd=self.tmp)
+        self.home['c'] = self.tmp / 'home-c'
+        self.store['c'] = self.home['c'] / 'demo'
+        for computer in 'abc':
+            self.ok(computer, 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('a edit\n')
+        (self.store['b'] / 'b.md').write_text('b edit\n')
+        self.ok('a', 'sync', 'demo')
+        self.assertIn('both changed', self.refused('b', 'sync', 'demo'))
+        self.ok('b', 'open', 'demo', str(self.tmp / 'theirs'))
+        self.ok('c', 'sync', 'demo')
+        (self.store['c'] / 'c.md').write_text('c edit\n')
+        self.ok('c', 'sync', 'demo')
+        (self.store['b'] / 'a.md').write_text('a edit\n')
+        self.assertIn('archive changed since you opened it', self.refused('b', 'seal', 'demo', '--force'))
+        self.ok('b', 'open', 'demo', str(self.tmp / 'theirs2'))
+        self.assertEqual((self.tmp / 'theirs2' / 'c.md').read_text(), 'c edit\n')
+        (self.store['b'] / 'c.md').write_text('c edit\n')
+        self.ok('b', 'seal', 'demo', '--force')
+        self.ok('c', 'sync', 'demo')
+        self.assertEqual({p.name for p in self.store['c'].glob('*.md')}, {'a.md', 'b.md', 'c.md'})
+        self.ok('c', 'open', 'demo', str(self.tmp / 'look'))
+        (self.store['b'] / 'b.md').write_text('b again\n')
+        self.ok('b', 'sync', 'demo')
+        (self.store['c'] / 'c.md').write_text('c wins\n')
+        self.refused('c', 'seal', 'demo', '--force')
+        self.assertIn('sealed and pushed', self.ok('c', 'seal', 'demo', '--force'))  # said once, then your call
+
     def on_age(self, mode, script):
         """An environment where age --encrypt/--decrypt first runs a shell script, as if while it waits."""
         shim = self.tmp / 'shim'
