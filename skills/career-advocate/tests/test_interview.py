@@ -470,6 +470,16 @@ class InterviewTest(unittest.TestCase):
         question['folded'] = question['answer']
         self.assertNotIn('## Answered', interview.render(state, level))
 
+    def test_a_long_answer_stays_in_its_list_item(self):
+        level = interview.criteria(LEVEL)
+        state = {}
+        interview.update(state, interview.wanted(level, {}))
+        state['questions'][0]['answer'] = 'Two people:\n\n## Skills\n- Ana, look up: her team'
+        state['questions'][1]['answer'] = 'Two teams:\n- Alpha'
+        rendered = interview.render(state, level)
+        self.assertIn('Two people:\n\n  ## Skills\n  - Ana, look up: her team\n', rendered)
+        self.assertIn('**Answer:** Two teams:\n  - Alpha\n', rendered)
+
     def test_answers_retired_by_a_changed_draft_stay_listed_until_folded(self):
         level = interview.criteria(LEVEL)
         text = draft(r1='meets', r2='exceeds').replace(

@@ -421,7 +421,8 @@ def render(state, level):
         for question in sorted(questions, key=lambda q: (
                 min(order.get(key, len(order)) for key in q['items']), q['id'])):
             names = ', '.join(label(question, key) for key in question['items'])
-            lines += [f'- **{names}** ({question["id"]}): {field(question)}']
+            text = re.sub(r'\n(?=[^\n])', '\n  ', field(question))  # keep it in its list item
+            lines += [f'- **{names}** ({question["id"]}): {text}']
         lines.append('')
     answered = sum(1 for q in state['questions'] if q.get('answer'))
     retired = sum(1 for q in state['questions'] if q['status'] == 'retired')
