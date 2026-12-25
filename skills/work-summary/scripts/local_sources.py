@@ -7,7 +7,7 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 
-from evidence import GIT_ENV, HASH, REPO, UTC, command, git, iso, require
+from evidence import GIT_ENV, HASH, REPO, UTC, command, git, iso, require, timestamp
 
 
 PRUNED = {'.git', 'node_modules', 'vendor', '__pycache__', '.pytest_cache', '.venv', 'venv', 'go-cache'}
@@ -38,7 +38,7 @@ def remote_info(name, url, host):
             'kind': 'github' if hostname == host and project is not None and REPO.fullmatch(path) else 'other'}
 
 
-def log_records(repo, tips, start=None, end=None, no_walk=False):
+def log_records(repo, tips, start=None, no_walk=False):
     if not tips:
         return []
     args = ['log', '--stdin', '--fixed-strings', '--no-use-mailmap', '--no-show-signature',
@@ -47,8 +47,6 @@ def log_records(repo, tips, start=None, end=None, no_walk=False):
         args.append('--no-walk=unsorted')
     if start:
         args.append('--since-as-filter=' + iso(start))
-    if end:
-        args.append('--until=' + iso(end))
     # Old commits can hold names or subjects that are not valid UTF-8 and that Git prints as they
     # are: one such commit, by anyone, must not cost the repository's other commits.
     raw = subprocess.run(['git', '--no-optional-locks', '-C', str(repo), *args], capture_output=True, check=True,
@@ -116,7 +114,8 @@ def foreign_owned(path):
         return False
 
 
-def collect_local(roots, start, end, warn, api=None, identity=None, author_emails=()):
+def collect_local(roots, start, end, warn, api=None, identity=None, author_emails=(), own_repos=()):
+    """own_repos: repositories on the GitHub host where the user has a pull request in the window."""
     identity = identity or {}
     host = os.environ.get('GH_HOST', 'github.com').lower()
     entries, inspected, queue = {}, set(), []
@@ -327,7 +326,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
         login = identity['login']
         for email in ([f"{identity['id']}+{login}@users.noreply.github.com"] if host == 'github.com' and isinstance(identity.get('id'), int) else []):
             aliases[email] = {'email': email, 'source': 'authenticated_github_noreply'}
-    records, tip_records, skipped = {}, {}, 0
+    records, tip_records, skipped, cut_short, whole = {}, {}, 0, [], set()
     for entry in entries.values():
         entry['identities'] = sorted(entry['identities'])
         entry['paths'] = sorted(entry['paths'])
@@ -371,7 +370,9 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
                         if direction not in record['directions']:
                             record['directions'].append(direction)
                 entry['remotes'].extend(routing.values())
-            recent_records = log_records(entry['path'], entry['tips'], start, end)
+            recent_records = log_records(entry['path'], entry['tips'], start)
+            since_start = {record['hash'] for record in recent_records}
+            recent_records = [record for record in recent_records if timestamp(record['committed_at']) <= end]
             heads = sorted({ref['hash'] if ref['object_type'] == 'commit' else ref['peeled_hash']
                             for ref in entry['refs']
                             if ref['object_type'] == 'commit' or ref['peeled_type'] == 'commit'}
@@ -380,6 +381,13 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
                               and isinstance(tree['head'], str) and HASH.fullmatch(tree['head'])})
             tip_records[entry['path']] = log_records(entry['path'], heads, no_walk=True)
             records[entry['path']] = recent_records
+            shallow = Path(entry['common_dir']) / 'shallow'
+            # A boundary commit's parents were never fetched; if it is not older than the window, work in it may be cut off.
+            boundary = since_start & set(shallow.read_text(encoding='ascii').split()) if shallow.is_file() else set()
+            if boundary:
+                cut_short.append((entry, boundary))
+            else:
+                whole |= since_start
             entry['status'] = 'ok'
         except (subprocess.SubprocessError, OSError, ValueError, OverflowError):
             skipped += 1
@@ -434,6 +442,20 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
     if uncredited:
         warn(f'{len(uncredited)} commit(s) in the window carry your name under an address that is neither configured there '
              f'nor confirmed as yours by GitHub, so they are left out (first in {next(iter(uncredited.values()))}).')
+
+    def projects(entry):
+        return {(remote['host'], remote['repo'].casefold()) for remote in entry['remotes'] if remote['repo']}
+
+    # A shallow clone of any busy repository is cut inside the window. It counts where the user is known to work, by a
+    # commit in it or in another clone of its remote, or by a pull request, unless another clone holds what is cut off.
+    # Work that only the missing commits show (pushed without a pull request, never in another clone) goes undetected.
+    worked = {(host, repo.casefold()) for repo in own_repos}.union(
+        *(projects(entry) for entry in entries.values() if entry['path'] in commits))
+    cut_short = [entry['path'] for entry, boundary in cut_short
+                 if not boundary <= whole and (entry['path'] in commits or projects(entry) & worked)]
+    if cut_short:
+        warn(f'{len(cut_short)} shallow clone(s) of repositories you work in are cut inside or after the window '
+             f'(first: {cut_short[0]}); earlier work there may be missing.')
     return {'metadata': {'repos_searched': len(entries), 'repos_skipped': skipped, 'repos_with_commits': len(commits),
                          'scan_roots': [str(root.absolute()) for root in scan_roots], 'scan_exclusions': sorted(set(exclusions)),
                          'scan_unreadable': sorted(set(unreadable)),
