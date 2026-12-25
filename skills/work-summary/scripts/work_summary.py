@@ -203,6 +203,13 @@ def validate(data):
             and isinstance(analysis.get("in_progress"), list),
             'Invalid analysis: expected {"themes": [...], "in_progress": [...]}')
 
+    def known_fields(node, fields):
+        # A misspelled field would otherwise drop its topics, citations or links without a word.
+        unknown = sorted(set(node) - set(fields.split())) if isinstance(node, dict) else []
+        require(not unknown, f"Unknown field {', '.join(map(repr, unknown))}; expected only: {fields}")
+
+    known_fields(analysis, "themes in_progress")
+
     def reference(item):
         require(isinstance(item, dict), "Invalid analysis citation")
         require(integer(item.get("number"), 1) and isinstance(item.get("url"), str), "Invalid analysis citation identity")
@@ -219,6 +226,7 @@ def validate(data):
             raise ValueError(f"Theme {name!r}: {error}") from error
 
     def check_theme(theme):
+        known_fields(theme, "name description items jira commits merge_requests links subtopics")
         if isinstance(theme, dict):
             theme.setdefault("items", [])
         require(isinstance(theme, dict) and all(isinstance(theme.get(key), str) and theme[key].strip()
@@ -257,6 +265,7 @@ def validate(data):
     for theme in analysis["themes"]:
         theme_node(theme)
     for item in analysis["in_progress"]:
+        known_fields(item, "name description repo number key url links")
         require(isinstance(item, dict) and isinstance(item.get("description"), str) and item["description"].strip(),
                 "Invalid in-progress item")
         if "key" in item:
