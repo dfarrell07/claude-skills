@@ -502,7 +502,8 @@ print(json.dumps({"total_count": total, "incomplete_results": mode == "incomplet
                 if direction == "own-away":
                     mapping = "Mapped <canonical@example.test> <me@example.test>\n"
                 else:
-                    self.git(repo, "-c", "user.email=other@example.test", "commit", "--allow-empty", "-qm", "Other work")
+                    self.git(repo, "-c", "user.name=Other", "-c", "user.email=other@example.test",
+                             "commit", "--allow-empty", "-qm", "Other work")
                     mapping = "Mapped <me@example.test> <other@example.test>\n"
                 (repo / ".mailmap").write_text(mapping)
                 data = self.capture(repo)
