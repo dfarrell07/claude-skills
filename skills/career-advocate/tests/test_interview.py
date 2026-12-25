@@ -828,6 +828,7 @@ class InterviewTest(unittest.TestCase):
             self.assertIn('## Stretch', text)
             self.assertIn('Responsibilities/1 Mentoring', text)
             self.assertEqual(text.count(interview.SOURCE), 1)
+            self.assertIn('The next run rewrites this file', text)
 
 
 if __name__ == '__main__':
