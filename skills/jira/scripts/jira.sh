@@ -33,7 +33,7 @@ cmd_search() {
     --json --limit 25
 }
 
-VIEW_FIELDS='summary,status,assignee,reporter,priority,issuetype,description,comment,labels,components,fixVersions,issuelinks,updated,created,resolution'
+VIEW_FIELDS='summary,status,assignee,reporter,priority,issuetype,description,comment,labels,components,fixVersions,issuelinks,updated,created,resolution,security'
 
 cmd_view() {
   local key="$1"
@@ -51,14 +51,14 @@ cmd_view() {
   labels=$(printf '%s\n' "$output" | jq -r '
     if (.fields.labels | type) != "array" then "unknown"
     elif ([.fields.labels[]? | select(test("^CVE-"))] | length > 0) and .fields.resolution == null then "cve"
-    elif [.fields.labels[]? | select(test("^Security"))] | length > 0 then "security"
+    elif ([.fields.labels[]? | select(test("^Security"))] | length > 0) or .fields.security != null then "security"
     else "none" end' 2> /dev/null) || labels=unknown
   case "$labels" in
     cve)
       echo "WARNING: Unresolved CVE — this issue may be under embargo. Do not share details externally." >&2
       ;;
     security)
-      echo "WARNING: This issue has security labels. Data may be restricted — review before sharing." >&2
+      echo "WARNING: This issue has security labels or a security level. Data may be restricted — review before sharing." >&2
       ;;
     none)
       ;;
