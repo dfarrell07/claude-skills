@@ -429,7 +429,8 @@ class Digest:
         for item in gitlab.get('items', []):
             native = item['source']
             authored = (item['host'], (native.get('author') or {}).get('id')) in principals
-            what = [verb for field, verb in (('created_at', 'opened'), ('merged_at', 'was merged'))
+            what = [verb for field, verb in (('created_at', 'opened'), ('merged_at', 'was merged'),
+                                             ('closed_at', 'was closed unmerged'))
                     if authored and self.in_window(native.get(field))]
             if what:
                 lines.append(f"- {item['url']} \"{text(native.get('title', ''))}\": {', '.join(what)}")
