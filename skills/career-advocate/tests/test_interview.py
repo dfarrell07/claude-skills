@@ -391,6 +391,17 @@ class InterviewTest(unittest.TestCase):
         self.assertTrue(any('find a user.' in q for q in widgets))
         self.assertTrue(any('get the adoption numbers.' in q for q in widgets))
 
+    def test_a_step_about_interviews_is_asked(self):
+        level = interview.criteria(LEVEL)
+        text = draft(r2='exceeds').replace(
+            '- Rating', 'Next step: interviews you led and who was hired.\n- Rating')
+        asked = texts(interview.wanted(level, *interview.ratings(text)), ['Responsibilities/2'])
+        self.assertEqual(len(asked), 1)
+        self.assertIn('interviews you led and who was hired.', asked[0])
+        text = draft(r2='not yet shown').replace('- Rating', 'Next step: interview.\n- Rating')
+        asked = texts(interview.wanted(level, *interview.ratings(text)), ['Responsibilities/2'])
+        self.assertIn('Describe one or two times', asked[0])
+
     def test_abbreviations_do_not_end_a_claim(self):
         for claim in ('Shipped v2 in Mar. 2024 for three teams',
                       'Paired with Dr. Lee on the scheduler rewrite'):
