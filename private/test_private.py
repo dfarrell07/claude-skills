@@ -262,6 +262,78 @@ class Lifecycle(unittest.TestCase):
         self.ok('b', 'sync', 'demo')
         self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
 
+    def test_an_interrupted_open_says_where_the_previous_directory_is(self):
+        git('init', '-q', cwd=self.store['a'])
+        (self.store['a'] / '.gitignore').write_text('raw/\n')
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (self.store['b'] / 'raw').mkdir()
+        (self.store['b'] / 'raw' / 'mine.json').write_text('b only')
+        (self.store['a'] / 'a.md').write_text('newer\n')
+        self.ok('a', 'sync', 'demo')
+        # killed when the new copy is in place and the ignored files are about to move into it
+        def kill(*command):
+            killed = run(sys.executable, '-c', 'import os, signal, sys\n'
+                         f'sys.path.insert(0, {str(self.tmp / "b" / "private")!r})\nimport private\n'
+                         'private.carry_unselected = lambda *a: os.kill(os.getpid(), signal.SIGKILL)\n'
+                         f'private.main({[*command, "-i", str(self.keys[0])]!r})\n',
+                         env=dict(os.environ, XDG_DATA_HOME=str(self.home['b'])))
+            self.assertEqual(killed.returncode, -9, killed.stderr)
+
+        kill('sync', 'demo')
+        aside = next(p for p in self.home['b'].iterdir() if '.replaced-' in p.name)
+        self.assertEqual((aside / 'raw' / 'mine.json').read_text(), 'b only')
+        left = f'left the previous {self.store["b"]} at {aside}: it may hold edits that were never sealed'
+        self.assertIn('demo: up to date', self.ok('b', 'status'))
+        for command in (('status',), ('sync', 'demo'), ('status',)):
+            self.assertIn(left, self.ok('b', *command))
+        (self.store['b'] / 'a.md').write_text('edited after the kill\n')
+        self.assertIn('sealed and pushed', self.ok('b', 'sync', 'demo'))  # no conflict with the opened archive
+        self.ok('a', 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('newest\n')
+        self.ok('a', 'sync', 'demo')
+        self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
+        self.assertIn(left, self.ok('b', 'status'))  # a later open keeps the note
+        shutil.rmtree(aside)
+        look = self.tmp / 'look'
+        self.ok('b', 'open', 'demo', str(look))
+        (look / 'a.md').write_text('edited while looking\n')
+        kill('open', 'demo', str(look), '--force')
+        aside = next(p for p in self.tmp.iterdir() if '.replaced-' in p.name)
+        self.assertIn(f'left the previous {look} at {aside}', self.ok('b', 'status'))
+        self.assertIn(f'Compare it with {look}, keep', self.ok('b', 'status'))
+        shutil.rmtree(aside)
+        self.assertNotIn('interrupted', self.ok('b', 'status'))
+
+    def test_nothing_is_sealed_while_the_directory_is_still_moved_aside(self):
+        # killed between setting the old directory aside and putting the new copy in place; a skill then writes again
+        self.ok('a', 'sync', 'demo')
+        store = self.store['a']
+        (store / 'draft.md').write_text('never sealed\n')
+        killed = run(sys.executable, '-c', 'import os, signal, sys\n'
+                     f'sys.path.insert(0, {str(self.tmp / "a" / "private")!r})\nimport private\n'
+                     'rename = os.rename\n'
+                     'os.rename = lambda *a: (rename(*a), os.kill(os.getpid(), signal.SIGKILL))\n'
+                     f'private.main(["open", "demo", "--force", "-i", {str(self.keys[0])!r}])\n',
+                     env=dict(os.environ, XDG_DATA_HOME=str(self.home['a'])))
+        self.assertEqual(killed.returncode, -9, killed.stderr)
+        self.assertFalse(store.exists())
+        aside = next(p for p in self.home['a'].iterdir() if '.replaced-' in p.name)
+        store.mkdir()
+        (store / 'journal.md').write_text('all there is now\n')
+        unfinished = next(p for p in self.home['a'].iterdir() if p.name.startswith('.demo.'))
+        for command in (('sync', 'demo'), ('seal', 'demo'), ('seal', 'demo', '--force')):
+            self.assertIn(f'moved {store} to {aside}', self.refused('a', *command))
+        shutil.rmtree(unfinished)  # as status says to: the older directory still counts
+        self.assertIn(f'moved {store} to {aside}', self.refused('a', 'sync', 'demo'))
+        shutil.rmtree(store)
+        self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
+        self.assertIn(f'left the previous {store} at {aside}', self.ok('a', 'status'))
+        (store / 'b.md').write_text('more\n')
+        self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo'))  # a whole copy is in place again
+        shutil.rmtree(aside)
+        self.assertNotIn('interrupted', self.ok('a', 'status'))
+
     def on_age(self, mode, script):
         """An environment where age --encrypt/--decrypt first runs a shell script, as if while it waits."""
         shim = self.tmp / 'shim'

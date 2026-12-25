@@ -51,6 +51,11 @@ guarantees:
   `<dir>.replaced-<time>`. So does any open that finds the directory changed
   during the YubiKey touch, or a branch rewritten by `squash`. Nothing is
   deleted unless it matches a version still on the branch.
+- After an `open` or `sync` that was interrupted (Ctrl-C, a crash) while it
+  replaced the directory, `status` and `sync` name what it left behind until
+  you delete it. That may be the only copy of edits that were never sealed and
+  of ignored files, so compare before you delete. If the new copy was not in
+  place yet, nothing is sealed until you do.
 - Plaintext never opens where a git repository would track it.
 - A rejected push changes nothing, and says what to run again.
 

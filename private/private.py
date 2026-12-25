@@ -238,15 +238,39 @@ def load_state(name):
 def save_state(name, archive, folder, manifest, pushing=None):
     """Remember the archive this computer last sealed or opened; pushing: one about to be pushed, as blob id."""
     path = state_file(name)
-    path.parent.mkdir(mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent)
-    with os.fdopen(fd, 'w') as stream:
-        json.dump({'archive': archive, 'blob': pushing or archives().get(name), 'dir': str(folder),
-                   'manifest': manifest}, stream)
-    os.replace(tmp, path.with_suffix('.pushing') if pushing else path)
+    write_whole(path.with_suffix('.pushing') if pushing else path, json.dumps({
+        'archive': archive, 'blob': pushing or archives().get(name), 'dir': str(folder), 'manifest': manifest}))
     if not pushing:
         path.with_suffix('.pushing').unlink(missing_ok=True)
         looked_file(name).unlink(missing_ok=True)
+
+
+def write_whole(path, text):
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    with os.fdopen(fd, 'w') as stream:
+        stream.write(text)
+    os.replace(tmp, path)
+
+
+def leftovers(name):
+    """[left behind, directory being opened, whether that is whole again] for each copy that an interrupted open
+    of NAME was still using."""
+    path = state_file(name).with_suffix('.opening')
+    return [e for e in (json.loads(path.read_text()) if path.is_file() else []) if os.path.lexists(e[0])]
+
+
+def note_leftovers(name, entries):
+    write_whole(state_file(name).with_suffix('.opening'), json.dumps(entries))
+
+
+def refuse_moved_aside(name, folder):
+    """Refuse to seal what appeared in folder after an open set it aside and was killed: it is not the whole."""
+    for path, opened, whole in leftovers(name):
+        if opened == str(folder) and not whole and '.replaced-' in Path(path).name:
+            raise Refused(f'an interrupted open moved {folder} to {path} and stopped before the new copy was in place, '
+                          f'so {folder} may hold only what was written since: move back what you need, delete the '
+                          f'moved copy and repeat this command')
 
 
 def looked_file(name):
@@ -576,6 +600,7 @@ def _seal(name, folder=None, force=False, identity=None):
     pushed_recipients(recipients)
     holds_a_recipient(recipients, identity)
     folder, current = resolve_dir(name, folder, state), read_archive(name)
+    refuse_moved_aside(name, folder)
     if not folder.is_dir() or folder.is_symlink() or is_empty(folder):
         raise Refused(f'{folder}: not a directory with data in it')
     switching = bool(state.get('dir')) and str(folder) != state['dir']
@@ -629,15 +654,17 @@ def _open(name, folder=None, force=False, identity=None, adopt=False):
     manifest = verify_tar(data)
     folder.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(dir=folder.parent, prefix=f'.{folder.name}.'))
-    aside = None
+    aside, earlier = None, leftovers(name)
+    previous = folder.with_name(f'{folder.name}.replaced-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}')
     try:
+        note_leftovers(name, [*earlier, *([str(p), str(folder), False] for p in (staging, previous))])
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
             tar.extractall(staging, filter='data')
         if manifest_of(staging / 'data') != manifest:
             raise Refused('extracted files differ from the manifest')
         os.chmod(staging / 'data', 0o700)
         if os.path.lexists(folder):
-            aside = folder.with_name(f'{folder.name}.replaced-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}')
+            aside = previous
             os.rename(folder, aside)
         try:
             os.rename(staging / 'data', folder)
@@ -645,8 +672,12 @@ def _open(name, folder=None, force=False, identity=None, adopt=False):
             if aside:
                 os.rename(aside, folder)
             raise
+        earlier = [[path, opened, whole or opened == str(folder)] for path, opened, whole in earlier]
+        note_leftovers(name, [*earlier, *([str(p), str(folder), True] for p in (staging, previous))])
     finally:
         shutil.rmtree(staging)  # holds no user files: they move only after the swap
+    if synced:
+        save_state(name, sha256(cipher), folder, manifest)
     if aside:
         reasons = []
         if force and local is not None:
@@ -668,12 +699,10 @@ def _open(name, folder=None, force=False, identity=None, adopt=False):
             shutil.rmtree(aside)  # it matched the archive this computer last sealed or opened, still in history
     if (folder / '.git').is_dir() and not (folder / '.git' / 'config').exists():
         (folder / '.git' / 'config').write_text(MINIMAL_CONFIG)
-    if synced:
-        save_state(name, sha256(cipher), folder, manifest)
+    note_leftovers(name, earlier)
     report('opened', name, folder, cipher, manifest)
     if not synced:
-        looked_file(name).parent.mkdir(mode=0o700, exist_ok=True)
-        looked_file(name).write_text(sha256(cipher))
+        write_whole(looked_file(name), sha256(cipher))
         print(f'  this computer still syncs {name} with {state.get("dir") or resolve_dir(name, None, {})}')
 
 
@@ -681,6 +710,11 @@ def assess(name, folder=None):
     """(folder, state, cipher, local, pulled, edited) for NAME on this computer."""
     state, cipher = load_state(name), read_archive(name)
     folder = resolve_dir(name, folder, state)
+    for path, opened, _ in leftovers(name):
+        print(f'{name}: an open was interrupted (unless it is still running) and left '
+              + (f'the previous {opened} at {path}: it may hold edits that were never sealed, besides ignored files, '
+                 f'.git/config and hooks. Compare it with {opened}, keep what you need, then delete it'
+                 if '.replaced-' in Path(path).name else f'an unfinished copy at {path}: delete it'))
     present = folder.is_dir() and not is_empty(folder)
     local = manifest_of(folder) if present else None
     pulled = cipher is not None and state.get('archive') != sha256(cipher)
