@@ -405,8 +405,11 @@ class Digest:
             lines.append(nothing('Jira', jira.get('metadata', {}).get('status'), 'Jira unavailable'))
         # Jira's updatedBy() finds transitions, filings and field edits that comment
         # reads cannot show; the CLI exposes no changelog to confirm the exact action.
+        # updatedBy() counts whole days, so its search starts a day early: a ticket nobody has
+        # touched since the window opened holds none of your work in it.
         updated = sorted(key for key, ticket in self.tickets.items()
-                         if 'updated_by' in ticket.get('roles', []) and key not in events)
+                         if 'updated_by' in ticket.get('roles', []) and key not in events
+                         and not (ticket.get('updated_at') and timestamp(ticket['updated_at']) < self.start))
         if updated:
             lines.append(f'- tickets you updated in other ways ({len(updated)}; Jira reports you as an updater, '
                          'exact change unverified; open the ticket before claiming a transition):')

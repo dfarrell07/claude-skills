@@ -284,6 +284,16 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn('## Open authored PRs updated in the window without recorded events (1)', digest)
         self.assertIn('https://github.com/org/repo/pull/9 "Change 9" updated 10-12', digest)
 
+    def test_a_ticket_last_updated_before_the_window_is_not_listed_as_your_update(self):
+        data = capture()
+        data['jira'] = {'metadata': {'status': 'ok'}, 'activity': [], 'issues': [
+            {'key': key, 'url': f'https://jira.example.test/browse/{key}', 'title': 'Bug', 'status': 'Closed',
+             'sensitive': False, 'roles': ['updated_by'], 'pr_links': [], 'review_links': [], 'updated_at': updated}
+            for key, updated in (('NET-1', '2026-10-08T23:00:00Z'), ('NET-2', '2026-10-09T00:00:00Z'), ('NET-3', None))]}
+        digest = candidates(data)
+        self.assertIn('tickets you updated in other ways (2;', digest)
+        self.assertNotIn('NET-1', digest)
+
     def test_rebased_commits_and_local_dates_are_marked(self):
         data = capture()
         data['commits']['/work/repo'][0]['authored_at'] = '2026-03-02T10:00:00Z'
