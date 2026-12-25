@@ -140,7 +140,8 @@ and `rekey` refuse a `recipients` that differs from `origin/main`'s.
 2. Commit and push `recipients` on `main`.
 3. Run `make private-rekey`. It re-encrypts every archive whose header does
    not list exactly these keys, using any key that can still open it, and
-   pushes the result.
+   pushes the result. A header does not say which plain age key (not on a
+   YubiKey) it lists, so with one in `recipients` it re-encrypts them all.
 4. Update the fingerprint on the spare keys' note.
 
 `IDENTITY=<file>` uses an age identity file instead of a plugged-in YubiKey.
