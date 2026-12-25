@@ -477,6 +477,34 @@ class Local(unittest.TestCase):
         finally:
             b.collect = saved
 
+    def test_a_damaged_reading_is_read_again_and_the_others_stand(self):
+        """One entry of the wrong shape must not stop every command on the machine until the file is deleted."""
+        b.collect, saved = (lambda t, now: [week(50, b.WEEK)]), b.collect
+        self.addCleanup(setattr, b, "collect", saved)
+        b.readings(["codex:personal", "agy:personal"], NOW)
+        whole = b.load_cache()
+        self.assertEqual(set(whole), {"codex:personal", "agy:personal"})
+        pool, good = whole["codex:personal"]["pools"][0], whole["codex:personal"]
+        bad = [None, "x", [], {}, {"pools": good["pools"]}, {"at": good["at"]}, {**good, "at": None}, {**good, "at": "1"},
+               {**good, "pools": None}, {**good, "pools": [{}]}, {**good, "hold_until": "x"}, {**good, "hold_until": None},
+               {**good, "ratio": []}, {**good, "ratio": {"d5": "x"}}, {**good, "last": 3}, {**good, "at": float("nan")},
+               *({**good, "pools": [{**pool, k: v}]} for k, v in (("left", "x"), ("name", 1), ("window", 0), ("window", None),
+                                                                  ("reset", "x"), ("reset", 1e300), ("model", 1)))]
+        for entry in bad:
+            with self.subTest(entry=entry):
+                b.save_cache({**whole, "codex:personal": entry})
+                self.assertEqual(b.load_cache(), {"agy:personal": whole["agy:personal"]})
+                self.assertEqual(b.readings(["codex:personal"], NOW)["codex:personal"][0][0].left, 50)
+                self.assertEqual(set(b.load_cache()), set(whole), "and written back whole")
+        for text in ("[]", "null", "3", '"x"', "{"):
+            with open(b.cache_path(), "w") as f:
+                f.write(text)
+            self.assertEqual(b.load_cache(), {})
+        for extra in ({"hold_until": 5.0}, {"last": good["pools"]}, {"ratio": {"d5": 1.0, "dw": 2, "on": None}}, {"invalid": True},
+                      {"pools": "logged out: x"}, {"pools": []}):
+            b.save_cache({"codex:personal": {**good, **extra}})
+            self.assertEqual(b.load_cache(), {"codex:personal": {**good, **extra}})
+
     def test_no_collect_returns_the_cache_and_collects_writes_and_kicks_nothing(self):
         """The view `tokens` and `where` print from (delegate-cli read_only) makes no request on any account."""
         calls = []
