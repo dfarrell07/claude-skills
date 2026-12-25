@@ -288,6 +288,14 @@ def committed_burn(target, own, now):
     return total + sum(LAPSE_BURN * (x["until"] - now_t) / 60 for x in leases_active(target, now_t))
 
 
+def run_limit(env):
+    """Seconds an agy run (the unshared account of another person) may hold its slot: delegate.sh's timeout and kill grace."""
+    asked, grace = env.get("DELEGATE_TIMEOUT") or "", env.get("DELEGATE_KILL_GRACE") or ""
+    whole = r"[1-9][0-9]*"
+    return ((int(asked) if re.fullmatch(whole, asked) else limits.lookup(limits.KNOBS["TIMEOUT_AGY"])[0])
+            + (int(grace) if re.fullmatch(whole, grace) else limits.lookup(limits.KNOBS["KILL_GRACE"])[0]))
+
+
 def take_slot(target, n=1):
     """-> an open flocked slot file for another person's account, or None when runs hold all n slots."""
     for k in range(n):
@@ -407,7 +415,8 @@ def held_slots(target):
 
 
 def free_at(target, now):
-    """Epoch seconds by which the earliest run (or lease) holding another person's account has to be done, else None."""
+    """Epoch seconds by which enough of the runs (and leases) holding another person's account have to be done for one more to
+    start, else None: nobody holds it, or a holder's deadline is unreadable or already past (it is about to end, or stuck)."""
     ends = []
     for k in range(LAPSE_SLOTS_MAX):
         if not slot_held(target, k):
@@ -419,7 +428,16 @@ def free_at(target, now):
         except (OSError, ValueError):
             ends.append(now.timestamp() + SLOT_MAX_RUN)
     ends += [x["until"] for x in leases_active(target)]
-    return min(ends) if ends else None
+    if not ends:
+        return None
+    allowed = 1
+    if b.TARGETS[target].shared and len(ends) > 1:  # in a lapse more than one may hold it: by its last reading
+        (row,) = b.rows([target], now)
+        allowed = slots_allowed(row["why"]) if row["verdict"] in ("ok", "spare", "stale") else 1
+    stamp = now.timestamp()
+    ends = sorted(x if stamp < x < stamp + 86400 else float("inf") for x in ends)  # (nan compares false: unknown too)
+    end = ends[max(0, len(ends) - allowed)]
+    return None if end == float("inf") else end
 
 
 def busy_text(target, now):
@@ -1820,7 +1838,7 @@ def run_one(rundir, i, target, prompt_file, plan):
         if not lock:
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
-        mark_slot(lock, SLOT_MAX_RUN)  # at once: a run starting meanwhile must not count this one as spending nothing
+        mark_slot(lock, SLOT_MAX_RUN if shared else run_limit(env))  # at once: a run starting meanwhile must not count this one as spending nothing
         admitted = datetime.now(timezone.utc)
         b.JUDGED.reset_lapse = None
         good, why = owner_ok(target, admitted)  # re-read now: a chain step may start late
