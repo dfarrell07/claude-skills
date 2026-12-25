@@ -220,6 +220,49 @@ class InterviewTest(unittest.TestCase):
         self.assertIn('get a quote from a user.', added[0]['text'])
         self.assertIn(added[0]['id'], interview.render(state, level))
 
+    def test_a_new_rating_does_not_ask_an_answered_step_again(self):
+        text = draft(r2='not yet shown').replace(
+            '- Rating', 'Next step: find a user.\nNext step: name a team.\n- Rating')
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+
+            def widgets():
+                return {q['id']: q for q in json.loads((tmp / 'q.json').read_text())['questions']
+                        if q['items'] == ['Responsibilities/2']}
+
+            run(tmp, LEVEL, text)
+            state = json.loads((tmp / 'q.json').read_text())
+            answered = next(q for q in state['questions'] if 'find a user.' in q['text'])
+            answered['answer'] = 'Ana did. look up: which release'
+            (tmp / 'q.json').write_text(json.dumps(state))
+            asked = set(widgets())
+            for rating, title in (('meets', 'Stretch'), ('exceeds', 'Evidence for an exceeds'),
+                                  ('not yet shown', 'Gaps')):
+                run(tmp, LEVEL, text.replace('not yet shown', rating))
+                self.assertEqual(set(widgets()), asked)
+                self.assertEqual({q['status'] for q in widgets().values()}, {'open'})
+                rendered = (tmp / 'q.md').read_text()
+                self.assertNotIn('find a user.', rendered)
+                self.assertIn('name a team.', rendered.split(f'## {title}')[1].split('\n## ')[0])
+                self.assertIn('look up: which release', rendered.split('## Look-ups pending')[1])
+
+    def test_a_step_asked_under_two_ratings_keeps_the_answered_question(self):
+        level = interview.criteria(LEVEL)
+        text = draft(r2='meets').replace('- Rating', 'Next step: find a user.\n- Rating')
+        parsed = interview.ratings(text)
+        gap = interview.ratings(text.replace('meets', 'not yet shown'))
+        state = {}  # an earlier version asked the step once per rating
+        interview.update(state, interview.wanted(level, *gap))
+        interview.update(state, interview.wanted(level, *parsed))
+        first, second = [q for q in state['questions'] if 'find a user.' in q['text']]
+        self.assertEqual((first['status'], second['status']), ('retired', 'open'))
+        known = {q['id']: q for q in state['questions']}
+        first.update(answer='Ana did.', folded='Ana did.')  # folded: not to be reopened
+        self.assertIn(second['id'], interview.wanted(level, *parsed, known))
+        first['folded'] = False
+        self.assertIn(first['id'], interview.wanted(level, *parsed, known))
+        self.assertNotIn(second['id'], interview.wanted(level, *parsed, known))
+
     def test_renumbered_or_renamed_criterion_asks_a_new_question(self):
         level = interview.criteria(LEVEL)
         state = {}
