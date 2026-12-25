@@ -65,6 +65,8 @@ describe each. Small clusters are supporting detail, not bullets. When reading:
 - `merged after window` and `closed after window` are not in-period results.
 - Restricted Jira totals (for example vulnerability trackers) can support a
   theme by count and kind without titles.
+- An epic marked `title not checked` was not read: open it before naming it, since
+  it may be restricted.
 - Ticket titles are current and may name a later release than the work.
 - Long periods hit search caps and incomplete history; read the coverage section.
 

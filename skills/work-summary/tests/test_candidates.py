@@ -307,9 +307,9 @@ class CandidatesTest(unittest.TestCase):
         data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
         epic = {'key': 'NET-1', 'fields': {'summary': 'Gateway resilience'}}
         data['jira'] = {'metadata': {'status': 'ok'}, 'activity': [], 'issues': [
-            {'key': 'NET-5', 'url': 'https://jira.example.test/browse/NET-5', 'title': 'Failover', 'status': 'Done',
-             'sensitive': False, 'roles': [], 'pr_links': [], 'review_links': [],
-             'detail': {'fields': {'parent': epic}}}]}
+            {'key': key, 'url': f'https://jira.example.test/browse/{key}', 'title': title, 'status': 'Done',
+             'sensitive': False, 'roles': [], 'pr_links': [], 'review_links': [], 'detail': {'fields': fields}}
+            for key, title, fields in (('NET-5', 'Failover', {'parent': epic}), ('NET-1', 'Gateway resilience', {}))]}
         data['github']['prs'][0]['jira_links'] = [{'key': 'NET-5', 'url': 'https://jira.example.test/browse/NET-5'}]
         digest = candidates(data)
         self.assertIn('## Overview: items with your activity per repository and month', digest)
@@ -318,6 +318,24 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn('### repository org/repo: 1 items (0 yours, 0 merged in window), 10-13', digest)
         self.assertIn(f'- [open] {OTHER} "Change 8" (author: someone): reviewed (10-13)', digest)
         self.assertNotIn('## GitHub: your PRs and issues', digest)
+
+    def test_quarter_hides_a_restricted_epic_title_behind_a_readable_ticket(self):
+        data = capture()
+        data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
+        epic = {'key': 'SEC-1', 'fields': {'summary': 'Embargoed flaw'}}
+        data['jira'] = {'metadata': {'status': 'ok'}, 'activity': [], 'issues': [
+            {'key': key, 'url': f'https://jira.example.test/browse/{key}', 'title': title, 'status': 'Done',
+             'sensitive': sensitive, 'roles': [], 'pr_links': [], 'review_links': [], 'detail': {'fields': fields}}
+            for key, title, sensitive, fields in (('NET-5', 'Failover', False, {'parent': epic}),
+                                                  ('SEC-1', 'Embargoed flaw', True, {}))]}
+        data['github']['prs'][0]['jira_links'] = [{'key': 'NET-5', 'url': 'https://jira.example.test/browse/NET-5'}]
+        digest = candidates(data)
+        self.assertIn('### epic SEC-1: 1 items', digest)
+        self.assertNotIn('Embargoed', digest)
+        del data['jira']['issues'][1]  # an epic outside the capture: its restriction was never read
+        digest = candidates(data)
+        self.assertIn('### epic SEC-1 (title not checked): 1 items', digest)
+        self.assertNotIn('Embargoed', digest)
 
     def test_digest_shows_summaries_notes_and_true_pr_states(self):
         data = capture()
