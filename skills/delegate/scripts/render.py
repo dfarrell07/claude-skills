@@ -448,11 +448,7 @@ def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None, r
             if j["state"] == "under":
                 soon = p.reset - now < timedelta(days=1)
                 route = (routes or {}).get(x["target"])
-                held = ""
-                if route and route["state"] != "ok":
-                    held = f"; delegate is not using it now: {route['why']}"
-                elif x["verdict"] == "blocked" and x.get("why"):
-                    held = f"; delegate is not using it now: {summary(x, now)}"
+                held = f"; delegate is not using it now: {route['why']}" if route and route["state"] != "ok" else ""
                 out.append((x["target"], f"{j['name']}: {j['lapse']}% of the quota will lapse at "
                             f"{local_reset(p.reset, now)} unless used"
                             + (f" (in {span(p.reset - now)})" if soon else f" (about {j['per_day']}% a day to catch up)") + held
@@ -500,7 +496,8 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         mark = " (this session)" if x["target"] == caller else ""
         text = ("Not read this time: the machine was busy and the reading timed out; run it again."
                 if busy(verdict) else summary(x, now))
-        held = routes.get(x["target"], {}).get("state")
+        route = routes.get(x["target"])  # the one decision `delegate run` takes, for this account
+        held = route and route["state"]
         if held in ("busy", "no", "left out") and text.startswith(("Available", "Use it")):
             text = "Has quota left (the reading is fine)."  # the delegate line below says why a run will not use it now
         elif held == "ok" and text.startswith(("Could not be read", "Not used")):
@@ -510,11 +507,9 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         live = [e for e in banked.get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
         far = idle_all or any(j.get("far") or loud_idle(x, j, judged, live) for j in judged[x["target"]])
         lines += [paint(ln, RED + ";" + BOLD if far else BOLD if verdict in GOOD else DIM) for ln in head]
-        route = routes.get(x["target"])
-        if route:  # the one decision `delegate run` takes, for this account
-            word = b.ROUTE_WORDS[route["state"]]
-            lines += [paint(ln, GREEN if route["state"] == "ok" else YELLOW) for ln in wrap_words(
-                f"    delegate: {word}: {route['why']}", width, subsequent_indent="      ")]
+        if route:
+            lines += [paint(ln, GREEN if held == "ok" else YELLOW) for ln in wrap_words(
+                f"    delegate: {b.ROUTE_WORDS[held]}: {route['why']}", width, subsequent_indent="      ")]
         if b.TARGETS[x["target"]].tool == "claude" and x["pools"] and not any(
                 p.window <= b.H5 for p in x["pools"] if p.model is None):
             lines.append(paint(five_hour_note(facts.get(x["target"]), now)[:width], DIM))
