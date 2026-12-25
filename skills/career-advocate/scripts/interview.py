@@ -45,14 +45,18 @@ SENTENCE_END = re.compile(r'(?<=[.!?])(?<!\b[eE]\.g\.)(?<!\b[iI]\.e\.)(?<!\b[eE]
                           + r'(?:\s+(?=[*\[(`"A-Z])|'
                           + not_after(BEFORE_NUMBERS) + r'\s+(?=\d))')
 # The "Next step:" label starts a line (after any list marker) or a sentence.
-# "Next step (collect):" is the agent's own research, not a question.
-LABEL = (r'(?:^\s*(?:[-*+]\s+)?|(?:(?<=[.!?])|(?<=\*\(lead\)\*))\s+)'
-         r'[*_]*Next steps?')
-NEXT = re.compile(LABEL + r'[*_]*\s*:[*_\s]*(.+?)\s*$', re.I)
-NEXT_EMPTY = re.compile(LABEL + r'[*_]*\s*:[*_\s]*$', re.I)
-NEXT_LABEL = re.compile(LABEL + r'(?:\s*\([^)]*\))?[*_]*\s*:', re.I)
+# "Next step (collect):" is the agent's own research, not a question; any other
+# note, as in "Next step (by Q3):", leaves it one.
+AFTER = r'(?:(?<=[.!?])|(?<=[.!?][*_])|(?<=[.!?][*_]{2})|(?<=\*\(lead\)\*))\s+'
+LABEL = rf'(?:^\s*(?:[-*+]\s+)?|{AFTER})[*_]*Next steps?'
+ASKED = LABEL + r'(?:[*_]*\s*\((?![^)]*collect)[^)]*\))?[*_]*\s*:[*_\s]*'
+NEXT = re.compile(ASKED + r'(.+?)\s*$', re.I)
+NEXT_EMPTY = re.compile(ASKED + r'$', re.I)
+NEXT_LABEL = re.compile(LABEL + r'(?:[*_]*\s*\([^)]*\))?[*_]*\s*:', re.I)
+# The label at the start of a sentence, with its "collect" as group 1.
+STEP = re.compile(r'[*_]*Next steps?[*_]*(?:\s*\((?:[^)]*(collect))?[^)]*\))?[*_]*\s*:', re.I)
 # Sentences, also split where a Next-step label follows a sentence or a lead.
-PIECES = re.compile(SENTENCE_END.pattern + r'|(?:(?<=[.!?])|(?<=\*\(lead\)\*))\s+'
+PIECES = re.compile(SENTENCE_END.pattern + rf'|{AFTER}'
                     r'(?=(?i:[*_]*next steps?\b))')
 STATE_KEYS = {'id', 'text', 'items', 'priority', 'status', 'last_seen'}
 SOURCE = ('For every answer, give a link or a person who can confirm it: an '
@@ -225,7 +229,13 @@ def ratings(draft_text):
                              'write each as "Next step: <text>" on one line')
         if match := NEXT.search(line):
             step = PIECES.split(match.group(1))  # up to a sentence with a lead
-            steps.setdefault(key, []).append(' '.join(step[:first_lead(step)]))
+            asked, collect = [], False
+            for piece in step[:first_lead(step)]:
+                if label := STEP.match(piece):
+                    collect = bool(label.group(1))
+                if not collect:
+                    asked.append(piece)
+            steps.setdefault(key, []).append(' '.join(asked))
         if match := RATING.search(line):
             value = match.group(1).strip()
             rating = next((r for r in RATINGS if re.match(

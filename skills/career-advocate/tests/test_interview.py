@@ -247,6 +247,37 @@ class InterviewTest(unittest.TestCase):
         self.assertEqual(rated, {'Responsibilities/2': 'not yet shown'})
         self.assertEqual(steps, {'Responsibilities/2': ['share the doc.']})
 
+    def test_a_collect_step_on_the_same_line_is_not_asked(self):
+        text = draft(r2='meets').replace(
+            '- Rating', '- Next step: name a user. **Next step (collect):** count PRs. '
+            'Check tags. Next step: share the doc.\n- Rating')
+        _, _, steps = interview.ratings(text)
+        self.assertEqual(steps, {'Responsibilities/2': [
+            'name a user. Next step: share the doc.']})
+
+    def test_only_a_collect_label_is_skipped(self):
+        for line, asked in (
+                ('Next steps (by Q3): publish the doc.', ['publish the doc.']),
+                ('**Next step (by Q3):** publish the doc.', ['publish the doc.']),
+                ('**Next step** (by Q3): publish the doc.', ['publish the doc.']),
+                ('Next step: name a user. Next steps (by Q3): publish the doc.',
+                 ['name a user. Next steps (by Q3): publish the doc.']),
+                ('Next step (collect): count PRs. Next step (by Q3): publish the doc.',
+                 ['publish the doc.']),
+                ('**Next step: name a user.** **Next step (collect): count PRs.**',
+                 ['name a user.**']),
+                ('**Next step (collect): count PRs.** **Next step: name a user.**',
+                 ['name a user.**']),
+                ('Next steps (Collect, by Q3): count PRs.', None),
+                ('**Next step** (collect): count PRs.', None)):
+            with self.subTest(line):
+                text = draft(r2='meets').replace('- Rating', f'- {line}\n- Rating')
+                _, _, steps = interview.ratings(text)
+                self.assertEqual(steps.get('Responsibilities/2'), asked)
+        text = draft(r2='meets').replace('- Rating', '- Next steps (by Q3):\n- Rating')
+        with self.assertRaisesRegex(ValueError, 'has no text after the label'):
+            interview.ratings(text)
+
     def test_next_step_strips_only_its_own_sentences(self):
         for body, step in (
                 ('Shipped v2. Next step (collect): check tracker.\n'
