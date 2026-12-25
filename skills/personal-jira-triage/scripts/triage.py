@@ -252,6 +252,14 @@ def issue_comments(issue):
     return comments
 
 
+def same_visibility(left, right):
+    """Jira returns a group or role with both value and identifier; a request may name it by either."""
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return left == right
+    return left.get('type') == right.get('type') and any(
+        left.get(k) and left.get(k) == right.get(k) for k in ['value', 'identifier'])
+
+
 def resource_identity(kind, resource, site, data):
     if kind == 'jira_inventory' and resource != 'assigned':
         raise ValueError('assigned inventory resource must be assigned; use jira_context for other roles')
@@ -1092,7 +1100,7 @@ def check(directory):
             require(valid_visibility, 'invalid native comment visibility')
             require(bool(adf_text(request.get('body')).strip() or adf_links(request.get('body'))), 'empty native comment')
             existing = rows(data[comment_id], 'jira_comments')
-            require(not any(c.get('body') == request.get('body') and c.get('visibility') == request.get('visibility') for c in existing), 'exact duplicate comment')
+            require(not any(c.get('body') == request.get('body') and same_visibility(c.get('visibility'), visibility) for c in existing), 'exact duplicate comment')
             if audited:
                 require('comment_visibility' in metadata and request.get('visibility') == metadata['comment_visibility'].get('requested'), 'unverified comment visibility policy')
             permission = 'ADD_COMMENTS'

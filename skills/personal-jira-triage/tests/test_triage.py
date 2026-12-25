@@ -1690,6 +1690,22 @@ class PacketCase(unittest.TestCase):
         self.review_and_refresh()
         self.check(False)
 
+    def test_duplicate_restricted_comment_is_found_however_the_group_is_named(self):
+        body = document("The merged source already meets the original acceptance.")
+        self.comments.update(total=1, comments=[{
+            "id": "7", "body": body, "author": {"accountId": "synthetic-owner"},
+            "visibility": {"type": "group", "value": "Synthetic Staff", "identifier": "synthetic-staff"}}])
+        self.update_source("comments", self.comments)
+        for visibility, duplicate in [({"type": "group", "value": "Synthetic Staff"}, True),
+                                      ({"type": "group", "identifier": "synthetic-staff"}, True),
+                                      ({"type": "role", "value": "Synthetic Staff"}, False),
+                                      ({"type": "group", "value": "Other Staff"}, False), (None, False)]:
+            with self.subTest(visibility=visibility):
+                self.metadata["comment_visibility"] = {"requested": visibility}
+                self.update_source("metadata", self.metadata)
+                self.candidate("comment", {"body": body, "visibility": visibility})
+                self.assertEqual(self.check(not duplicate)["errors"], ["exact duplicate comment"] if duplicate else [])
+
     def test_invalid_resolution_is_rejected_even_with_review(self):
         self.candidate("transition", {"transition": {"id": "31"}, "fields": {"resolution": {"id": "unknown"}}})
         self.check(False)
