@@ -102,6 +102,9 @@ supported result. Include significant in-progress, review, investigation,
 teaching and enabling work, not only shipped code. Keep the core Jira and PR/MR
 links under the descriptions they support, chosen as in weekly mode; non-code
 work can cite its own source or nothing.
+If you render it with `analysis.json`, the renderer refuses a theme or subtopic without
+a captured citation: leave such work out of the file, add it to the finished text, and
+do not say that part was validated.
 
 "How" comes from evidence: the approach (automation replacing a manual step, a
 pattern applied across many repositories or branches), collaboration (reviews and

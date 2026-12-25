@@ -237,7 +237,8 @@ A child cannot use its parent's or siblings' citations for its links. Any other 
 name is an error. Optional
 `in_progress` entries render after the themes as "Ongoing:" context. Each has a
 `description`, may have a `name`, and cites either one open GitHub item (`repo`, `number`, `url`) or
-one unfinished Jira ticket (`key`, `url`). Put genuinely worked-on ongoing topics
+one unfinished Jira ticket (`key`, `url`). An entry whose URL a theme already cites or
+links is left out, so put its state in that theme's description. Put genuinely worked-on ongoing topics
 among the themes instead. Do not promote backlog roles.
 
 ```json
