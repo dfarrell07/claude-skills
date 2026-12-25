@@ -106,7 +106,7 @@ days). Now a held pool takes a run only after a gap: the dollars still left over
 "its next run is due in ...", and `run` exits 3 as for any account with no room. A name (`--target codex:work`) is still the
 caller's choice and is not spaced; its runs count. A pick holds a lock until its run folder has a
 plan, so callers that choose at once see each other's runs; a retry that moves a run to a work account is counted
-too. The lock waits 30 s at most (best effort: a stuck chooser must not stop every run); the sweep of run folders
+too. The lock waits 75 s at most (a probe may take 45; best effort: a stuck chooser must not stop every run); the sweep of run folders
 after a week bounds how long a stale figure's runs are remembered.
 
 The rule is config, `~/.config/delegate/work-pool.json` (`$HOME` relative; each key optional, a bad key is ignored with a

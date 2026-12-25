@@ -31,6 +31,11 @@ tool=${kind%%-*}  # agy-claude runs on agy
 # A delegated agent never delegates again: depth is passed down, and children also find a refusing `delegate` first
 # on PATH in case their CLI drops the variable.
 ((${DELEGATE_DEPTH:-0} < 1)) || { echo "refusing: already inside a delegated run" >&2; exit 2; }
+# The lock on another person's account comes from delegate-cli and is inherited by all that runs here. It is released when this
+# script ends: delegate-cli does so too, but may have been killed, and a process the tool left behind must not keep it.
+slot_fd=${DELEGATE_SLOT_FD:-}; unset DELEGATE_SLOT_FD
+free_slot() { [[ -z $slot_fd ]] || python3 -I -c 'import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_UN)' "$slot_fd" 2>/dev/null || true; }
+trap free_slot EXIT
 # claude:personal2 and codex:personal2 are another person's own accounts: only `delegate run` may start them, after
 # their owner-first checks.
 shared=''; [[ $target == claude:personal2 || $target == codex:personal2 ]] && shared=1
@@ -227,8 +232,11 @@ run() {
   local t0=$SECONDS rc=0 lim=$timeout_s left; : "${run_t0:=$SECONDS}"; left=$((total_s - (SECONDS - run_t0)))
   ((left >= lim)) || lim=$left
   ((lim >= 1)) || return 124  # nothing left of the run's time
-  "$timeout_bin" -k "$kill_grace" "$lim" "$@" & tpid=$!
-  wait "$tpid" || rc=$?; tpid=''
+  "$timeout_bin" -k "$kill_grace" "$lim" "$@" 3>&- & tpid=$!  # (3 is delegate-cli's pipe: a process the tool leaves behind would keep the run open)
+  wait "$tpid" || rc=$?
+  # `timeout` itself may have been killed: its tool, in its process group, must not go on beside a fallback model or past this run.
+  ((rc != 137)) || kill -KILL -- "-$tpid" 2>/dev/null || true
+  tpid=''
   # `timeout` exits 124, or 137 when it had to KILL a tool that ignored its TERM: both are a timeout.
   ((rc != 137 || SECONDS - t0 < lim)) || rc=124
   return "$rc"
@@ -435,7 +443,7 @@ $prompt"
         # On macOS the shell's $TMPDIR and the file claude tracks its directory in are under CLAUDE_CODE_TMPDIR only when
         # that path is short enough for a socket (the run's folder is not), else under the shared folder denied below.
         if [[ $(uname -s) == Darwin && -z $stmp ]]; then
-          trap '[[ -z $stmp ]] || rm -r -f "$stmp" || true' EXIT  # first, for a signal; fenced, so no other EXIT trap
+          trap '[[ -z $stmp ]] || rm -r -f "$stmp" || true; free_slot' EXIT  # first, for a signal; fenced, so no gh trap
           stmp=$(mktemp -d /private/tmp/dl-XXXXXX) || install_fault "no short temp folder for a confined run"
         fi
         [[ -z $stmp ]] || more_read+=$'\n'$stmp more_write+=$'\n'$stmp
