@@ -57,12 +57,13 @@ tags: [<tags inferred from content>]
 
 Then commit it locally. If `~/notes-ai/.git` is missing, first run
 `git init "$HOME/notes-ai"`.
-The path after `--` limits the commit to this note, leaving anything else
-already staged in `~/notes-ai` out of it:
+The commands run in the topic's directory, since a topic such as `cve-agent`
+can be a repository of its own. The path after `--` limits the commit to this
+note, leaving anything else already staged there out of it:
 
 ```bash
-git -C "$HOME/notes-ai" add -- "<topic>/<filename>.md"
-git -C "$HOME/notes-ai" commit -s -F - -- "<topic>/<filename>.md" <<'EOF'
+git -C "$HOME/notes-ai/<topic>" add -- "<filename>.md"
+git -C "$HOME/notes-ai/<topic>" commit -s -F - -- "<filename>.md" <<'EOF'
 Add note: <descriptive title>
 EOF
 ```
