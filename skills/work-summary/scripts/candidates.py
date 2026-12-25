@@ -425,15 +425,28 @@ class Digest:
     def gitlab(self):
         gitlab = self.data.get('gitlab', {})
         principals = {(row['host'], row['user_id']) for row in gitlab.get('metadata', {}).get('identities', [])}
-        lines = []
+        known_hosts = {host for host, _ in principals}
+        lines, leads = [], []
         for item in gitlab.get('items', []):
             native = item['source']
-            authored = (item['host'], (native.get('author') or {}).get('id')) in principals
+            author = native.get('author') or {}
+            confirmed = (item['host'], author.get('id')) in principals
+            if not confirmed and item['host'] in known_hosts:
+                continue  # your account there is known, and it is not this author's
             what = [verb for field, verb in (('created_at', 'opened'), ('merged_at', 'was merged'),
-                                             ('closed_at', 'was closed unmerged'))
-                    if authored and self.in_window(native.get(field))]
+                                             ('closed_at', 'was closed unmerged')) if self.in_window(native.get(field))]
             if what:
-                lines.append(f"- {item['url']} \"{text(native.get('title', ''))}\": {', '.join(what)}")
+                (lines if confirmed else leads).append(
+                    f"{item['url']} \"{text(native.get('title', ''))}\""
+                    + ('' if confirmed else f" (author: {text(author.get('username') or 'unknown')})") + f": {', '.join(what)}")
+        lines = ['- ' + line for line in lines]
+        if leads:
+            # Most GitLab accounts show no public email, so your own MR can be among these.
+            lines.append(f'- linked from your work, author not confirmed as you ({len(leads)}; check the author before '
+                         'crediting them):')
+            lines += ['  - ' + line for line in leads[:LIMIT_CONTEXT]]
+            if len(leads) > LIMIT_CONTEXT:
+                lines.append(f'  - (+{len(leads) - LIMIT_CONTEXT} more in data.json gitlab.items)')
         return ['## GitLab merge requests'] + lines if lines else []
 
     def commits(self):

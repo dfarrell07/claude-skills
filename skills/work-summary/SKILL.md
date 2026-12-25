@@ -76,14 +76,15 @@ different accounts or sites, keep their evidence separate.
    bash "$SKILL_DIR/scripts/render-report.sh" --candidates "$RUN_DIR/data.json" > "$RUN_DIR/candidates.md"
    ```
 
-   It lists only verified personal activity in the window, grouped by work item
+   It lists verified personal activity in the window, grouped by work item
    (windows over 21 days group it by workstream; see the quarterly reference):
    your PRs and issues, reviews and comments on others' work, Jira tickets you
    commented on or changed, GitLab MRs and local commits by repository, each with
    the URL or hashes to cite and the related links you may select. It ends with
-   source status and warning counts. Jira changes marked "exact change unverified"
-   and open PRs "updated in the window without recorded events" are leads: confirm
-   them with `acli`/`gh` or local commits before crediting them. When a claim
+   source status and warning counts. Jira changes marked "exact change unverified",
+   open PRs "updated in the window without recorded events" and GitLab MRs under
+   "author not confirmed as you" are leads, not verified: confirm them with
+   `acli`/`gh`, local commits or the MR's author before crediting them. When a claim
    needs more than a title, open the item with `gh`/`acli` or `jq` the capture:
    `.github.prs`, `.github.context_prs`, `.github.activity`, `.jira.issues`,
    `.jira.activity`, `.commits["PATH"]` and `.gitlab.items`.
