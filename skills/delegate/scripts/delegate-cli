@@ -231,6 +231,27 @@ def lapse_minutes(why, committed=0.0):
     return None if left is None else (left - b.SHARED_LAPSE_KEEP_5H - committed) / LAPSE_BURN
 
 
+def lapse_cut(target, why, now, committed=None, admitted=None, expiry=None):
+    """-> (seconds a run starting now in a shared lapse may last, why it may not start). (None, None): no lapse, or no figure
+    to size it by. The one rule for it: the pick, a named target and `advice` ask it before a run is announced, and run_one
+    as it starts (`committed`: what the other holders may still burn; `admitted`, `expiry`: see reset_cut)."""
+    if not why.startswith("shared lapse"):
+        return None, None
+    if committed is None:
+        committed = committed_burn(target, None, now.timestamp())
+    mins = lapse_minutes(why, committed)
+    if mins is None:
+        return None, None
+    if mins < LAPSE_MIN_RUN:
+        return 0, (f"the 5h window has room for {max(mins, 0):.0f} min above the owner's margin (runs already going may still "
+                   f"spend {committed:.0f}% of it), a run needs {LAPSE_MIN_RUN}")
+    cut = reset_cut(why, int(min(mins, LAPSE_RUN_MAX) * 60), target, now, admitted, expiry)
+    if cut < LAPSE_MIN_RUN * 60:
+        return 0, ("the declared usage reset it was admitted on expires too soon (or is gone) for a run of "
+                   f"{LAPSE_MIN_RUN} min")
+    return cut, None
+
+
 def reset_cut(why, cut, target, now, admitted=None, expiry=None):
     """-> `cut` seconds, or fewer when the run was admitted on a declared usage reset: it, and the kill grace after it,
     end before that reset expires. 0 when the reset is gone or too near for a run (the account is checked again).
@@ -682,6 +703,8 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
             return True
         if t not in checked:
             checked[t] = (False, busy_text(t, now)) if slots_busy(t, now) else shared_ok(t, now)
+            if checked[t][0] and (short := lapse_cut(t, checked[t][1], now)[1]):
+                checked[t] = (False, short)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
         return checked[t][0]
@@ -1121,7 +1144,8 @@ def cmd_run(a):
             else:
                 good, why = owner_ok(t, now)
                 refusal = why if not good else (f"not in a lapse ({why})"
-                                                if a.lapse_only and not why.startswith("shared lapse") else None)
+                                                if a.lapse_only and not why.startswith("shared lapse")
+                                                else lapse_cut(t, why, now)[1])
             if refusal:
                 if not a.spill:
                     die(f"{t} not started: {refusal}", 1)
@@ -1816,23 +1840,13 @@ def run_one(rundir, i, target, prompt_file, plan):
             env["DELEGATE_SHARED_OK"] = "1"
             if why.startswith("shared lapse"):  # its week lapses: the run may use the best model (delegate.sh, models.py)
                 env["DELEGATE_SHARED_LAPSE"] = "1"
-                own = lock.name
-                committed = committed_burn(target, own, time.time())
-                mins = lapse_minutes(why, committed)
-                if mins is not None:  # a run is not cut at the margin by the CLI: size its timeout so it ends there
-                    if mins < LAPSE_MIN_RUN:
-                        lock.close()
-                        return {"target": target, "ok": False, "secs": 0,
-                                "line": f"FAIL {target}: not started: the 5h window has room for {max(mins, 0):.0f} min above the "
-                                        f"owner's margin (runs already going may still spend {committed:.0f}% of it), "
-                                        f"a run needs {LAPSE_MIN_RUN}"}
-                    cut = reset_cut(why, int(min(mins, LAPSE_RUN_MAX) * 60), target, datetime.now(timezone.utc),
-                                    admitted, expiry)
-                    if cut < LAPSE_MIN_RUN * 60:
-                        lock.close()
-                        return {"target": target, "ok": False, "secs": 0,
-                                "line": f"FAIL {target}: not started: the declared usage reset it was admitted on expires "
-                                        f"too soon (or is gone) for a run of {LAPSE_MIN_RUN} min"}
+                # a run is not cut at the margin by the CLI: size its timeout so it ends there
+                committed = committed_burn(target, lock.name, time.time())
+                cut, short = lapse_cut(target, why, datetime.now(timezone.utc), committed, admitted, expiry)
+                if short:
+                    lock.close()
+                    return {"target": target, "ok": False, "secs": 0, "line": f"FAIL {target}: not started: {short}"}
+                if cut:
                     if re.fullmatch(r"[1-9][0-9]*", env.get("DELEGATE_TIMEOUT") or ""):
                         cut = min(cut, int(env["DELEGATE_TIMEOUT"]))  # (delegate.sh rejects any other value itself)
                     env["DELEGATE_TIMEOUT"] = str(cut)
@@ -1878,7 +1892,7 @@ def run_retrying(rundir, i, target, plan):
     spill = plan.get("spill")  # a named account's run that did not start (its margin, a busy slot) goes to another person's
     again, cls = plan.get("repick") or spill, fail_class(res["line"])
     if res["ok"] or not again or STOPPING.is_set() or cls not in (
-            "quota", "busy", "logged out", "unsupported", "missing") + (("shared",) if spill else ()):
+            "quota", "busy", "logged out", "unsupported", "missing", "shared"):  # shared: its owner came back meanwhile
         return res
     now = datetime.now(timezone.utc)
     if cls in ("quota", "missing"):
@@ -2486,6 +2500,11 @@ def account_advice(row, now):
     lapse = row["why"].startswith("shared lapse")
     if b.TARGETS[t].shared:
         free = max(0, slots_allowed(row["why"]) - held_slots(t)) if v in ("ok", "spare") or (v == "stale" and lapse) else 0
+        if lapse and free:  # each run reserves its whole cut of the 5h window: only as many as run_one would start
+            mins, n, grace = lapse_minutes(row["why"], committed_burn(t, None, now.timestamp())), 0, limits.lookup(limits.KNOBS["KILL_GRACE"])[0]
+            while mins is not None and n < free and mins >= LAPSE_MIN_RUN:
+                mins, n = mins - min(mins, LAPSE_RUN_MAX) - grace / 60, n + 1
+            free = free if mins is None else n
         runs = free if lapse else min(free, 1 if v in ("ok", "spare") else 0)  # (a stale lapse: a run reads it again first)
     elif v == "surge":
         runs = ADVICE_SURGE_RUNS

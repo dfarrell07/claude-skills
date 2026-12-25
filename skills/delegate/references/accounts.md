@@ -47,7 +47,7 @@ protection of other people's accounts and of the caller's own scarce week, below
   less what the runs already going may still spend (each writes its deadline into its slot file), divided by
   `LAPSE_BURN` (1.6% of the window a minute for Opus) and at most `LAPSE_RUN_MAX` (20) minutes, because a run reserves
   its whole time against the window and a longer cap would leave no room for a second run, and with less than
-  `LAPSE_MIN_RUN` (6) minutes of room it is not started (`not started: the 5h window has room for N min`). The CLI
+  `LAPSE_MIN_RUN` (6) minutes of room it is neither picked nor started (`not started: the 5h window has room for N min`). The CLI
   itself stops nothing at the margin, so this timeout is the guard. Outside a lapse it stays one run at a time.
   `delegate run --lapse-only --target claude:personal2 ...` (for a scheduled job) starts only in a lapse and otherwise
   exits 1 with `not started: not in a lapse (...)`; outside it the normal owner-first rules apply. Knobs:
