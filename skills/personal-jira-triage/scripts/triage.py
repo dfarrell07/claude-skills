@@ -273,7 +273,7 @@ def resource_identity(kind, resource, site, data):
             raise ValueError('PR resource must be owner/repository#number')
         repository = match.group(1) + '/' + match.group(2)
         parsed = urllib.parse.urlsplit(data['html_url'])
-        if data['number'] != int(match.group(3)) or data['base']['repo']['full_name'].casefold() != repository.casefold() or parsed.scheme != 'https' or parsed.hostname != site or parsed.path != '/' + repository + '/pull/' + match.group(3):
+        if data['number'] != int(match.group(3)) or data['base']['repo']['full_name'].casefold() != repository.casefold() or parsed.scheme != 'https' or parsed.hostname != site or parsed.path.casefold() != ('/' + repository + '/pull/' + match.group(3)).casefold():
             raise ValueError('native PR/resource repository/number/host mismatch')
 
 
@@ -398,6 +398,8 @@ class Collector:
         if service == 'jira' or kind in {'artifact', 'artifact_identity'}:
             site = jira_site(site)
         resource_identity(kind, resource, site, data)
+        if kind == 'git_pr':  # GitHub ignores case: one PR has one name however the URL or import spelled it.
+            resource = data['base']['repo']['full_name'] + '#' + str(data['number'])
         ident = ident or source_id(service, site, kind, resource)
         if not isinstance(ident, str) or not ident.strip():
             raise ValueError('source id must be a nonempty string')
@@ -466,7 +468,7 @@ class Collector:
                 if s.get('kind') in {'jira_issue', 'jira_comments'} and s.get('resource') in fresh_issue_keys:
                     self.jira_import_site_hints.add(jira_site(s['site']))
                     continue  # Original import directory remains immutable; this new run requests a live capture.
-                if s.get('kind') == 'git_pr' and (s.get('site'), s.get('resource')) in fresh_pr_resources:
+                if s.get('kind') == 'git_pr' and (s.get('site'), str(s.get('resource')).casefold()) in fresh_pr_resources:
                     continue
                 raw = contained_file(path.parent, s['raw_path'])
                 if hashlib.sha256(raw.read_bytes()).hexdigest() != s['sha256']:
@@ -1201,7 +1203,7 @@ def main(argv=None):
             if not args.offline:
                 for url in args.pr:
                     try:
-                        fresh_pr_resources.add((args.github_host, pr_resource(url, args.github_host)))
+                        fresh_pr_resources.add((args.github_host, pr_resource(url, args.github_host).casefold()))
                     except ValueError:
                         pass  # pr() records the invalid explicit URL without discarding imports.
             collector.imports(args.imports, args.issue if not args.offline else (), fresh_pr_resources)
@@ -1230,7 +1232,7 @@ def main(argv=None):
             for url in args.pr:
                 try:
                     resource = pr_resource(url, args.github_host)
-                    if not any(s['kind'] == 'git_pr' and s['site'] == args.github_host and s['resource'] == resource and s['complete']
+                    if not any(s['kind'] == 'git_pr' and s['site'] == args.github_host and s['resource'].casefold() == resource.casefold() and s['complete']
                                for s in collector.packet['sources']):
                         collector.gap(resource, 'selected PR complete capture unavailable in offline imports')
                 except ValueError as e:
