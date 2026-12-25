@@ -11,9 +11,10 @@ NON_JIRA = {'CVE', 'GHSA', 'RFC', 'ISO'}
 URL = re.compile(r'https?://[^\s<>"\[\]()\\]+')
 MARKDOWN_LINK = re.compile(r'\[[^\]\n]*\]\((https?://[^\s<>"()]+)\)')
 UUID = re.compile(r'(?<![0-9a-f])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![0-9a-f])', re.I)
-# A PR link may point into the PR (/files, /commits/...); GitLab project paths allow only [A-Za-z0-9_.-].
+# A link may point into the PR (/files, /commits/...) or the MR (/diffs, /pipelines);
+# GitLab project paths allow only [A-Za-z0-9_.-].
 GITHUB_PR = re.compile(r'(/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*)(?:/.*)?')
-GITLAB_MR = re.compile(r'/(?:[A-Za-z0-9_.-]+/){2,}-/merge_requests/[1-9][0-9]*')
+GITLAB_MR = re.compile(r'(/(?:[A-Za-z0-9_.-]+/){2,}-/merge_requests/[1-9][0-9]*)(?:/.*)?')
 
 
 def urls(text):
@@ -36,11 +37,11 @@ def code_urls(text, github_host=None):
         if (parts.scheme != 'https' or not HOST.fullmatch(parts.netloc) or parts.username or parts.password
                 or any(part in {'.', '..'} for part in parts.path.split('/'))):
             continue
-        pull = GITHUB_PR.fullmatch(parts.path)
+        pull, request = GITHUB_PR.fullmatch(parts.path), GITLAB_MR.fullmatch(parts.path)
         if github_host and parts.netloc.casefold() == github_host.casefold() and pull:
             yield 'github', 'https://' + parts.netloc.lower() + pull.group(1), original
-        elif GITLAB_MR.fullmatch(parts.path):
-            yield 'gitlab', 'https://' + parts.netloc.lower() + parts.path, original
+        elif request:
+            yield 'gitlab', 'https://' + parts.netloc.lower() + request.group(1), original
 
 
 def jira_strings(value, sensitive=False):

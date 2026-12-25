@@ -117,7 +117,7 @@ class WorkLinksTest(unittest.TestCase):
         self.assertEqual(found(wiki[0]), ['https://github.com/o/r/pull/11'])
         for rejected in ('https://github.com/./repo/pull/3', 'https://github.com/o/r/pull/012',
                          'https://gitlab.example.test/a/b/-/merge_requests/012',
-                         'https://gitlab.example.test/a/b/-/merge_requests/3/diffs',
+                         'https://gitlab.example.test/a/b/-/merge_requests/3x',
                          'https://github.com/o%20x/r/pull/5', 'https://gitlab.example.test/a/b/merge_requests/3',
                          'https://gitlab.example.test/a/-/merge_requests/3',
                          'https://bad_host.test/a/b/-/merge_requests/3'):
@@ -125,6 +125,9 @@ class WorkLinksTest(unittest.TestCase):
                 self.assertEqual(found(rejected), [])
         self.assertEqual(found('https://GitLab.Example.test/a/b/-/merge_requests/3'),
                          ['https://gitlab.example.test/a/b/-/merge_requests/3'])
+        for page in ('diffs', 'pipelines', 'diffs?commit_id=0a1b2c3#note_4'):
+            self.assertEqual(found('https://gitlab.example.test/a/b/-/merge_requests/3/' + page),
+                             ['https://gitlab.example.test/a/b/-/merge_requests/3'])
         self.assertEqual(found('see [https://github.com/o/r/pull/7]'), ['https://github.com/o/r/pull/7'])
         for keys in (confirmed_keys, discovery_keys):
             for url in ('https://jira.example.test/browse/FOO-1/x', 'https://jira.example.test/FOO-1'):
