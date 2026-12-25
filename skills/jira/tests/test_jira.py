@@ -104,6 +104,12 @@ class JiraScriptTest(unittest.TestCase):
                 self.assertNotIn("retrying", result.stderr)
                 self.assertEqual(self.calls(), [])
 
+    def test_my_issues_excludes_every_finished_status_and_has_no_cap(self):
+        result = self.run_script("my-issues", reply="[]")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        jql = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
+        self.assertEqual(self.calls(), [["jira", "workitem", "search", "--jql", jql, "--json", "--paginate"]])
+
     def test_search_passes_the_query_to_acli(self):
         result = self.run_script("search", "project = EXAMPLE", reply="[]")
         self.assertEqual(result.returncode, 0, result.stderr)
