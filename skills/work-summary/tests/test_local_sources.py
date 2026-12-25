@@ -252,6 +252,13 @@ class LocalSourcesTest(unittest.TestCase):
         self.assertEqual([remote['repo'] for remote in data['metadata']['repositories'][0]['remotes']],
                          ['upstream/repository'])
 
+    def test_an_address_spelled_with_other_capitals_is_the_same_author(self):
+        repo = self.repo(self.root / 'repository')
+        self.git(repo, '-c', 'user.email=Own@Example.test', 'commit', '--allow-empty', '-qm', 'Older spelling')
+        data = self.capture(repo)
+        self.assertEqual([commit['message'] for commit in data['commits'][str(repo)]], ['Older spelling', 'Initial'])
+        self.assertEqual(data['metadata']['repositories'][0]['identities'], ['Own@Example.test', 'own@example.test'])
+
     def test_old_unverified_backup_alias_is_not_credited(self):
         repo = self.repo(self.root / 'repository')
         self.git(repo, 'checkout', '-qb', 'backup/historical')
