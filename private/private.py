@@ -233,6 +233,12 @@ def save_state(name, archive, folder, manifest):
         json.dump({'archive': archive, 'blob': archives().get(name), 'dir': str(folder), 'manifest': manifest},
                   stream)
     os.replace(tmp, path)
+    looked_file(name).unlink(missing_ok=True)
+
+
+def looked_file(name):
+    """Holds the SHA-256 of the archive last opened elsewhere to look at or merge, until the next seal or sync."""
+    return state_file(name).with_suffix('.looked')
 
 
 def resolve_dir(name, folder, state):
@@ -570,6 +576,11 @@ def _seal(name, folder=None, force=False, identity=None):
     if unseen and not force:
         raise Refused(f'the pushed {name} archive is not the one this computer last opened or sealed: run sync, '
                       f'or pass --force (FORCE=1) to replace it')
+    looked = looked_file(name)
+    if unseen and looked.is_file() and looked.read_text() != sha256(current):
+        looked.unlink()
+        raise Refused(f'the pushed {name} archive changed since you opened it: open it elsewhere again and merge '
+                      f'that too, or repeat this command to replace it anyway')
     if current is not None and not force:
         check_header(name, current, recipients)
     data, manifest = pack(folder)
@@ -646,6 +657,8 @@ def _open(name, folder=None, force=False, identity=None, adopt=False):
         save_state(name, sha256(cipher), folder, manifest)
     report('opened', name, folder, cipher, manifest)
     if not synced:
+        looked_file(name).parent.mkdir(mode=0o700, exist_ok=True)
+        looked_file(name).write_text(sha256(cipher))
         print(f'  this computer still syncs {name} with {state.get("dir") or resolve_dir(name, None, {})}')
 
 
