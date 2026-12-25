@@ -1197,6 +1197,20 @@ class Scenes(World):
             self.hold(t, secs, k)
         self.assertAlmostEqual(self.decision()["accounts"][t]["free_at"], time.time() + 300, delta=30)
 
+    @unittest.skipUnless(shutil.which("timeout"), "delegate.sh needs timeout")
+    def test_a_lookup_on_the_shared_codex_account_runs_on_the_model_that_models_names(self):
+        with open(f"{HOME}/p.md", "w") as f:
+            f.write("x")
+        os.makedirs(f"{HOME}/tools", exist_ok=True)
+        with open(f"{HOME}/tools/codex", "w") as f:
+            f.write('#!/bin/bash\nwhile (($#)); do [[ $1 != -o ]] || o=$2; [[ $1 != -m ]] || m=$2; shift; done; echo "VERDICT: $m" >"$o"\n')
+        os.chmod(f"{HOME}/tools/codex", 0o755)
+        for tier, model in (("cheap", "gpt-6-luna"), ("balanced", "gpt-6.2-sol")):
+            p = REAL_POPEN(["bash", f"{SCRIPTS}/delegate.sh", "codex:personal2", f"{HOME}/p.md", f"{HOME}/o.md"], text=True,
+                           env={"HOME": HOME, "PATH": f"{HOME}/tools:{os.environ['PATH']}", "DELEGATE_SHARED_OK": "1", "DELEGATE_TIER": tier},
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertIn(f"delegate-model: {model}\n", p.communicate(timeout=60)[0])
+
     def test_a_voided_reading_that_says_empty_is_read_by_a_run_first(self):
         self.only()
         self.cache["codex:personal"]["invalid"] = True
