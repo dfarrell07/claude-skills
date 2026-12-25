@@ -335,7 +335,7 @@ def take_pool_lock(wait=30.0):
 
 def mark_slot(lock, secs):
     """Write the time (epoch seconds) this run's slot may last until, so the runs that start next count what it may
-    still spend. A fresh slot gets the longest a run can last (the 1800 s cap and its kill grace) until its cut is known."""
+    still spend. A shared account's fresh slot gets the longest a run can last (SLOT_MAX_RUN) until its cut is known."""
     lock.seek(0)
     lock.truncate()
     lock.write(str(time.time() + secs))
@@ -434,7 +434,7 @@ def pending(target):
             first = plan["targets"][:1] if plan.get("chain") else plan["targets"]  # a later step takes its slot in its turn
             waiting = any(t == target and not any(os.path.exists(f"{RUNS}/{name}/{i}.{x}") for x in ("slot", "status"))
                           for i, t in enumerate(first, 1))
-            if waiting and stamp - plan["started"] < 60 and alive(f"{RUNS}/{name}"):
+            if waiting and alive(f"{RUNS}/{name}"):
                 found.append(float(plan["started"]))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
@@ -611,8 +611,7 @@ def refuse_content(targets, content):
     """Exit 4 when a named target breaks the content rule: checked before anything else, never a fallback."""
     for t in targets or ():
         if t in b.TARGETS and not b.content_ok(t, content):
-            die(f"{t} is {'a work' if b.TARGETS[t].group == 'work' else 'not a work'} account: {content} content "
-                f"{'never runs on a work account' if content == 'personal' else 'runs only on a work account'}", 4)
+            die(f"{t} is {'a work' if b.TARGETS[t].group == 'work' else 'not a work'} account: {out_of_scope(t, content)}", 4)
 
 
 def owner_ok(target, now):
@@ -744,17 +743,13 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
 
     def ok(r):
         t = r["target"]
-        if b.TARGETS[t].other and not b.TARGETS[t].shared:  # one run at a time: a held account is skipped, not failed later
-            busy = slots_busy(t, now)
-            if busy:
-                notes.append(f"skipped {t}: {busy_text(t, now)}")
-            return not busy
-        if not b.TARGETS[t].shared:
+        if not b.TARGETS[t].other:
             return True
-        if t not in checked:
-            checked[t] = (False, busy_text(t, now)) if slots_busy(t, now) else shared_ok(t, now)
+        if t not in checked:  # a held account is skipped, not failed later
+            checked[t] = ((False, busy_text(t, now)) if slots_busy(t, now)
+                          else shared_ok(t, now) if b.TARGETS[t].shared else (True, ""))
             if checked[t][0] and (short := lapse_cut(t, checked[t][1], now)[1]):
-                waits = holding(t) and not lapse_cut(t, checked[t][1], now, 0)[1]  # it is only the runs already going
+                waits = not lapse_cut(t, checked[t][1], now, 0)[1]  # it is only the runs already going
                 checked[t] = (False, f"{busy_text(t, now)}: {short}" if waits else short)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
@@ -1226,13 +1221,10 @@ def cmd_run(a):
     else:
         targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, skip=unfit,
                                       kind=a.kind)
-
-        def refused():
-            return refusal_why(explain(a.group, now, exclude_agy, a.write, guessed, a.kind, a.effort, no_box, unfit), now)
-        if not targets and FENCED:  # a built-in subagent is no stand-in: it has neither the guard nor the web switch
-            die(f"no account can take this --web off/--guard/--confine run now ({refused()})", 3)
         if not targets:
-            die(no_target(a.group, refused()), 3)
+            why = refusal_why(explain(a.group, now, exclude_agy, a.write, guessed, a.kind, a.effort, no_box, unfit), now)
+            # Fenced: a built-in subagent is no stand-in, it has neither the guard nor the web switch.
+            die(f"no account can take this --web off/--guard/--confine run now ({why})" if FENCED else no_target(a.group, why), 3)
     targets, notes, instead = steer(targets, notes, now, a.group, a.diverse, exclude_agy, a.write, guessed, a.effort, a.kind,
                                     unfit, named=bool(a.target))
     if instead:
@@ -1341,68 +1333,62 @@ def left_reason(t, own, exclude_agy, exclude_shared, no_box=False, unfit=()):
     return None
 
 
+@read_only()
 def explain(group, now, exclude_agy=False, write=False, guessed=False, kind=None, effort=None, no_box=False, unfit=(),
             view=False):
     """What `delegate run` would do right now, and why, for each account: the one decision `run`, `where` and `tokens` print.
-    -> {"accounts": {target: {"state": ok|busy|no|left out, "why": text, "free_at": epoch?, "unconfirmed": bool?}},
+    -> {"accounts": {target: {"state": ok|busy|no|left out, "why": text, "free_at": epoch?, "held", "unread", "unconfirmed": True?}},
     "targets": [...], "notes": [...], "instead": text or None}. "targets" is what a run takes (the real pick, then the real
     steer); an account's state is what the same pick does with it alone, so an account is `ok` only if a run could start
-    there. It reads nothing new (read_only). view: it is shown ahead of a run, so a shared account, which a run reads again
-    first, is marked unconfirmed (as is the decision, which lists them): its last reading may be out of date or missing."""
-    with read_only():
-        return _explain(group, now, exclude_agy, write, guessed, kind, effort, no_box, unfit, view)
-
-
-def out_of_scope(t, group):
-    """Why no run of this content class is routed to the account at all (group_targets leaves it out), or None."""
-    if not b.content_ok(t, group):
-        return f"{group} content {'never runs on a work account' if group == 'personal' else 'runs only on a work account'}"
-    return None if b.work_routable(t) else "not used in this phase of the shared work budget"
-
-
-def _explain(group, now, exclude_agy, write, guessed, kind, effort, no_box, unfit, view):
-    own = b.caller()[1]
+    there. It reads nothing new (read_only). view: it is shown ahead of a run, so an account that a run reads again first
+    (read_again) is marked unconfirmed, and listed: its last reading may be out of date or missing."""
+    own, cache = b.caller()[1], b.load_cache()
     targets = b.here(b.group_targets(group))
-    accounts = {}
-    for t in targets:
-        why = left_reason(t, own, exclude_agy, write or guessed, no_box, unfit)
-        if why:
-            accounts[t] = {"state": "left out", "why": why}
-    for t in targets:
-        if t in accounts:
-            continue
-        solo = set(targets) - {t}
-        got, notes = pick_for_run(group, 0, now, exclude_agy, write, guessed, effort, skip=solo, kind=kind)
-        got, notes, instead = steer(got, notes, now, group, 0, exclude_agy, write, guessed, effort, kind, solo)
+
+    def take(skip):
+        """The two steps of a run: the pick, then the steer."""
+        got, notes = pick_for_run(group, 0, now, exclude_agy, write, guessed, effort, skip=skip, kind=kind)
+        return steer(got, notes, now, group, 0, exclude_agy, write, guessed, effort, kind, skip)
+
+    accounts = {t: {"state": "left out", "why": why} for t in targets
+                if (why := left_reason(t, own, exclude_agy, write or guessed, no_box, unfit))}
+    for t in [t for t in targets if t not in accounts]:
+        got, notes, instead = take(set(targets) - {t})
         if got == [t] and not instead:
-            hold = next((n for n in notes if n.startswith(f"{t} is on hold")), None)
-            accounts[t] = {"state": "ok", "why": "behind pace: takes a run now and then", "held": True} if hold else {
+            held = any(n.startswith(f"{t} is on hold") for n in notes)
+            x = {"state": "ok", "why": "behind pace: takes a run now and then", "held": True} if held else {
                 "state": "ok", "why": "room"}
         else:
             why = instead.removeprefix("not started: ") if instead else next(
                 (n.split(": ", 1)[1] for n in notes if n.startswith(f"skipped {t}: ")), None)
             if not why:
-                got_rows = b.rows([t], now)
-                why = (got_rows[0]["why"] or got_rows[0]["verdict"]) if got_rows else "no reading"
-            accounts[t] = {"state": "busy" if "busy with another delegated run" in why else "no", "why": why}
-            if accounts[t]["state"] == "busy":
-                accounts[t]["free_at"] = free_at(t, now)
-        if view and read_again(t, accounts[t]["state"], now):
-            accounts[t]["unconfirmed"] = True  # a run reads this account again first: the answer may change
-            if accounts[t]["state"] == "no" and ((b.load_cache().get(t) or {}).get("invalid")
-                                                 or accounts[t]["why"].startswith(("unread", "error"))):
-                accounts[t]["unread"] = True  # and "no" only says that there is no reading to go by, not that it has no room
-            accounts[t]["why"] += " (" + ("not read yet" if t not in b.load_cache() else "last reading") + "; a run reads it again first)"
-    got, notes = pick_for_run(group, 0, now, exclude_agy, write, guessed, effort, skip=unfit, kind=kind)
-    got, notes, instead = steer(got, notes, now, group, 0, exclude_agy, write, guessed, effort, kind, unfit)
+                row = next(iter(b.rows([t], now)), None)
+                why = row["why"] or row["verdict"] if row else "no reading"
+            busy = "busy with another delegated run" in why
+            x = {"state": "busy", "why": why, "free_at": free_at(t, now)} if busy else {"state": "no", "why": why}
+        if view and read_again(t, x["state"], now):
+            x["unconfirmed"] = True  # a run reads this account again first: the answer may change
+            if x["state"] == "no" and ((cache.get(t) or {}).get("invalid") or x["why"].startswith(("unread", "error"))):
+                x["unread"] = True  # and "no" only says that there is no reading to go by, not that it has no room
+            x["why"] += f" ({'last reading' if t in cache else 'not read yet'}; a run reads it again first)"
+        accounts[t] = x
+    got, notes, instead = take(unfit)
     if instead:  # an account a run could take alone is still not taken: the run ends at the steer
-        for t in [t for t, x in accounts.items() if x["state"] == "ok"]:
-            accounts[t].update(state="no", why=f"{accounts[t]['why']}, but this run is steered to a built-in subagent first")
+        for x in accounts.values():
+            if x["state"] == "ok":
+                x.update(state="no", why=f"{x['why']}, but this run is steered to a built-in subagent first")
     for t in b.here(b.TARGETS):
         if t not in accounts and not b.unmade(t):
-            accounts[t] = {"state": "left out", "why": out_of_scope(t, group) or "not routed to now"}
+            accounts[t] = {"state": "left out", "why": out_of_scope(t, group)}
     return {"accounts": accounts, "targets": [] if instead else got, "notes": list(dict.fromkeys(notes)), "instead": instead,
             "unconfirmed": [t for t, x in accounts.items() if x.get("unconfirmed")]}
+
+
+def out_of_scope(t, group):
+    """Why group_targets(group) leaves the account out: the content rule, else the work budget's phase."""
+    if not b.content_ok(t, group):
+        return f"{group} content {'never runs on a work account' if group == 'personal' else 'runs only on a work account'}"
+    return "not used in this phase of the shared work budget"
 
 
 def read_again(t, state, now):
@@ -1464,8 +1450,8 @@ NUDGE_PACE = knob("NUDGE_PACE", 0.8, 0.1, 2.0,
 
 
 def decision_room(now):
-    """{target: its entry} of the accounts a default run here could start on, for the hooks: explain() on cached readings no older than NUDGE_MAX_AGE
-    and not voided, so a hook never names an account a run would refuse. No request; one bwrap/sandbox-exec probe."""
+    """{target: its entry} of the accounts a default run here could start on, by a reading not voided and no older than
+    NUDGE_MAX_AGE: a hook never names an account a run would refuse. No request; one bwrap/sandbox-exec probe."""
     cache, stamp = b.load_cache(), now.timestamp()
     return {t: x for t, x in decision_for(now)["accounts"].items() if x["state"] == "ok"
             and t in cache and not cache[t].get("invalid") and stamp - cache[t].get("at", 0) <= NUDGE_MAX_AGE}
@@ -1491,8 +1477,8 @@ def nudge_line(now, alone=True):
 
 
 def nudge_parts(now):
-    """-> (what is tight, verdict, pace, [per-group room]) when the calling Claude session's own pool is behind pace;
-    None otherwise."""
+    """-> (what is tight, verdict, pace, [the accounts with room, as one text] or []) when the calling Claude session's own
+    pool is behind pace; None otherwise."""
     _, own = b.caller()
     if not own:
         return None
@@ -1903,7 +1889,8 @@ def run_one(rundir, i, target, prompt_file, plan):
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
         open(f"{rundir}/{i}.slot", "w").close()  # no longer pending(): the slot counts from here
-        mark_slot(lock, SLOT_MAX_RUN if shared else run_limit(env))  # at once: a run starting meanwhile must not count this one as spending nothing
+        # At once: a run starting meanwhile must not count this one as spending nothing.
+        mark_slot(lock, SLOT_MAX_RUN if shared else run_limit(env))
         admitted = datetime.now(timezone.utc)
         b.JUDGED.reset_lapse = None
         good, why = owner_ok(target, admitted)  # re-read now: a chain step may start late
@@ -1970,8 +1957,8 @@ def run_one(rundir, i, target, prompt_file, plan):
 
 
 def run_retrying(rundir, i, target, plan):
-    """run_one, and for a lone picked run whose account hit its limit, was busy, could not sign in or has no CLI here, one
-    more try on the next candidate.
+    """run_one, and for a lone picked run whose account hit its limit, was busy, could not sign in, has no CLI here
+    or got its owner back meanwhile, one more try on the next candidate.
     Another candidate sees the same prompt and group rules as the first pick (the plan keeps its exclusions)."""
     res = run_one(rundir, i, target, f"{rundir}/prompt.md", plan)
     spill = plan.get("spill")  # a named account's run that did not start (its margin, a busy slot) goes to another person's
@@ -2585,11 +2572,12 @@ def account_advice(row, now):
     lapse = row["why"].startswith("shared lapse")
     if b.TARGETS[t].shared:
         free = max(0, slots_allowed(row["why"]) - holding(t)) if v in ("ok", "spare") or (v == "stale" and lapse) else 0
-        if lapse and free:  # each run reserves its whole cut of the 5h window: only as many as run_one would start
-            mins, n, grace = lapse_minutes(row["why"], committed_burn(t, None, now.timestamp())), 0, limits.lookup(limits.KNOBS["KILL_GRACE"])[0]
-            while mins is not None and n < free and mins >= LAPSE_MIN_RUN:
-                mins, n = mins - min(mins, LAPSE_RUN_MAX) - grace / 60, n + 1
-            free = free if mins is None else n
+        mins = lapse_minutes(row["why"], committed_burn(t, None, now.timestamp())) if lapse else None
+        if mins is not None:  # each run reserves its whole cut of the 5h window: only as many as run_one would start
+            grace, n = limits.lookup(limits.KNOBS["KILL_GRACE"])[0] / 60, 0
+            while n < free and mins >= LAPSE_MIN_RUN:
+                mins, n = mins - min(mins, LAPSE_RUN_MAX) - grace, n + 1
+            free = n
         runs = free if lapse else min(free, 1 if v in ("ok", "spare") else 0)  # (a stale lapse: a run reads it again first)
     elif v == "surge":
         runs = ADVICE_SURGE_RUNS

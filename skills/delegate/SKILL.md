@@ -75,8 +75,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   or 30 minutes when the CLI said only 401, 403, unauthorized or unauthenticated, and not that the login is gone;
   the hold covers every target sharing that login, such as agy and agy-claude; `budget --fresh` clears it). A run
   whose account hits its limit voids that reading, and a lone picked read-only run that hit its limit, found
-  the shared account busy, could not sign in, or found its CLI not installed then moves once to the next candidate
-  (`delegate wait` shows `(after <target> quota)`, `busy`, `logged out` or `not installed`; with no other candidate
+  the shared account busy or its owner back, could not sign in, or found its CLI not installed then moves once to the next
+  candidate (`delegate wait` shows `(after <target> quota)`, `busy`, `not started`, `logged out` or `not installed`; with no other candidate
   for open content it ends `(no other usable target: use your built-in subagents ...)`); `--target`, `--write`, `--chain` and
   panels never move. A CLI that is not on PATH reads as `not set up` (with the CLI named), and a probe that says
   nothing for 45 seconds reads as `error: <cli> did not answer in time`, read again by the next run. A Claude
@@ -111,10 +111,11 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   `delegate:` line, and a last line says what a default `run --kind review` would do now. They come from the same
   function a run uses (`explain` in delegate-cli: the real pick, then the steer to built-in subagents), so the two cannot
   disagree. It shows busy accounts (the run holding another person's account, and when it frees), spacing on a held work
-  budget, your own account left out, logged-out and empty accounts, and whether built-in subagents are allowed. It reads
-  the last reading only (a shared account that was never read counts as usable and is read when a run starts), so it never
-  makes a request on another person's account. A refused `run` prints the same per-account reasons, `delegate budget` the
-  same line under each row a run would not take now, and the session hooks name only accounts a run would.
+  budget, your own account left out, logged-out and empty accounts, and whether built-in subagents are allowed. It goes by
+  the last readings (a shared account that was never read counts as usable and is read when a run starts); the command first
+  renews those over 5 minutes old, `agy:personal2` too, but never a shared account's. A refused `run` prints the same
+  per-account reasons, `delegate budget` the same line under each row a run would not take now, and the session hooks
+  name only accounts a run would.
 - **Before you say there is no capacity, run `delegate tokens` (`tk`)**: it is the one place that says what delegate
   would do. If it and reality disagree (it says a run starts and `run` refuses, or the reverse), that is a bug in delegate:
   report it, do not work around it.
