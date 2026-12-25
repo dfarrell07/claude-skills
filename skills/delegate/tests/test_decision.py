@@ -686,6 +686,45 @@ class Scenes(World):
         self.assertEqual((d["targets"], code, targets, res["ok"]), ([], 0, ["claude:personal2"], True))
         self.assertIn("claude:personal2", d["unconfirmed"], d["summary"])
 
+    def start(self, **kw):
+        """`run` alone: said to have started, its supervisor (a live process) not yet at its slot -> everything printed."""
+        a = {**dict(kind="review", effort=None, group="auto", content=None, target=None, diverse=0, write=False, in_place=False,
+                    chain=False, prompt="x", prompt_file=None, lapse_only=False, spill=False, confine=False, web=None, guard=None), **kw}
+        out, self.collected = io.StringIO(), []
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), contextlib.suppress(SystemExit):
+                cli.cmd_run(argparse.Namespace(**a))
+        finally:
+            self.collected = None
+        return out.getvalue()
+
+    def test_two_runs_started_at_once_never_both_announce_one_account(self):
+        """Another person's account is reserved by its supervisor, a moment after `run` said "started" and let go of the pick
+        lock: a second run (picked or named) and every view in that moment count the first."""
+        for t in ("claude:personal2", "agy:personal2"):
+            for first, second in ((None, None), ([t], None), (None, [t])):
+                with self.subTest(t, first=first, second=second), um.patch.object(cli, "is_supervisor", lambda *_: True), \
+                        um.patch.object(cli.os, "kill", lambda *_: None):
+                    self.new()
+                    self.only(t)
+                    with self.machine():
+                        self.assertIn(f"1 {t}", self.start(target=first))
+                        d = cli.decision_for(datetime.now(timezone.utc))
+                        self.assertNotIn("  started ", self.start(target=second))
+                    self.assertEqual(d["accounts"][t]["state"], "busy", d["summary"])
+                    self.assertGreater(d["accounts"][t]["free_at"], time.time() + 1700)
+
+    def test_a_run_whose_supervisor_died_or_that_took_its_slot_is_not_counted_twice(self):
+        self.only("claude:personal2")
+        with self.machine():
+            self.start()  # (the stand-in's process id is nobody's)
+            self.assertEqual(cli.pending("claude:personal2"), [])
+        with um.patch.object(cli, "is_supervisor", lambda *_: True), um.patch.object(cli.os, "kill", lambda *_: None), self.machine():
+            self.assertEqual(len(cli.pending("claude:personal2")), 1)
+            run = max(os.listdir(cli.RUNS))
+            open(f"{cli.RUNS}/{run}/1.slot", "w").close()
+            self.assertEqual(cli.pending("claude:personal2"), [])
+
     def test_tokens_never_breaks_an_account_name_over_two_lines(self):
         """textwrap breaks at the hyphen: "can take a run: agy-" / "claude:personal" on the next line names another account."""
         self.only("agy-claude:personal")

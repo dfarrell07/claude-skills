@@ -239,7 +239,7 @@ def lapse_cut(target, why, now, committed=None, admitted=None, expiry=None):
     if not why.startswith("shared lapse"):
         return None, None
     if committed is None:
-        committed = committed_burn(target, None, now.timestamp())
+        committed = committed_burn(target, None, now.timestamp()) + LAPSE_BURN * LAPSE_RUN_MAX * len(pending(target))
     mins = lapse_minutes(why, committed)
     if mins is None:
         return None, None
@@ -418,6 +418,34 @@ def held_slots(target):
     return sum(slot_held(target, k) for k in range(LAPSE_SLOTS_MAX)) + len(leases_active(target))
 
 
+def pending(target):
+    """Start times of the runs just announced on another person's account whose supervisor has not taken a slot yet (a second
+    or so): without them a second `run` in that moment names the account too, and fails. One pick lock holds from a choice to
+    its plan.json, so every later choice sees it. A run counts for a minute at most, and only while it is alive."""
+    stamp, found = time.time(), []
+    try:
+        names = [n for n in os.listdir(RUNS) if n >= f"{datetime.fromtimestamp(stamp - 60, timezone.utc):%Y%m%dT%H%M%S}"]
+    except OSError:
+        return found
+    for name in names:
+        try:
+            with open(f"{RUNS}/{name}/plan.json") as f:
+                plan = json.load(f)
+            first = plan["targets"][:1] if plan.get("chain") else plan["targets"]  # a later step takes its slot in its turn
+            waiting = any(t == target and not any(os.path.exists(f"{RUNS}/{name}/{i}.{x}") for x in ("slot", "status"))
+                          for i, t in enumerate(first, 1))
+            if waiting and stamp - plan["started"] < 60 and alive(f"{RUNS}/{name}"):
+                found.append(float(plan["started"]))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return found
+
+
+def holding(target):
+    """How many runs (or leases) hold another person's account, those about to take their slot included: what a choice goes by."""
+    return held_slots(target) + len(pending(target))
+
+
 def free_at(target, now):
     """Epoch seconds by which enough of the runs (and leases) holding another person's account have to be done for one more to
     start, else None: nobody holds it, or a holder's deadline is unreadable or already past (it is about to end, or stuck)."""
@@ -432,6 +460,7 @@ def free_at(target, now):
         except (OSError, ValueError):
             ends.append(now.timestamp() + SLOT_MAX_RUN)
     ends += [x["until"] for x in leases_active(target)]
+    ends += [x + (SLOT_MAX_RUN if b.TARGETS[target].shared else run_limit(os.environ)) for x in pending(target)]
     if not ends:
         return None
     allowed = 1
@@ -453,7 +482,7 @@ def busy_text(target, now):
 def slots_busy(target, now):
     """No run may start on this account now: as many runs hold it as it allows (one, or in a lapse more while its 5h
     window has room). Reads the account only when a run holds it and a second could be allowed."""
-    held = held_slots(target)
+    held = holding(target)
     if not held:
         return False
     if held >= LAPSE_SLOTS or not b.TARGETS[target].shared:
@@ -716,15 +745,16 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
     def ok(r):
         t = r["target"]
         if b.TARGETS[t].other and not b.TARGETS[t].shared:  # one run at a time: a held account is skipped, not failed later
-            if held_slots(t):
+            busy = slots_busy(t, now)
+            if busy:
                 notes.append(f"skipped {t}: {busy_text(t, now)}")
-            return not held_slots(t)
+            return not busy
         if not b.TARGETS[t].shared:
             return True
         if t not in checked:
             checked[t] = (False, busy_text(t, now)) if slots_busy(t, now) else shared_ok(t, now)
             if checked[t][0] and (short := lapse_cut(t, checked[t][1], now)[1]):
-                waits = held_slots(t) and not lapse_cut(t, checked[t][1], now, 0)[1]  # it is only the runs already going
+                waits = holding(t) and not lapse_cut(t, checked[t][1], now, 0)[1]  # it is only the runs already going
                 checked[t] = (False, f"{busy_text(t, now)}: {short}" if waits else short)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
@@ -1135,7 +1165,8 @@ def cmd_run(a):
     no_box = not a.in_place and not box_usable()
     exclude_agy = (a.in_place and not a.write) or no_box
     notes = []
-    pick_lock = None if a.target else take_pool_lock()  # held to the run folder's first plan: the next chooser counts this run
+    # Held to the run folder's first plan: the next chooser counts this run. A named account of the user's own needs no such count.
+    pick_lock = take_pool_lock() if not a.target or any(t in b.TARGETS and b.TARGETS[t].other for t in a.target) else None
     if a.target:
         refuse_content(a.target, a.group)  # first of all: the content class is the caller's rule, never a preference
         for t in a.target:
@@ -1384,7 +1415,7 @@ def read_again(t, state, now):
     if not b.needs_read(t, c, stamp, probe=x.shared, reuse=b.SHARED_PROBE_MAX_AGE):
         return False
     if state == "busy":  # a shared account is read while it is held only when a lapse may allow it one more run
-        return not x.shared or held_slots(t) < LAPSE_SLOTS
+        return not x.shared or holding(t) < LAPSE_SLOTS
     if state == "no" and x.shared and c and stamp - c.get("at", 0) < SHARED_RECHECK:
         # read as unavailable a moment ago: skipped unread. (Not so one with room that is too little for a lapse run.)
         return any(r["verdict"] in ("ok", "spare", "stale") for r in b.rows([t], now))
@@ -1871,6 +1902,7 @@ def run_one(rundir, i, target, prompt_file, plan):
         if not lock:
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
+        open(f"{rundir}/{i}.slot", "w").close()  # no longer pending(): the slot counts from here
         mark_slot(lock, SLOT_MAX_RUN if shared else run_limit(env))  # at once: a run starting meanwhile must not count this one as spending nothing
         admitted = datetime.now(timezone.utc)
         b.JUDGED.reset_lapse = None
@@ -2552,7 +2584,7 @@ def account_advice(row, now):
     urgency = round(min(1.0, behind / 30) * (1 + (1 - min(days, 7) / 7)) / 2, 2) if behind else 0.0
     lapse = row["why"].startswith("shared lapse")
     if b.TARGETS[t].shared:
-        free = max(0, slots_allowed(row["why"]) - held_slots(t)) if v in ("ok", "spare") or (v == "stale" and lapse) else 0
+        free = max(0, slots_allowed(row["why"]) - holding(t)) if v in ("ok", "spare") or (v == "stale" and lapse) else 0
         if lapse and free:  # each run reserves its whole cut of the 5h window: only as many as run_one would start
             mins, n, grace = lapse_minutes(row["why"], committed_burn(t, None, now.timestamp())), 0, limits.lookup(limits.KNOBS["KILL_GRACE"])[0]
             while mins is not None and n < free and mins >= LAPSE_MIN_RUN:
@@ -2562,7 +2594,7 @@ def account_advice(row, now):
     elif v == "surge":
         runs = ADVICE_SURGE_RUNS
     else:
-        runs = 1 if v in ("ok", "spare") and behind and not (b.TARGETS[t].other and held_slots(t)) else 0
+        runs = 1 if v in ("ok", "spare") and behind and not (b.TARGETS[t].other and holding(t)) else 0
     clicks, extra, ru, pace2 = [], 0.0, 0.0, None
     try:
         import resets
