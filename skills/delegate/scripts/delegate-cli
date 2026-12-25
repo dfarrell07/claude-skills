@@ -350,7 +350,7 @@ def take_pool_lock(wait=b.PROBE_TIMEOUT + 30.0):
 
 def mark_slot(lock, secs):
     """Write the time (epoch seconds) this run's slot may last until, so the runs that start next count what it may
-    still spend. A shared account's fresh slot gets the longest a run can last (SLOT_MAX_RUN) until its cut is known."""
+    still spend. A shared account's fresh slot gets the longest a lapse run can last (lapse_hold) until its cut is known."""
     lock.seek(0)
     lock.write(f"{time.time() + secs:.3f}")  # over the old one, of the same length: a reader never finds the file empty
     lock.truncate()  # (writes it out first)
@@ -476,7 +476,8 @@ def holding(target):
 def free_at(target, now):
     """Epoch seconds by which enough of the runs (and leases) holding another person's account have to be done for one more to
     start, else None: nobody holds it, or a holder's deadline is unreadable or already past (it is about to end, or stuck)."""
-    ends = [x + (SLOT_MAX_RUN if b.TARGETS[target].shared else run_limit(os.environ)) for x in pending(target)]  # first: see holding
+    longest = SLOT_MAX_RUN if b.TARGETS[target].shared else run_limit(os.environ)  # from now: an announced run may still be in its snapshot
+    ends = [now.timestamp() + longest for _ in pending(target)]  # first: see holding
     for k in range(LAPSE_SLOTS_MAX):
         if not slot_held(target, k):
             continue
@@ -497,9 +498,11 @@ def free_at(target, now):
     stamp = now.timestamp()
     ends = sorted(x if stamp < x < stamp + 86400 else float("inf") for x in ends)  # (nan compares false: unknown too)
     k = max(0, len(ends) - allowed)
-    while k < len(ends) - 1 and room is not None and room - sum(x - ends[k] for x in ends[k:]) / 60 < LAPSE_MIN_RUN:
-        k += 1  # a slot is free then, but the runs still going may spend the window it needs (lapse_cut): wait for one more
     end = ends[k]
+    if room is not None and (
+            room - sum(x - stamp for x in ends) / 60 < LAPSE_MIN_RUN  # what they spend until then, and may still spend after, leaves too little for a run (lapse_cut)
+            or (room - sum(min(x, end) - stamp for x in ends) / 60) * LAPSE_BURN // LAPSE_SLOT_STEP < len(ends) - 1 - k):  # or for as many at once (slots_allowed)
+        end = ends[-1]
     return None if end == float("inf") else end
 
 
@@ -631,6 +634,8 @@ def resolve_content(asked):
 
 def unfit_targets(web_off, guard, confine=False):
     """-> the targets whose CLI cannot take a --web off, --guard or --confine run."""
+    if confine and sys.platform != "darwin" and not box_usable():  # installed (fence.unfit) is not enough: user namespaces may be off
+        return set(b.TARGETS)
     return {t for t in b.TARGETS if fence.unfit(b.TARGETS[t].tool, web_off, guard, confine)}
 
 
@@ -1093,7 +1098,8 @@ def subagents_refused(now=None):
     answer, so that nothing here advises what it then refuses."""
     now = now or datetime.now(timezone.utc)
     got = subagent_steer({"tool_name": "Agent", "tool_input": {"model": "opus"}}, now)
-    return "; ".join(nudge_parts(now)[3]) if got and got[0] == "deny" else None
+    parts = nudge_parts(now) if got and got[0] == "deny" else None  # (None too: another process renewed the reading in between)
+    return "; ".join(parts[3]) if parts else None
 
 
 def behind_note(now, group=None, floor=None, alone=True):
@@ -1226,7 +1232,7 @@ def cmd_run(a):
             if not b.available(t):  # before anything is read: a reading is a request on the account
                 die(f"{t} is another person's account: a scheduled run never uses one", 1)
             if t in unfit:
-                die(f"{t} not started: {fence.unfit(b.TARGETS[t].tool, web_off, guard, confined)}", 4)
+                die(f"{t} not started: {fence.unfit(b.TARGETS[t].tool, web_off, guard, confined) or 'a confined run needs bubblewrap, which does not work here'}", 4)
             if exclude_agy and b.TARGETS[t].tool == "agy":
                 die("agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here; name another target" if no_box
                     else "agy cannot run read-only; drop --in-place, or add --write")
@@ -2013,9 +2019,17 @@ def run_one(rundir, i, target, prompt_file, plan):
                 lock.close()
             return {"target": target, "ok": False, "line": f"FAIL {target}: run stopped before it started",
                     "secs": 0}
-        p = subprocess.Popen(["bash", f"{HERE}/delegate.sh", target, prompt_file, out], cwd=plan["workdir"],
-                             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, start_new_session=True, pass_fds=(lock.fileno(),) if lock else ())
+        # The slot's lock goes to the child under a number that delegate.sh does not use itself, as it does 3 (bash takes only free ones from 10 up).
+        held = [fcntl.fcntl(lock, fcntl.F_DUPFD_CLOEXEC, 10)] if lock else []
+        if held:
+            env["DELEGATE_SLOT_FD"] = str(held[0])  # delegate.sh releases it at its end, should this process be gone by then
+        try:
+            p = subprocess.Popen(["bash", f"{HERE}/delegate.sh", target, prompt_file, out], cwd=plan["workdir"],
+                                 env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, start_new_session=True, pass_fds=held)
+        finally:
+            for fd in held:
+                os.close(fd)
         CHILDREN.add(p)
         with open(f"{rundir}/{i}.pid", "w") as f:  # so a later `wait` can stop it if this process is killed
             f.write(str(p.pid))
@@ -2028,7 +2042,8 @@ def run_one(rundir, i, target, prompt_file, plan):
     except OSError:
         pass
     if lock:
-        fcntl.flock(lock, fcntl.LOCK_UN)  # not only close: a process the tool left behind still has the descriptor
+        if p.returncode >= 0:  # not only close: a process the tool left behind still has the descriptor. Killed (< 0): so may the tool itself
+            fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
     line = (stderr.strip().splitlines() or stdout.strip().splitlines() or [""])[-1]
     ok = p.returncode == 0 and os.path.exists(out)

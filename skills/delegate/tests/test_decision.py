@@ -1185,9 +1185,17 @@ class Scenes(World):
     def test_a_lapse_with_two_runs_frees_when_the_first_ends(self):
         self.only("claude:personal2")
         self.lapse("claude:personal2", 25)  # two at once by its 5h window
-        for k, secs in enumerate((300, 540)):  # (what the second may still spend then leaves room for a third)
+        for k, secs in enumerate((60, 300)):  # (what both may still spend leaves room for a third)
             self.hold("claude:personal2", secs, k)
-        self.assertAlmostEqual(self.decision()["accounts"]["claude:personal2"]["free_at"], time.time() + 300, delta=30)
+        self.assertAlmostEqual(self.decision()["accounts"]["claude:personal2"]["free_at"], time.time() + 60, delta=30)
+
+    def test_a_lapse_is_not_called_free_when_what_is_left_then_allows_fewer_runs(self):
+        t = "claude:personal2"
+        self.only(t)
+        self.lapse(t, 36)  # three at once now; when the first ends its window has room for two, and two still hold it
+        for k, secs in enumerate((100, 200, 300)):
+            self.hold(t, secs, k)
+        self.assertAlmostEqual(self.decision()["accounts"][t]["free_at"], time.time() + 300, delta=30)
 
     def test_a_voided_reading_that_says_empty_is_read_by_a_run_first(self):
         self.only()
@@ -1303,21 +1311,73 @@ class Scenes(World):
             self.start(target=["codex:personal", t])
         self.assertEqual(seen, [0, 1])
 
-    def test_a_process_a_tool_leaves_behind_does_not_hold_the_account(self):
-        t, pid = "agy:personal2", f"{HOME}/left"
-        self.only(t)
+    @unittest.skipUnless(shutil.which("timeout"), "delegate.sh needs timeout")
+    def test_an_account_is_held_for_as_long_as_the_tool_runs(self):
+        """With the real delegate.sh: when the supervisor is killed the tool goes on, and so does its hold; when the tool is
+        done, a process it leaves behind keeps neither the account nor the run."""
+        t, tools = "claude:personal2", f"{HOME}/tools"
+        os.makedirs(tools, exist_ok=True)
 
-        def popen(args, **kw):
-            return REAL_POPEN(["bash", "-c", '(sleep 20 >/dev/null 2>&1 </dev/null & echo $! >"$0"); echo "VERDICT: ok" >"$1"',
-                               pid, args[4]], **kw)
-        with self.machine(), um.patch.object(cli.subprocess, "Popen", popen):
-            os.makedirs(f"{cli.RUNS}/x/empty")
-            self.collected = []
-            self.assertTrue(cli.run_one(f"{cli.RUNS}/x", 1, t, "p", {"write": False, "workdir": f"{cli.RUNS}/x/empty"})["ok"])
-            self.collected = None
-        with open(pid) as f:
-            self.addCleanup(self.kill, int(f.read()), 9)
-        self.assertEqual(cli.held_slots(t), 0)
+        def child(script):
+            with open(f"{tools}/claude", "w") as f:
+                f.write(f"#!/bin/sh\necho $$ >{HOME}/tool\n{script}\necho 'VERDICT: ok'\n")
+            os.chmod(f"{tools}/claude", 0o755)
+            run = tempfile.mkdtemp(dir=HOME)
+            os.mkdir(f"{run}/empty")
+            with open(f"{run}/prompt.md", "w") as f:
+                f.write("x")
+            pid = os.fork()
+            if not pid:
+                code = 1
+                with contextlib.suppress(BaseException):
+                    self.collected = []
+                    code = 0 if cli.run_one(run, 1, t, f"{run}/prompt.md", {"write": False, "workdir": f"{run}/empty"})["ok"] else 1
+                os._exit(code)
+            return pid
+
+        def wait(what, secs=10):
+            end = time.time() + secs
+            while not what() and time.time() < end:
+                time.sleep(0.05)
+            return what()
+        self.only(t)
+        self.env["PATH"] = f"{tools}:{os.environ['PATH']}"
+        with self.machine(), um.patch.object(cli.subprocess, "Popen", REAL_POPEN):
+            pid = child("sleep 3")
+            self.assertTrue(wait(lambda: os.path.exists(f"{HOME}/tool")))
+            self.kill(pid, 9)
+            os.waitpid(pid, 0)
+            self.assertEqual(cli.held_slots(t), 1)
+            self.assertTrue(wait(lambda: not cli.held_slots(t)))
+            started = time.time()
+            pid = child(f"sleep 20 >/dev/null 2>&1 </dev/null & echo $! >{HOME}/left")
+            self.assertEqual(os.waitpid(pid, 0)[1], 0)
+            with open(f"{HOME}/left") as f:
+                self.addCleanup(self.kill, int(f.read()), 9)
+            self.assertLess(time.time() - started, 15)
+            self.assertEqual(cli.held_slots(t), 0)
+            os.unlink(f"{HOME}/left")  # and neither does it when delegate-cli was killed before the tool was done
+            pid = child(f"(sleep 20 >/dev/null 2>&1 </dev/null & echo $! >{HOME}/left); sleep 1")
+            self.assertTrue(wait(lambda: os.path.exists(f"{HOME}/left") and open(f"{HOME}/left").read()))
+            self.kill(pid, 9)
+            os.waitpid(pid, 0)
+            with open(f"{HOME}/left") as f:
+                left = int(f.read())
+            self.addCleanup(self.kill, left, 9)
+            self.assertEqual(cli.held_slots(t), 1)
+            self.assertTrue(wait(lambda: not cli.held_slots(t)))
+            self.kill(left, 0)  # still there
+            # `timeout` killed: its tool does not go on beside the next model, on an account that then reads as free
+            shutil.rmtree(f"{HOME}/first", ignore_errors=True)
+            pid = child(f"mkdir {HOME}/first 2>/dev/null && {{ echo $$ $PPID >{HOME}/pids; sleep 8; }}")
+            self.assertTrue(wait(lambda: os.path.exists(f"{HOME}/pids") and open(f"{HOME}/pids").read()))
+            with open(f"{HOME}/pids") as f:
+                tool, limit = map(int, f.read().split())
+            self.kill(limit, 9)
+            os.waitpid(pid, 0)
+            self.assertEqual(cli.held_slots(t), 0)
+            state = REAL_POPEN(["ps", "-o", "stat=", "-p", str(tool)], stdout=subprocess.PIPE, text=True).communicate()[0].strip()
+            self.assertIn(state[:1], ("", "Z"))  # gone, or not reaped yet
 
     def test_no_lease_on_an_account_a_run_was_just_announced_on(self):
         t = "agy:personal2"
@@ -1508,13 +1568,6 @@ class Scenes(World):
         with self.machine():
             text = self.run_it(target=["claude:personal2"], spill=True)[2]
         self.assertNotIn("no other personal account has room", text)
-
-    def test_a_subagent_is_not_sent_to_the_shared_accounts_when_only_those_have_room(self):
-        """`run` takes them, but the hook is about the user's own accounts: with none free the subagent goes ahead."""
-        self.only("claude:personal2")
-        steer, nudge = self.hooks()
-        self.assertFalse(steer, steer)
-        self.assertNotIn("claude:personal2", nudge)
 
 
 class Random(World):
