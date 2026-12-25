@@ -8,7 +8,7 @@ import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from candidates import candidates  # noqa: E402
+from candidates import candidates, note  # noqa: E402
 
 URL = 'https://github.com/org/repo/pull/7'
 OTHER = 'https://github.com/org/repo/pull/8'
@@ -356,6 +356,21 @@ class CandidatesTest(unittest.TestCase):
             'activity': [{'key': 'NET-5', 'kind': 'comment_created', 'occurred_at': '2026-10-12T00:00:00Z',
                           'sensitive': False, 'source': {'body': body}}]}
         self.assertIn(f'  - your latest note: @Ana verified on AWS. {URL} Closing.\n', candidates(data))
+
+    def test_latest_note_leaves_out_quoted_text_and_bot_commands(self):
+        quote = {'type': 'blockquote', 'content': [{'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Leaks'}]}]}
+        own = {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Fixed.'}]}
+        for body, expected in (
+                ('> This leaks the lock.\r\n> Please fix it.\r\n\r\nAgreed, moved the unlock.', 'Agreed, moved the unlock.'),
+                ('/lgtm\nThe retry can go in a follow-up.', 'The retry can go in a follow-up.'),
+                ('/LGTM\n/Hold for the release', ''),
+                ('The path is\n/etc/cni/net.d on both.', 'The path is /etc/cni/net.d on both.'),
+                ({'type': 'doc', 'content': [{'type': 'paragraph', 'content': [
+                    {'type': 'text', 'text': '>90% of nodes recovered.'}]}]}, '>90% of nodes recovered.'),
+                ({'type': 'doc', 'content': [quote, own]}, 'Fixed.'),
+                ('> only a quote', ''), ('/test all', ''), ('', ''), (None, '')):
+            with self.subTest(body=body):
+                self.assertEqual(note(body), expected)
 
     def test_personal_namespace_repositories_follow_work_repositories(self):
         data = capture()
