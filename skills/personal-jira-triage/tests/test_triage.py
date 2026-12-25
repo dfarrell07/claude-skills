@@ -565,6 +565,102 @@ class PacketCase(unittest.TestCase):
                 self.assertEqual(source["schema"], "acli-comments-json-stream-v1")
                 self.assertEqual(triage.read_source(destination / source["raw_path"], source), native)
 
+    def busy_issue_comments(self):
+        # Jira embeds only the newest 100 comments, so a busy issue is read through the comment list.
+        rows = [{"id": str(900 + index), "body": document("Report " + str(index)),
+                 "author": {"accountId": "synthetic-owner"}} for index in range(137)]
+        self.issue["fields"]["comment"] = {"startAt": 37, "maxResults": 100, "total": 137, "comments": rows[37:]}
+        return rows
+
+    def test_comment_list_shorter_than_the_issue_count_is_a_named_gap(self):
+        rows = self.busy_issue_comments()
+        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
+        for count in (0, 50, 137):
+            with self.subTest(count=count):
+                responses, _ = self.native_responses([self.issue])
+                responses[json.dumps(argv)]["stdout"] = json.dumps(rows[:count])
+                result, packet, _ = self.native_collect(responses, self.root / ("listed-" + str(count)))
+                complete = count == 137
+                self.assertEqual(result.returncode, 0 if complete else 2, result.stdout + result.stderr)
+                self.assertEqual(any(s["kind"] == "jira_comments" for s in packet["sources"]), complete)
+                self.assertEqual(packet["gaps"], [] if complete else [{
+                    "source": KEY + ":jira_comments",
+                    "reason": f"comment list returned {count} of the 137 comments in the issue capture"}])
+
+    def test_comment_list_shorter_than_an_imported_issue_count_is_a_named_gap(self):
+        rows = self.busy_issue_comments()
+        self.update_source("issue", self.issue)
+        manifest = self.run / "imported-issue.json"
+        write_json(manifest, {"schema_version": 1, "sources": self.packet["sources"][:2]})
+        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
+        for count in (0, 137):
+            with self.subTest(count=count):
+                responses, _ = self.native_responses([self.issue])
+                responses[json.dumps(argv)]["stdout"] = json.dumps(rows[:count])
+                self.stub_clients(responses)
+                destination = self.root / ("imported-" + str(count))
+                result = self.invoke("collect", "--imports", manifest, "--run-dir", destination)
+                self.assertEqual(result.returncode, 0 if count == 137 else 2, result.stdout + result.stderr)
+                gaps = json.loads((destination / "packet.json").read_text())["gaps"]
+                self.assertEqual(gaps, [] if count == 137 else [{
+                    "source": KEY + ":jira_comments", "reason": "comment list returned 0 of the 137 comments in the issue capture"}])
+
+    def test_imported_comment_list_shorter_than_the_issue_count_is_a_named_gap(self):
+        rows = self.busy_issue_comments()
+        self.update_source("issue", self.issue)
+        self.stub_clients(self.native_responses([self.issue])[0])  # The CLI lists no comments, so it cannot fill the gap.
+        for issue_imported, offline in ((True, True), (True, False), (False, False)):
+            for count in (0, 50, 137):
+                with self.subTest(issue_imported=issue_imported, offline=offline, count=count):
+                    self.update_source("comments", rows[:count])
+                    name = f"flat-{issue_imported}-{offline}-{count}"
+                    identity, issue, comments = self.packet["sources"][:3]
+                    manifest = self.run / (name + ".json")
+                    # The list comes first: the issue's count must not depend on the order of the imports.
+                    write_json(manifest, {"schema_version": 1,
+                                          "sources": [identity, comments] + ([issue] if issue_imported else [])})
+                    self.invoke("collect", *(["--offline", "--issue", KEY] if offline else []), "--imports", manifest,
+                                "--run-dir", self.root / name)
+                    packet = json.loads((self.root / name / "packet.json").read_text())
+                    source = next(s for s in packet["sources"] if s["kind"] == "jira_comments")
+                    self.assertEqual(source["complete"], count == 137)
+                    self.assertEqual([g["reason"] for g in packet["gaps"] if g["source"] == "comments"], [] if count == 137 else [
+                        f"comment list returned {count} of the 137 comments in the issue capture"])
+                    report = triage.check(self.root / name)
+                    self.assertTrue(report["valid"], report["errors"])
+
+    def test_short_imported_comment_list_is_read_again_online(self):
+        rows = self.busy_issue_comments()
+        self.update_source("issue", self.issue)
+        self.update_source("comments", rows[:50])
+        responses, _ = self.native_responses([self.issue])
+        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
+        responses[json.dumps(argv)]["stdout"] = json.dumps(rows)
+        self.stub_clients(responses)
+        manifest = self.run / "short.json"
+        write_json(manifest, {"schema_version": 1, "sources": self.packet["sources"][:3]})
+        result = self.invoke("collect", "--imports", manifest, "--run-dir", self.root / "read-again")
+        packet = json.loads((self.root / "read-again" / "packet.json").read_text())
+        self.assertEqual((result.returncode, packet["gaps"]), (0, []), result.stdout + result.stderr)
+        source = next(s for s in packet["sources"] if s["kind"] == "jira_comments")
+        self.assertTrue(source["complete"])
+        self.assertEqual(len(triage.read_source(self.root / "read-again" / source["raw_path"], source)), 137)
+
+    def test_comment_pages_with_their_own_total_need_no_issue_count(self):
+        rows = self.busy_issue_comments()[2:]  # Two comments were deleted after the issue was read.
+        pages = [{"startAt": start, "maxResults": 100, "total": 135, "isLast": start == 100, "comments": rows[start:start + 100]}
+                 for start in (0, 100)]
+        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
+        for name, reply in (("stream", "\n".join(map(json.dumps, pages))),
+                            ("list", json.dumps(pages)),
+                            ("object", json.dumps({"startAt": 0, "maxResults": 200, "total": 135, "comments": rows}))):
+            with self.subTest(name):
+                responses, _ = self.native_responses([self.issue])
+                responses[json.dumps(argv)]["stdout"] = reply
+                result, packet, _ = self.native_collect(responses, self.root / ("paged-" + name))
+                self.assertEqual((result.returncode, packet["gaps"]), (0, []), result.stdout + result.stderr)
+                self.assertTrue(any(s["kind"] == "jira_comments" and s["complete"] for s in packet["sources"]))
+
     def test_partial_embedded_comments_and_failed_fallback_remain_missing(self):
         self.issue["fields"]["comment"] = {**self.embedded_comments(), "total": 2}
         responses, _ = self.native_responses([self.issue])
