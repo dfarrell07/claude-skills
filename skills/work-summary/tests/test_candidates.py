@@ -445,6 +445,43 @@ class CandidatesTest(unittest.TestCase):
             item['title'] = 'Release 0.23.4'
         self.assertNotIn('varies', candidates(data))
 
+    def fan_out(self, titles, tickets=()):
+        """A quarter's digest of merged PRs, given as (repo, title)."""
+        data = capture()
+        data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
+        data['jira']['issues'] = [{'key': key, 'title': 'Tracker', 'status': 'Closed', 'sensitive': False,
+                                   'url': f'https://jira.example.test/browse/{key}'} for key in tickets]
+        data['github']['prs'] = [
+            {**pr(f'https://github.com/org/{repo}/pull/{n}', n, 'me', '2026-08-20T00:00:00Z'), 'title': title, 'repo': f'org/{repo}'}
+            for n, (repo, title) in enumerate(titles, 1)]
+        data['github']['activity'] = []
+        return candidates(data)
+
+    def test_quarter_names_one_change_tracked_by_a_ticket_per_repository(self):
+        digest = self.fan_out([
+            ('r1', 'SEC-101: Bump x/net to 0.38.0'), ('r2', '[release-4.20] SEC-102: Bump x/net to 0.38.0'),
+            ('r3', 'SEC-103 - Bump x/net to 0.38.0'), ('r4', 'SEC-104 Bump x/net to 0.38.0')], tickets=['SEC-104'])
+        self.assertIn('- 4× "SEC-101: Bump x/net to 0.38.0" (merged ×4; 4 repos: org/r1, org/r2, org/r3, org/r4; 08-20): '
+                      'alike titles, different tickets SEC-101, SEC-102, SEC-103, SEC-104: varies: 0.38.0, [release-4.20] 0.38.0: ', digest)
+        workstreams = digest.split('## GitHub workstreams')[1]
+        for n in range(1, 5):  # each ticket's work keeps its own line and URL
+            self.assertIn(f'/org/r{n}/pull/{n} "', workstreams)
+
+    def test_quarter_keeps_alike_titles_of_different_work_apart(self):
+        repos = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8']
+        for name, titles in {
+                'tickets in one repository': [('r1', f'NET-{n}: Fix flaky test') for n in range(11, 19)],
+                'projects': [*zip(repos, ('NET-11: Address review comments', 'OPS-7: Address review comments',
+                                          'WEB-3: Address review comments'))],
+                'protocols': [*zip(repos, ('HTTP-1 keepalive', 'HTTP-2 keepalive', 'HTTP-3 keepalive'))],
+                'brackets later on': [*zip(repos, ('Fix [ci] NET-1: retry', 'Fix [ci] NET-2: retry', 'Fix [ci] NET-3: retry'))],
+                'CVEs': [*zip(repos, ('CVE-2026-1001: rebuild', 'CVE-2026-1002: rebuild', 'CVE-2026-1003: rebuild'))]}.items():
+            with self.subTest(name):
+                digest = self.fan_out(titles)
+                self.assertNotIn('Cross-repository patterns', digest)
+                for n, (repo, title) in enumerate(titles, 1):
+                    self.assertIn(f'/org/{repo}/pull/{n} "{title}"', digest)
+
     def test_digest_shows_summaries_notes_and_true_pr_states(self):
         data = capture()
         data['github']['prs'][0]['body'] = '## What this PR does\n\nFixes failover when the lease expires.'
