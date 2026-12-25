@@ -7,7 +7,7 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 
-from evidence import HASH, REPO, UTC, git, iso, require
+from evidence import GIT_ENV, HASH, REPO, UTC, git, iso, require
 
 
 PRUNED = {'.git', 'node_modules', 'vendor', '__pycache__', '.pytest_cache', '.venv', 'venv', 'go-cache'}
@@ -49,7 +49,11 @@ def log_records(repo, tips, start=None, end=None, no_walk=False):
         args.append('--since-as-filter=' + iso(start))
     if end:
         args.append('--until=' + iso(end))
-    raw = git(repo, *args, stdin='\n'.join(tips) + '\n')
+    # Old commits can hold names or subjects that are not valid UTF-8 and that Git prints as they
+    # are: one such commit, by anyone, must not cost the repository's other commits.
+    raw = subprocess.run(['git', '--no-optional-locks', '-C', str(repo), *args], capture_output=True, check=True,
+                         timeout=120, env=GIT_ENV, encoding='utf-8', errors='replace',
+                         input='\n'.join(tips) + '\n').stdout
     fields = raw.split('\0')
     require(fields.pop() == '' and len(fields) % 6 == 0, 'Malformed Git log output')
     result = []

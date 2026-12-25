@@ -282,6 +282,23 @@ class LocalSourcesTest(unittest.TestCase):
         commits = data['commits'][str(repo)]
         self.assertEqual({commit['author_email'] for commit in commits}, {'own@example.test'})
 
+    def test_a_commit_that_is_not_valid_utf8_keeps_the_rest_of_the_repository(self):
+        repo = self.repo(self.root / 'repository')
+        for ref, author, email, when in (('refs/tags/v0.1', b'J\xf4rg', b'other@example.test', '946684800'),
+                                         ('refs/heads/latin', b'Own Author', b'own@example.test',
+                                          str(int(datetime.now(timezone.utc).timestamp()) - 60))):
+            header = b'%s <%s> %s +0100' % (author, email, when.encode())
+            raw = b'tree %s\nauthor %s\ncommitter %s\n\ncaf\xe9 fix\n' % (
+                self.git(repo, 'write-tree').encode(), header, header)
+            sha = subprocess.run(['git', '-C', str(repo), 'hash-object', '-t', 'commit', '-w', '--stdin'],
+                                 input=raw, capture_output=True, check=True, env=self.env).stdout.decode().strip()
+            self.git(repo, 'update-ref', ref, sha)
+        warnings = []
+        end = datetime.now(timezone.utc).replace(microsecond=0)
+        data = local_sources.collect_local([str(repo)], end - timedelta(days=7), end, warnings.append)
+        self.assertEqual(warnings, [])
+        self.assertEqual({commit['message'] for commit in data['commits'][str(repo)]}, {'Initial', 'caf\ufffd fix'})
+
     def test_commit_window_bounds_on_branch_tips(self):
         repo = self.repo(self.root / 'repository')
         for name, when in (('at-start', '2026-01-08T12:00:00Z'), ('future', '2026-01-15T12:00:01Z')):
