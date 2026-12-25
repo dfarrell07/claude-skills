@@ -71,22 +71,23 @@ def read_json(filename):
     return decode_json(Path(filename).read_text(encoding="utf-8"))
 
 
-NETWORK_TOOLS = {"gh", "acli", "acli-inventory"}
-# Consecutive timeouts after which a provider is treated as unreachable for the rest of
-# the run. Without this, a stalled network turns hundreds of reads into hours of waiting.
+NETWORK_TOOLS = {"gh", "gh-search", "acli", "acli-inventory"}
+# Consecutive reads that timed out, or stayed rate limited through every wait, after which
+# the rest of the run skips that provider. Without this, a stalled network or a spent
+# hourly quota turns hundreds of reads into hours of waiting.
 BREAKER_LIMIT = 3
 # Matched against stderr only: stdout can hold PR bodies or ticket text about rate limits.
 RATE_LIMIT = re.compile(r"HTTP 429|API rate limit exceeded|secondary rate limit|abuse detection", re.I)
 RATE_LIMIT_WAITS = (30, 60)
 sleep = time.sleep
-_state = {"started": time.monotonic(), "timeouts": {}, "calls": {}}
+_state = {"started": time.monotonic(), "timeouts": {}, "failed_at": {}, "calls": {}}
 _lock = threading.Lock()
 
 
 def reset_network_state():
     """Start each collection with a fresh clock, breaker and request counts."""
     with _lock:
-        _state.update(started=time.monotonic(), timeouts={}, calls={})
+        _state.update(started=time.monotonic(), timeouts={}, failed_at={}, calls={})
 
 
 def network_calls():
@@ -107,34 +108,47 @@ def _count_call(tool):
         progress(f"{tool}: {count} requests so far")
 
 
+def _count_failure(tool, kind, began=None):
+    with _lock:
+        if began is not None and began <= _state["failed_at"].get(tool, began - 1):
+            return  # workers side by side met one rate limit, already counted
+        count = _state["timeouts"][tool] = _state["timeouts"].get(tool, 0) + 1
+        _state["failed_at"][tool] = time.monotonic()
+    if count == BREAKER_LIMIT:
+        progress(f"{tool}: {count} consecutive {kind}; skipping its remaining reads")
+
+
 def command(args, timeout=120, env=None, stdin=None):
     tool = os.path.basename(args[0]) if args else ""
     if tool == "acli" and "--paginate" in args:
         # Whole-inventory searches are legitimately slow; give them room and their
         # own breaker so they cannot block the short detail reads that hold the week.
         tool, timeout = "acli-inventory", max(timeout, 300)
+    elif tool == "gh" and any(arg.startswith("search/") for arg in args):
+        tool = "gh-search"  # GitHub meters search apart from its other reads
     if tool not in NETWORK_TOOLS:
         return subprocess.run(args, capture_output=True, check=True, timeout=timeout,
                               env=env, encoding="utf-8", input=stdin).stdout
+    began = time.monotonic()
     for attempt in range(len(RATE_LIMIT_WAITS) + 1):
         with _lock:
             if _state["timeouts"].get(tool, 0) >= BREAKER_LIMIT:
-                raise subprocess.TimeoutExpired(args, 0, output="", stderr=f"{tool} skipped after repeated timeouts")
+                raise subprocess.TimeoutExpired(args, 0, output="", stderr=f"{tool} skipped after repeated failures")
         _count_call(tool)
         try:
             result = subprocess.run(args, capture_output=True, check=True, timeout=timeout,
                                     env=env, encoding="utf-8", input=stdin).stdout
         except subprocess.TimeoutExpired:
-            with _lock:
-                count = _state["timeouts"][tool] = _state["timeouts"].get(tool, 0) + 1
-            if count == BREAKER_LIMIT:
-                progress(f"{tool}: {count} consecutive timeouts; skipping its remaining reads")
+            _count_failure(tool, "timeouts")
             raise
         except subprocess.CalledProcessError as error:
-            with _lock:
-                _state["timeouts"][tool] = 0
             limited = RATE_LIMIT.search(error.stderr or '')
-            if not limited or attempt == len(RATE_LIMIT_WAITS):
+            if limited and attempt == len(RATE_LIMIT_WAITS):
+                _count_failure(tool, "reads still rate limited", began)
+                raise
+            if not limited:
+                with _lock:
+                    _state["timeouts"][tool] = 0
                 raise
             progress(f"{tool}: rate limited; retrying in {RATE_LIMIT_WAITS[attempt]}s")
             sleep(RATE_LIMIT_WAITS[attempt])
