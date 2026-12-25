@@ -275,13 +275,30 @@ def question_id(*parts):
     return 'q-' + hashlib.sha256('\0'.join(parts).encode()).hexdigest()[:8]
 
 
-def wanted(level, rated, leads=None, steps=None):
+def step_id(priority, subject, known):
+    """The id of a Next step's question: the known one, preferably with an answer
+    that still stands, if the step was asked when its criterion was rated otherwise."""
+    ids = [question_id(p, *subject)
+           for p in dict.fromkeys((priority, 'gap', 'stretch', 'support'))]
+    asked = [known[i] for i in ids if i in known]
+    for question in asked:
+        if question.get('answer') and (question['status'] == 'open'
+                                       or question['answer'] != question.get('folded')):
+            return question['id']
+    for question in asked:
+        if question['status'] == 'open':
+            return question['id']
+    return ids[0]
+
+
+def wanted(level, rated, leads=None, steps=None, known=None):
     """Desired questions as {id: (priority, item keys, text, {key: name})}.
 
     A gap, stretch or support question is identified by its criterion's key and
     name and its Next step, one question per step, so a renumbered or renamed
     criterion or a changed step asks a new question; a lead is identified by its
-    criterion's key and its claim.
+    criterion's key and its claim. `known` holds the state's questions by id, so
+    that a step keeps its question when only its criterion's rating changes.
     """
     questions, leads, steps = {}, leads or {}, steps or {}
     for key, (name, text) in level.items():
@@ -313,8 +330,9 @@ def wanted(level, rated, leads=None, steps=None):
                           f'"{claim}" Who or what confirms it, and what exactly was '
                           'your part?'))
         for priority, subject, question in texts:
-            questions[question_id(priority, *subject)] = (priority, [key], question,
-                                                          {key: name})
+            qid = (step_id(priority, subject, known or {})
+                   if priority != 'lead' and subject[2] else question_id(priority, *subject))
+            questions[qid] = (priority, [key], question, {key: name})
     return questions
 
 
@@ -471,7 +489,8 @@ def interview(args):
     for question in questions:  # "folded": true records what was folded
         if question.get('folded') is True:
             question['folded'] = question.get('answer') or False
-    added, retired = update(state, wanted(level, rated, leads, steps))
+    known = {question['id']: question for question in questions}
+    added, retired = update(state, wanted(level, rated, leads, steps, known))
     # Write both before replacing either, so a failure leaves both untouched.
     out_temp = args.out.with_name(args.out.name + '.tmp')
     temp = args.state.with_name(args.state.name + '.tmp')
