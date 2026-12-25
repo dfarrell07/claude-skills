@@ -226,6 +226,31 @@ class LocalRecoveryTest(unittest.TestCase):
         self.assertTrue(entry['bare'])
         self.assertEqual(entry['status'], 'ok')
 
+    def test_documented_commands_tell_repositories_apart(self):
+        # reduced-access.md: repositories are deduplicated by the first line its commands print.
+        text = (Path(__file__).resolve().parents[1] / 'references/reduced-access.md').read_text(encoding='utf-8')
+        script = next(block.split('```')[0] for block in text.split('```bash\n') if block.startswith('git_read()'))
+        for name in ('one', 'two'):
+            self.git(self.root, 'init', '-q', name)
+            self.git(self.root / name, 'config', 'user.email', 'me@example.test')
+            self.git(self.root / name, '-c', 'user.name=Me', 'commit', '-q', '--allow-empty', '-m', 'work')
+        self.git(self.root / 'one', 'worktree', 'add', '-q', '--detach', str(self.root / 'tree'))
+
+        # A global identity, as on most computers, must not look like that of a path that is no repository.
+        (self.root / 'empty-config').write_text('[user]\n\temail = everywhere@example.test\n')
+
+        def shown(name):
+            return subprocess.run(['bash', '-c', script], capture_output=True, text=True,
+                                  env={**self.env, 'REPO': str(self.root / name), 'CDPATH': str(self.root / 'two')}).stdout
+        for name, directory in (('one', 'one'), ('tree', 'one'), ('two', 'two')):
+            self.assertEqual(shown(name).splitlines()[:2],
+                             [str((self.root / directory / '.git').resolve()), 'me@example.test'])
+        (self.root / 'plain').mkdir()
+        self.assertEqual(shown('plain'), '')
+        self.git(self.root / 'two', 'config', '--unset', 'user.email')
+        (self.root / 'empty-config').unlink()
+        self.assertIn('refs/heads/', shown('two'))  # no identity at all: the refs still show
+
 
 class SafeGitTest(unittest.TestCase):
     def test_git_runs_without_prompts_lazy_fetches_protocols_or_inherited_repository(self):
