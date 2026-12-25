@@ -35,6 +35,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -249,6 +250,11 @@ def refuse_committable(folder):
 
 # Plaintext: one walk serves seal, change detection and replacing, so their file sets always agree
 
+def composed(path):
+    """A path with its accents composed: git on macOS reports names that way, however the disk stores them."""
+    return unicodedata.normalize('NFC', path)
+
+
 def selection(folder):
     """Relative paths to seal when folder is a git work tree (its .gitignore decides; .git too), else None."""
     if not (folder / '.git').exists():
@@ -270,7 +276,7 @@ def selection(folder):
     out = git(*SAFE_GIT, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', cwd=folder).stdout
     keep = set()
     for path in os.fsdecode(out).split('\0')[:-1]:
-        path = path.rstrip('/')
+        path = composed(path.rstrip('/'))
         while path and path not in keep:
             keep.add(path)
             path = path.rpartition('/')[0]
@@ -294,7 +300,7 @@ def kept(rel, keep):
     top, _, inner = rel.partition('/')
     if plain(top) == '.git':
         return top == '.git' and (not inner or git_sealable(inner))
-    return keep is None or rel in keep
+    return keep is None or composed(rel) in keep
 
 
 def looks_like_repository(names):
@@ -346,8 +352,13 @@ def is_empty(folder):
 def pack(folder):
     """gzip'd tar of folder as data/..., owners dropped, plus MANIFEST.sha256 of every file; (bytes, manifest)."""
     buf, lines, sizes = io.BytesIO(), [], []
+    keep, spelled = selection(folder), {}
     with tarfile.open(fileobj=buf, mode='w:gz', format=tarfile.PAX_FORMAT) as tar:
-        for path, arc in walk(folder, selection(folder)):
+        for path, arc in walk(folder, keep):
+            twin = spelled.setdefault(composed(arc), path)
+            if keep is not None and twin != path and not arc.startswith('data/.git/'):
+                raise Refused(f'{path.parent}: {twin.name!a} and {path.name!a} are two spellings of one name, so an '
+                              f'ignored file could be sealed with a wanted one: rename one, or move it out')
             info = tar.gettarinfo(str(path), arc)
             info.uid = info.gid = 0
             info.uname = info.gname = ''
