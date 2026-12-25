@@ -24,7 +24,8 @@ During online collection with imports, explicit `--issue` keys omit their import
 Explicit online `--pr` URLs likewise omit matching imported PR captures before a fresh native read; the original manifest stays unchanged.
 Unrelated complete imported captures retain their original cutoff; importing an old file does not refresh it.
 Incomplete imports may be replaced by a complete online native read; retain a named gap if recapture fails.
-Offline selection uses supplied captures and reports missing selected issue/comment sources.
+Offline selection uses supplied captures and reports missing selected issue/comment sources. When only the comments are missing, it
+takes them from a complete imported native issue capture that embeds them all, at that capture's own site, time and reader.
 `--pr` fetches explicit PRs during native collection; offline collection reports a gap for each explicit PR lacking a complete
 matching import.
 Incomplete collection returns exit 2 while retaining named gaps, and prints a JSON summary with `packet_dir` on stdout.
@@ -154,7 +155,7 @@ page offsets/limits, totals, termination and unique IDs must reconcile. Imports 
 The helper prefers complete native `fields.comment` from an issue capture using `schema: "acli-issue-comments-json-v1"`.
 Its raw file contains the entire unchanged issue response; the reader checks its key and extracts the comment object.
 Issue-backed comments retain that capture's time, site and reader, including when reusing a cached issue. Missing, partial,
-rendered or malformed embedded comments fall back to the paginated CLI read; reuse never establishes a fresh remote read.
+rendered or malformed embedded comments fall back to the paginated CLI read, or offline stay a gap; reuse never establishes a fresh remote read.
 Rendered comment bodies/author strings remain useful accessible evidence with `fidelity: "rendered"` and a provisional gap.
 An audited comment baseline needs actual full native ADF, author account IDs and visibility evidence; setting a fidelity flag
 cannot upgrade rendered text. A full native embedded comment list is usable only when all advertised rows are present.
