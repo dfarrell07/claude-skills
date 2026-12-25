@@ -240,6 +240,18 @@ class LocalSourcesTest(unittest.TestCase):
         self.assertEqual(remotes['upstream/repository']['directions'], ['fetch'])
         self.assertEqual(remotes['own-user/repository']['directions'], ['push'])
 
+    def test_a_remote_that_only_a_global_setting_names_does_not_hide_the_repository(self):
+        repo = self.repo(self.root / 'repository')
+        self.git(repo, 'config', '--global', '--add', 'remote.origin.fetch', '+refs/pull/*/head:refs/remotes/origin/pr/*')
+        self.git(repo, 'remote', 'add', 'upstream', 'https://github.com/upstream/repository.git')
+        warnings = []
+        end = datetime.now(timezone.utc).replace(microsecond=0)
+        data = local_sources.collect_local([str(repo)], end - timedelta(days=7), end, warnings.append)
+        self.assertEqual(warnings, [])
+        self.assertEqual([commit['message'] for commit in data['commits'][str(repo)]], ['Initial'])
+        self.assertEqual([remote['repo'] for remote in data['metadata']['repositories'][0]['remotes']],
+                         ['upstream/repository'])
+
     def test_old_unverified_backup_alias_is_not_credited(self):
         repo = self.repo(self.root / 'repository')
         self.git(repo, 'checkout', '-qb', 'backup/historical')
