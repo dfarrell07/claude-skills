@@ -61,6 +61,7 @@ def main():
                                 dict(good, name="dead", pid=2**22 + 7),
                                 "{not json", "[]", "[" * 200000])
         write(home, ".claude-tmp", [dict(good, name="dup")])
+        write(home, "cut", [dict(good, name="cut \ud83d")])  # a name cut inside an emoji
         os.symlink(os.path.join(home, ".claude-per2"), os.path.join(home, ".claude-link"))
         write(home, "custom", [dict(good, name="custom", status="x\ny")])
 
@@ -80,6 +81,9 @@ def main():
         out = run(home, config_dir=os.path.join(home, "custom"))
         rows = out.stdout.splitlines()
         assert len(rows) == (4 if HAS_PROC else 5) and rows[0].split("\t")[:3] == ["custom", "custom", "x?y"], rows
+        out = run(home, config_dir=os.path.join(home, "cut"))
+        assert out.returncode == 0 and out.stdout.startswith("cut ?\t"), out.stderr or out.stdout
+        assert "per2-live" in out.stdout, out.stdout
         srv.close()
     print("peers tests passed")
 
