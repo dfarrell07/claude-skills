@@ -261,9 +261,14 @@ class Digest:
                 continue
             parent = ((ticket.get('detail') or {}).get('fields') or {}).get('parent')
             if isinstance(parent, dict) and isinstance(parent.get('key'), str):
-                summary = '' if ticket['sensitive'] else text((parent.get('fields') or {}).get('summary', ''), 90)
-                return 'epic', parent['key'], summary
-            return 'ticket', ticket['key'], '' if ticket['sensitive'] else text(ticket['title'], 90)
+                epic = self.tickets.get(parent['key'])
+                if epic is None:
+                    # The child names its epic but not whether the epic is restricted.
+                    return 'epic', parent['key'], ' (title not checked)'
+                private = ticket['sensitive'] or epic['sensitive']
+                summary = '' if private else text((parent.get('fields') or {}).get('summary', ''), 90)
+                return 'epic', parent['key'], summary and f' "{summary}"'
+            return 'ticket', ticket['key'], '' if ticket['sensitive'] else f' "{text(ticket["title"], 90)}"'
         return 'repository', item['repo'], ''
 
     def workstreams(self):
@@ -303,11 +308,10 @@ class Digest:
             return (-self.merged(urls), -len(days), row[0])
         lines.extend(['', f'## GitHub workstreams ({len(clusters)}; most merged work first)'])
         for key, urls in sorted(clusters.items(), key=weight):
-            kind, summary = labels[key]
+            kind, title = labels[key]
             mine = sum(1 for url in urls if self.own(self.items[url]))
             dates = [e['at'] for url in urls for e in self.events[url]] + [
                 self.items[url]['merged_at'] for url in urls if self.in_window(self.items[url].get('merged_at'))]
-            title = f' "{summary}"' if summary else ''
             lines.append(f'### {kind} {key}{title}: {len(urls)} items ({mine} yours, '
                          f'{self.merged(urls)} merged in window), {span(dates)}')
             grouped = {}
