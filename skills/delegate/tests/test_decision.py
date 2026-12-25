@@ -16,8 +16,10 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock as um
@@ -77,7 +79,11 @@ class Child:
         return "", ""
 
 
+REAL_POPEN = subprocess.Popen
+
+
 class World(unittest.TestCase):
+    kill = staticmethod(os.kill)
     """One machine: the files delegate reads (readings, slots, leases, the work budget), and every command asked about them."""
 
     def setUp(self):
@@ -1129,7 +1135,7 @@ class Scenes(World):
             self.assertIn("1 claude:personal2", self.start())
             self.assertNotIn("  started ", self.start())
             why = cli.decision_for(datetime.now(timezone.utc))["accounts"]["claude:personal2"]["why"]
-        self.assertIn("still spend 32% of it", why)
+        self.assertIn("still spend 33% of it", why)
         self.new()  # the second of two parallel targets takes its slot at once, a chain's second step in its turn
         with self.machine():
             for chain, n in ((False, 1), (True, 0)):
@@ -1199,17 +1205,127 @@ class Scenes(World):
         self.assertEqual(code, 3)
         self.assertIn("agy:personal: left out (cannot take this run's --web off", text)
 
-    def test_a_supervisor_slow_to_start_is_waited_for_a_minute(self):
+    def test_a_run_still_starting_keeps_the_account_it_announced(self):
+        """For a minute from its last plan.json, or for as long as `run` itself is alive and copying the tree."""
+        gone = REAL_POPEN(["true"])
+        gone.wait()
         self.supervised()
         self.only("agy:personal2")
-        for ago, n in ((40, 1), (70, 0)):
-            started = time.time() - ago
-            run = f"{cli.RUNS}/{datetime.fromtimestamp(started, timezone.utc):%Y%m%dT%H%M%S}-aaaaaa"
-            os.makedirs(run)
-            with open(f"{run}/plan.json", "w") as f:
-                json.dump({"targets": ["agy:personal2"], "started": started}, f)
-            self.assertEqual(len(cli.pending("agy:personal2")), n, ago)
-            shutil.rmtree(run)
+        for ago, by, pid, n in ((40, None, 5, 1), (70, None, 5, 0), (300, os.getpid(), None, 1), (5, gone.pid, None, 0),
+                                (70, os.getpid(), 5, 0), (1000, os.getpid(), None, 0)):
+            with self.subTest(ago=ago, by=by, pid=pid), um.patch.object(cli.os, "kill", self.kill if by else lambda *_: None):
+                started = time.time() - ago
+                run = f"{cli.RUNS}/{datetime.fromtimestamp(started, timezone.utc):%Y%m%dT%H%M%S}-aaaaaa"
+                os.makedirs(run)
+                with open(f"{run}/plan.json", "w") as f:
+                    json.dump({"targets": ["agy:personal2"], "started": started, "by": by, "pid": pid}, f)
+                os.utime(f"{run}/plan.json", (started, started))
+                self.assertEqual(len(cli.pending("agy:personal2")), n)
+                shutil.rmtree(run)
+
+    def test_a_run_that_waited_for_the_pick_lock_goes_by_the_reading_just_taken(self):
+        """and does not ask the owner's account once more."""
+        t = "claude:personal2"
+        self.supervised()
+        self.only(t)
+        self.cache[t]["at"] -= 300
+        with self.machine():
+            lock = cli.take_pool_lock()
+
+            def other():
+                time.sleep(0.3)
+                with b.cache_locked():
+                    c = b.load_cache()
+                    c[t]["at"] = time.time()
+                    b.save_cache(c)
+                lock.close()
+            th = threading.Thread(target=other)
+            th.start()
+            with um.patch.object(b, "collect", um.Mock(side_effect=self.collect)) as collect:
+                self.assertIn("  started ", self.start())
+            th.join()
+        self.assertNotIn(t, [c.args[0] for c in collect.call_args_list])
+
+    def test_a_run_that_lost_its_slot_no_longer_counts_there(self):
+        t = "agy:personal2"
+        self.supervised()
+        self.only(t, "codex:personal")
+        with self.machine():
+            self.start(target=[t])
+            run = f"{cli.RUNS}/{max(os.listdir(cli.RUNS))}"
+            with open(f"{run}/plan.json") as f:
+                plan = json.load(f)
+            self.hold(t, 1000)  # a lease or an older run got there first
+            self.collected = []
+            self.assertFalse(cli.run_one(run, 1, t, "p", plan)["ok"])
+            self.collected = None
+        self.assertEqual(cli.pending(t), [])
+
+    def test_two_runs_announced_in_a_lapse_both_start(self):
+        """What the pick counted for the first is what the first counts for itself: neither is refused by its own first step."""
+        t, both = "claude:personal2", 0
+        self.supervised()
+        for left in (50, 55, 60):
+            self.new()
+            self.only(t)
+            self.lapse(t, left)
+            with self.machine():
+                if any("  started " not in self.start() for _ in range(2)):
+                    continue
+                both, plans, res, met, real = both + 1, [], {}, threading.Barrier(2), cli.owner_ok
+                for name in sorted(os.listdir(cli.RUNS)):
+                    with open(f"{cli.RUNS}/{name}/plan.json") as f:
+                        plans.append((f"{cli.RUNS}/{name}", json.load(f)))
+
+                def ok(t, now):  # both read the account at the same time
+                    met.wait(10)
+                    got = real(t, now)
+                    met.wait(10)
+                    return got
+                self.collected = []
+                with um.patch.object(cli, "owner_ok", ok):
+                    ths = [threading.Thread(target=lambda d=d, p=p: res.__setitem__(d, cli.run_one(d, 1, t, "p", p))) for d, p in plans]
+                    for th in ths:
+                        th.start()
+                    for th in ths:
+                        th.join()
+                self.collected = None
+                self.assertEqual([x["line"] for x in res.values() if not x["ok"]], [], left)
+        self.assertTrue(both)
+
+    def test_a_chain_reserves_only_its_first_account_from_the_start(self):
+        t, seen = "agy:personal2", []
+        self.supervised()
+        self.only(t, "codex:personal")
+        real = cli.snapshot
+        with self.machine(), um.patch.object(cli, "snapshot", lambda cwd, d: (seen.append(cli.holding(t)), real(cwd, d))[1]):
+            self.start(target=["codex:personal", t], chain=True)
+            self.start(target=["codex:personal", t])
+        self.assertEqual(seen, [0, 1])
+
+    def test_a_process_a_tool_leaves_behind_does_not_hold_the_account(self):
+        t, pid = "agy:personal2", f"{HOME}/left"
+        self.only(t)
+
+        def popen(args, **kw):
+            return REAL_POPEN(["bash", "-c", '(sleep 20 >/dev/null 2>&1 </dev/null & echo $! >"$0"); echo "VERDICT: ok" >"$1"',
+                               pid, args[4]], **kw)
+        with self.machine(), um.patch.object(cli.subprocess, "Popen", popen):
+            os.makedirs(f"{cli.RUNS}/x/empty")
+            self.collected = []
+            self.assertTrue(cli.run_one(f"{cli.RUNS}/x", 1, t, "p", {"write": False, "workdir": f"{cli.RUNS}/x/empty"})["ok"])
+            self.collected = None
+        with open(pid) as f:
+            self.addCleanup(self.kill, int(f.read()), 9)
+        self.assertEqual(cli.held_slots(t), 0)
+
+    def test_no_lease_on_an_account_a_run_was_just_announced_on(self):
+        t = "agy:personal2"
+        self.supervised()
+        self.only(t)
+        with self.machine():
+            self.start()
+            self.assertEqual(self.said(cli.cmd_lease, ["acquire", t, "--ttl", "5"]), "")
 
     def test_a_lapse_run_leaves_the_other_run_its_share_of_the_window(self):
         """What the run already going may still spend comes off this one's time: else both together go below the owner's margin."""
