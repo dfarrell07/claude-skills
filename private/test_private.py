@@ -352,6 +352,68 @@ class Lifecycle(unittest.TestCase):
         (store / 'caf\u00e9.md').rename(store / 'other-caf\u00e9.md')
         self.ok('a', 'sync', 'demo')
 
+    def test_case_only_renames_travel_where_git_ignores_case(self):
+        # git init sets core.ignorecase on a Mac; git then lists a file renamed only in case by its old name.
+        store = self.store['a']
+        git('init', '-q', cwd=store)
+        git('config', 'core.ignorecase', 'true', cwd=store)
+        (store / 'Drafts').mkdir()
+        for old in ('Notes.md', 'Drafts/\u00c9t\u00e9.md'):
+            (store / old).write_text('first\n')
+        git('add', '-A', cwd=store)
+        git('commit', '-qm', 'add notes', cwd=store)
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (store / 'Notes.md').rename(store / 'notes.md')
+        (store / 'Drafts').rename(store / 'drafts')
+        for new in ('notes.md', 'drafts/\u00c9t\u00e9.md'):
+            (store / new).write_text('edited\n')
+        self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo'))
+        self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
+        for new in ('notes.md', 'drafts/\u00c9t\u00e9.md'):
+            self.assertEqual((self.store['b'] / new).read_text(), 'edited\n')
+        names = {p.name for p in self.store['b'].iterdir()}
+        self.assertFalse(names & {'Notes.md', 'Drafts'}, names)
+        self.assertIn('demo: up to date', self.ok('b', 'status'))
+
+    def test_an_ignore_pattern_means_the_same_where_git_ignores_case(self):
+        # a is the Mac: *.pdf would ignore b's Scan.PDF there, and its next seal would drop the file.
+        for computer in 'ab':
+            self.ok(computer, 'sync', 'demo')
+        git('init', '-q', cwd=self.store['b'])
+        (self.store['b'] / '.gitignore').write_text('*.pdf\n')
+        (self.store['b'] / 'Scan.PDF').write_text('scan\n')
+        (self.store['b'] / 'draft.pdf').write_text('ignored\n')
+        self.ok('b', 'sync', 'demo')
+        self.ok('a', 'sync', 'demo')
+        git('config', 'core.ignorecase', 'true', cwd=self.store['a'])
+        self.assertIn('demo: up to date', self.ok('a', 'status'))
+        (self.store['a'] / 'a.md').write_text('edited\n')
+        self.ok('a', 'sync', 'demo')
+        self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
+        self.assertEqual((self.store['b'] / 'Scan.PDF').read_text(), 'scan\n')
+        self.assertFalse((self.store['a'] / 'draft.pdf').exists())
+
+    def test_an_ignored_file_renamed_only_in_case_leaves_an_archive_that_opens(self):
+        # Tracked as Scan.pdf despite *.pdf, now scan.pdf: ignored everywhere until git tracks the new spelling.
+        store = self.store['a']
+        git('init', '-q', cwd=store)
+        git('config', 'core.ignorecase', 'true', cwd=store)
+        (store / '.gitignore').write_text('*.pdf\n')
+        (store / 'Scan.pdf').write_text('scan\n')
+        git('add', '-f', '-A', cwd=store)
+        git('commit', '-qm', 'add a scan', cwd=store)
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (store / 'Scan.pdf').rename(store / 'scan.pdf')
+        self.ok('a', 'sync', 'demo')
+        self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
+        git('rm', '-q', '--cached', 'Scan.pdf', cwd=store)
+        git('add', '-f', 'scan.pdf', cwd=store)
+        self.ok('a', 'sync', 'demo')
+        self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
+        self.assertEqual((self.store['b'] / 'scan.pdf').read_text(), 'scan\n')
+
     def test_git_config_and_hooks_never_travel(self):
         store = self.store['a']
         git('init', '-q', cwd=store)
