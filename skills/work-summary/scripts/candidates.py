@@ -65,13 +65,16 @@ def adf_text(value):
     """Readable text from a plain string or an Atlassian document body."""
     if isinstance(value, str):
         return value
-    if isinstance(value, dict):
-        own = value.get('text') if isinstance(value.get('text'), str) else ''
-        children = ' '.join(adf_text(child) for key, child in value.items() if key != 'text')
-        return ' '.join(part for part in (own, children) if part)
     if isinstance(value, list):
-        return ' '.join(adf_text(child) for child in value)
-    return ''
+        return ''.join(adf_text(child) for child in value)
+    if not isinstance(value, dict):
+        return ''
+    # Only these fields hold prose; "type", mark names and account IDs do not.
+    attrs = value.get('attrs') if isinstance(value.get('attrs'), dict) else {}
+    own = next((row for row in (value.get('text'), attrs.get('text'), attrs.get('url')) if isinstance(row, str)), '')
+    if 'content' in value or value.get('type') == 'hardBreak':
+        return own + adf_text(value.get('content')) + ' '
+    return own
 
 
 def summary_line(body):
