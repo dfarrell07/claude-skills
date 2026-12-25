@@ -391,8 +391,11 @@ def render_topic_lines(data, topic, depth=0, authored=False):
     return lines
 
 
-def fallback_topics(data, limit=12):
-    """Select a small deterministic list from event proof, never backlog roles."""
+FALLBACK_LIMIT = 12
+
+
+def fallback_topics(data):
+    """Rank a deterministic list from event proof, never backlog roles."""
     metadata = data['metadata']
     start = timestamp(metadata['since_at']) if metadata.get('since_at') else None
     end = timestamp(metadata['to_at']) if metadata.get('to_at') else None
@@ -470,12 +473,14 @@ def fallback_topics(data, limit=12):
             urls = work_urls(data, topic)
             if not any(url in candidates for url in urls):
                 add(repo, 5, timestamp(entry['committed_at']), topic)
-    return [topic for _, topic in sorted(candidates.values(), key=lambda value: value[0])[:limit]]
+    return [topic for _, topic in sorted(candidates.values(), key=lambda value: value[0])]
 
 
 def render(data):
     validate(data)
     topics = list(data['analysis']['themes']) if 'analysis' in data else fallback_topics(data)
+    unlisted = 0 if 'analysis' in data else max(0, len(topics) - FALLBACK_LIMIT)
+    topics = topics[:len(topics) - unlisted]
     represented = {url for topic in topic_nodes(topics)
                    for url in direct_urls(topic) + display_urls(data, topic)}
     for ongoing in data.get('analysis', {}).get('in_progress', []):
@@ -489,7 +494,8 @@ def render(data):
         lines.extend(render_topic_lines(data, topic, authored='analysis' in data))
     if not topics:
         lines.append('No supported work found in the available evidence.')
-    notes = []
+    notes = ([f"{unlisted} more not listed here; the digest (render-report.sh --candidates) has them all."]
+             if unlisted else [])
     states = [('GitHub', data['metadata'].get('github_status')),
               ('Jira', data.get('jira', {}).get('metadata', {}).get('status')),
               ('local Git', data['metadata'].get('local_status')),
