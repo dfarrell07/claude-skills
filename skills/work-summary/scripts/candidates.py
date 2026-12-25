@@ -160,6 +160,9 @@ class Digest:
                 return 'merged ' + day(merged)
             # Current state is not the state at the cutoff: never let a later merge read as in-window.
             return ('merged after window ' if timestamp(merged) > self.end else 'merged before window ') + day(merged)
+        closed = item.get('closed_at')
+        if closed and timestamp(closed) > self.end:
+            return 'closed after window ' + day(closed)
         if item.get('draft'):
             return 'draft' if item['state'] == 'open' else 'closed draft'
         if item['state'] == 'closed' and '/pull/' in item['url']:

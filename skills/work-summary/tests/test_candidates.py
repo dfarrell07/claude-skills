@@ -383,6 +383,21 @@ class CandidatesTest(unittest.TestCase):
         data['github']['prs'][0]['body'] = '<!--\nDescribe it below.\n-->\n'
         self.assertNotIn('  - summary:', candidates(data))
 
+    def test_an_item_closed_after_the_window_is_not_shown_as_closed_in_it(self):
+        issue = 'https://github.com/org/repo/issues/12'
+        for since in ('2026-10-09T00:00:00Z', '2026-07-01T00:00:00Z'):
+            data = capture()
+            data['metadata']['since_at'] = since
+            late = {**pr(OTHER, 8, 'me'), 'state': 'closed', 'closed_at': '2026-10-20T00:00:00Z'}
+            data['github'].update(context_prs=[late], issues=[{**late, 'url': issue, 'number': 12, 'title': 'Leak',
+                                                               'closed_at': '2026-10-14T00:00:00Z'}])
+            data['github']['activity'].append({'item_url': issue, 'repo': 'org/repo', 'number': 12, 'actor': 'me',
+                                               'action': 'opened', 'at': '2026-10-10T00:00:00Z', 'url': issue,
+                                               'id': 12, 'body': ''})
+            digest = candidates(data)
+            self.assertIn(f'[closed after window 10-20] {OTHER}', digest)
+            self.assertIn(f'[closed] {issue}', digest)
+
     def test_personal_namespace_repositories_follow_work_repositories(self):
         data = capture()
         own = [{'kind': 'github', 'host': 'github.com', 'repo': 'me/dotfiles', 'name': 'origin'}]
