@@ -340,6 +340,23 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn('[draft] https://github.com/org/repo/pull/10', digest)
         self.assertIn('[closed unmerged] https://github.com/org/repo/pull/11', digest)
 
+    def test_a_jira_document_comment_shows_only_its_prose(self):
+        data = capture()
+        url = 'https://jira.example.test/browse/NET-5'
+        body = {'type': 'doc', 'version': 1, 'content': [
+            {'type': 'paragraph', 'content': [
+                {'type': 'mention', 'attrs': {'id': '712020:abc', 'text': '@Ana', 'accessLevel': ''}},
+                {'type': 'text', 'text': ' verified on '}, {'type': 'text', 'text': 'AWS', 'marks': [{'type': 'strong'}]},
+                {'type': 'text', 'text': '.'}, {'type': 'hardBreak'},
+                {'type': 'inlineCard', 'attrs': {'url': URL}}]},
+            {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Closing.'}]}]}
+        data['jira'] = {'metadata': {'status': 'ok'}, 'issues': [
+            {'key': 'NET-5', 'url': url, 'title': 'Failover', 'status': 'Done', 'sensitive': False, 'roles': [],
+             'pr_links': [], 'review_links': []}],
+            'activity': [{'key': 'NET-5', 'kind': 'comment_created', 'occurred_at': '2026-10-12T00:00:00Z',
+                          'sensitive': False, 'source': {'body': body}}]}
+        self.assertIn(f'  - your latest note: @Ana verified on AWS. {URL} Closing.\n', candidates(data))
+
     def test_personal_namespace_repositories_follow_work_repositories(self):
         data = capture()
         own = [{'kind': 'github', 'host': 'github.com', 'repo': 'me/dotfiles', 'name': 'origin'}]
