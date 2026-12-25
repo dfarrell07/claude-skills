@@ -100,7 +100,8 @@ case $kind:$account in
   agy-claude:*) dmodels="claude-opus-5-5 claude-sonnet-5-5" deffort=medium; dtimeout=$LIMIT_TIMEOUT_AGY ;;  # agy's Claude/GPT pools
   agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=$LIMIT_TIMEOUT_AGY ;;  # both draw on the Gemini pools
   codex:work)  dmodels="gpt-6.2-astra gpt-5.6-luna" deffort=medium ;;  # org-billed
-  codex:personal2) dmodels="gpt-6.2-sol gpt-6-luna" deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED ;;  # shared: short and capped
+  codex:personal2) dmodels="gpt-6.2-sol gpt-6-luna" deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED  # shared: short and capped
+               [[ $tier != cheap ]] || dmodels="gpt-6-luna gpt-6.2-sol" ;;  # (its list is not read: a lookup's order is fixed here)
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
   claude:work) dmodels="sonnet haiku"             deffort=medium ;;  # monthly quota: haiku alone once it is spent
   claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED ;;  # shared: short and capped

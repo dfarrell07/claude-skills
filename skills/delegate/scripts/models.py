@@ -18,8 +18,8 @@ the nearest lower one (else the nearest higher), and a refused model falls throu
 The FALLBACKs (delegate.sh's static list) follow the listed models, minus any the list no longer has. A model the
 account refused (codex; agy's errors cannot tell a refusal from a bad effort) is left out for
 DENY_DAYS, then tried again, so access granted later is picked up and a new model costs at most one refusal a week;
-the last fallback is always kept, so a run never has nothing to try. Another person's account on a work machine gets
-nothing. Any failure prints the fallbacks.
+the last fallback is always kept, so a run never has nothing to try. Another person's account gets nothing in a
+scheduled call. Any failure prints the fallbacks.
 """
 import fcntl
 import json
@@ -310,12 +310,12 @@ def refused(target, model, now):
 def tier_chain(target, tier, fallbacks=(), now=None):
     """The models a run of `tier` tries on `target`, best first: the tier's model, then the tiers below it, each only
     once and not while refused. No list known: the static fallbacks. Not empty unless the account is not usable here
-    (another person's, on a work machine); a list with no recognised model names gives [], and delegate.sh then uses
+    (another person's, in a scheduled call); a list with no recognised model names gives [], and delegate.sh then uses
     its static list."""
     now = now or time.time()
     tool, account = target.split(":", 1)
-    if account == "personal2" and (budget.machine_profile() != "personal" or not budget.available(target)):
-        return []  # another person's account: personal machines only, and never for a timer's call
+    if not budget.available(target):
+        return []  # another person's account: never for a timer's call
     if tier not in TIERS:
         raise ValueError(f"unknown tier {tier}")
     by = tier_models(target, now)
@@ -378,8 +378,8 @@ def matrix(targets, now=None):
 def candidates(target, fallbacks=(), now=None):
     now = now or time.time()
     tool, account = target.split(":", 1)
-    if account == "personal2" and (budget.machine_profile() != "personal" or not budget.available(target)):
-        return []  # another person's account: personal machines only, and never for a timer's call
+    if not budget.available(target):
+        return []  # another person's account: never for a timer's call
     try:
         got = listed(tool, account, now) or []
     except OSError:

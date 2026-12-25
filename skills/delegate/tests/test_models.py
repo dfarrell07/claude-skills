@@ -114,13 +114,14 @@ class Ranking(Base):
         self.assertEqual(calls, [])
         self.assertTrue(m.candidates("codex:personal2", ["gpt-6-luna"], T), "an ordinary call still gets models")
 
-    def test_another_persons_account_on_a_work_machine_gets_nothing(self):
-        m.budget.machine_profile = lambda: "work"
-        calls = []
-        m.codex_list = lambda account: calls.append(account) or list(self.codex)
-        self.assertEqual(m.candidates("agy:personal2", ["gemini-4-neon"], T), [])
-        self.assertEqual(m.candidates("codex:personal2", ["gpt-6-luna"], T), [])
-        self.assertEqual(calls, [])
+    def test_the_machines_profile_does_not_decide_which_models_another_persons_account_gets(self):
+        """Runs start there on any machine that has its home (budget.available), so the profile must not hide its models."""
+        got = {}
+        for profile in ("personal", "work"):
+            m.budget.machine_profile = lambda: profile
+            got[profile] = [m.candidates(t, [], T) for t in ("agy:personal2", "codex:personal2")]
+        self.assertTrue(all(got["work"]), got)
+        self.assertEqual(got["work"], got["personal"])
 
     def test_a_failed_listing_never_replaces_a_fresh_one(self):
         m.candidates("codex:work", (), T)  # listed and stored
@@ -320,9 +321,11 @@ class Kinds(Base):
         m.record("agy-claude:personal", "claude-nova", "ok", T + 4)
         self.assertEqual(m.fresh_news(T + 5), {})
 
-    def test_another_persons_account_on_a_work_machine_gets_nothing(self):
+    def test_a_run_on_another_persons_account_gets_its_kinds_model_on_a_work_machine_too(self):
         m.budget.machine_profile = lambda: "work"
-        self.assertEqual(self.models("claude:personal2", "review"), [])
+        for kind, want in (("lookup", "haiku"), ("review", "sonnet"), ("audit", "sonnet")):  # capped at balanced
+            self.assertEqual(self.models("claude:personal2", kind)[0], want)
+        self.assertEqual(dict(m.matrix(["claude:personal2"], T))["claude:personal2"]["lookup"][0], "haiku")
 
 
 class WorkTierLimit(unittest.TestCase):
