@@ -1,9 +1,11 @@
 """Native timestamp compatibility and machine-output safety."""
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -61,6 +63,44 @@ class NetworkCommandTest(unittest.TestCase):
         with patch.object(evidence, 'sleep', waits.append), self.assertRaises(subprocess.CalledProcessError):
             evidence.command([failing, 'api', 'repos/x/y'])
         self.assertEqual(len(waits), 1)
+
+    def test_a_spent_quota_stops_further_reads_instead_of_waiting_for_each(self):
+        gh = self.tool('echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1\n')
+        waits = []
+        with patch.object(evidence, 'sleep', waits.append):
+            for _ in range(evidence.BREAKER_LIMIT + 5):
+                with self.assertRaises(subprocess.SubprocessError):
+                    evidence.command([gh, 'api', 'repos/x/y'])
+        self.assertEqual(waits, list(evidence.RATE_LIMIT_WAITS) * evidence.BREAKER_LIMIT)
+
+    def test_workers_that_meet_one_rate_limit_together_count_it_once(self):
+        limited = Path(self.tmp.name) / 'limited'
+        gh = self.tool(f'[ -e {limited} ] || {{ echo ok; exit 0; }}\n'
+                       'echo "HTTP 403: secondary rate limit" >&2; exit 1\n')
+        workers = evidence.BREAKER_LIMIT + 1
+        together = threading.Barrier(workers, timeout=30)
+
+        def read(_):
+            try:
+                return evidence.command([gh, 'api', 'repos/x/y'])
+            except subprocess.SubprocessError as error:
+                return type(error).__name__
+
+        with patch.object(evidence, 'sleep', lambda _: together.wait()), ThreadPoolExecutor(workers) as pool:
+            for _ in range(evidence.BREAKER_LIMIT - 1):
+                limited.touch()
+                self.assertEqual(list(pool.map(read, range(workers))), ['CalledProcessError'] * workers)
+            limited.unlink()
+            self.assertEqual(read(None), 'ok\n')
+
+    def test_a_spent_quota_leaves_the_separately_metered_search_reads(self):
+        gh = self.tool('case "$*" in *search/*) echo ok; exit 0; esac\n'
+                       'echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1\n')
+        with patch.object(evidence, 'sleep', lambda _: None):
+            for _ in range(evidence.BREAKER_LIMIT + 1):
+                with self.assertRaises(subprocess.SubprocessError):
+                    evidence.command([gh, 'api', 'repos/x/y'])
+        self.assertEqual(evidence.command([gh, 'api', '--method', 'GET', 'search/commits', '-f', 'q=x']), 'ok\n')
 
 
 class EvidenceTest(unittest.TestCase):
