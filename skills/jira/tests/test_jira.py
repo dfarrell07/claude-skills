@@ -36,6 +36,7 @@ class JiraScriptTest(unittest.TestCase):
         with open(acli, "w") as f:
             f.write(ACLI.format(python=sys.executable))
         os.chmod(acli, 0o700)
+        os.symlink(shutil.which("true"), os.path.join(self.bin, "sleep"))  # No wait before the retry.
         self.log = os.path.join(self.tmp.name, "calls.jsonl")
         self.reply = os.path.join(self.tmp.name, "reply.json")
 
@@ -109,6 +110,16 @@ class JiraScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         jql = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
         self.assertEqual(self.calls(), [["jira", "workitem", "search", "--jql", jql, "--json", "--paginate"]])
+
+    def test_no_output_is_a_failed_read(self):
+        for args in (("my-issues",), ("search", "project = EXAMPLE"), ("view", "EXAMPLE-1")):
+            with self.subTest(args=args):
+                result = self.run_script(*args, reply="\n")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("ERROR: Jira command failed after 2 attempts", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(len(self.calls()), 2)
+                os.remove(self.log)
 
     def test_search_passes_the_query_to_acli(self):
         result = self.run_script("search", "project = EXAMPLE", reply="[]")
