@@ -33,9 +33,9 @@ A collection error exits 1 with a JSON error on stderr and no summary; an argume
 Valid empty collection is success. `check` returns 0 for valid packets, including honest held/provisional results; invalid packets or
 unsupported audited-ready claims return 2. It checks consistency with saved evidence, not live freshness or semantic acceptance.
 Save the actual `check` output beside the packet; [the reviewer reference](review.md) defines how it counts toward reviewed coverage.
-`provisional` lists detected limitations, not every provisional draft. Empty errors or limitations do not certify necessity, semantic
-inspection or readiness; read each draft's `ready` value and the validated `audited_drafts` list first, since `provisional` is
-usually long.
+`provisional` lists detected limitations, including every gap `collect` recorded, not every provisional draft.
+Empty errors or limitations do not certify necessity, semantic inspection or readiness; read each draft's `ready` value and the
+validated `audited_drafts` list first, since `provisional` is usually long.
 
 ## Collect and enrich
 

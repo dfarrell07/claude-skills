@@ -344,6 +344,28 @@ class PacketCase(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(any("jira_inventory" in gap["source"] for gap in packet["gaps"]))
 
+    def test_check_lists_collection_gaps_as_limitations(self):
+        responses, search = self.native_responses([])
+        responses[json.dumps(search)] = {"stdout": "[]", "exit": 1}
+        _, packet, destination = self.native_collect(responses)
+        write_json(destination / "decisions.json", [])
+        report = triage.check(destination)
+        self.assertTrue(report["valid"], report["errors"])
+        self.assertIn("collection gap: jira_inventory: complete assigned inventory unavailable", report["provisional"])
+        self.assertEqual(len(report["provisional"]), len(packet["gaps"]))
+
+    def test_check_reports_a_hand_edited_gap_and_everything_else(self):
+        def limits(gaps):
+            self.packet["gaps"] = gaps
+            return self.check()["provisional"]
+        others = limits([])
+        for gap in ("text", {"source": "x"}, {"source": "x", "reason": None}, None, 7):
+            with self.subTest(gap=gap):
+                self.assertEqual(limits([gap, {"source": "y", "reason": "kept"}]),
+                                 sorted([*others, "collection gap: " + json.dumps(gap), "collection gap: y: kept"]))
+        self.assertEqual(limits("text"), sorted([*others, 'collection gap: "text"']))
+        self.assertEqual(limits(None), others)
+
     def test_native_empty_inventory_is_success(self):
         responses, _ = self.native_responses([])
         result, packet, _ = self.native_collect(responses)

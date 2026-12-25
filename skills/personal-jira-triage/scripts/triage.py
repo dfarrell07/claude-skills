@@ -861,6 +861,11 @@ def check(directory):
             errors.append(message)
     packet = load_json(root / 'packet.json')
     require(type(packet.get('schema_version')) is int and packet['schema_version'] == VERSION, 'unsupported packet schema')
+    gaps = packet.get('gaps') or []
+    for g in gaps if isinstance(gaps, list) else [gaps]:
+        named = isinstance(g, dict) and isinstance(g.get('source'), str) and isinstance(g.get('reason'), str)
+        # A hand-edited gap of another shape is shown as it is, without losing the rest of the report.
+        provisional.append('collection gap: ' + (g['source'] + ': ' + g['reason'] if named else json.dumps(g)))
     sources, data = {}, {}
     resources = {}
     for s in packet.get('sources', []):
