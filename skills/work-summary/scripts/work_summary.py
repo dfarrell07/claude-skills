@@ -123,6 +123,8 @@ def collect(days_text, roots, now=None, *, since=None, until=None):
 
     def read_history(tickets):
         def once(message):
+            if jira['metadata']['status'] == 'ok':
+                jira['metadata']['status'] = 'partial'
             if message not in history_warnings:
                 history_warnings.add(message)
                 warn(message)

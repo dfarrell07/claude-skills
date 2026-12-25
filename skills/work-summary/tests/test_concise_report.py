@@ -18,6 +18,7 @@ sys.path.insert(0, str(SCRIPTS))
 import work_summary as ws  # noqa: E402
 from work_links import associate_work  # noqa: E402
 from capabilities import empty_local  # noqa: E402
+from jira_public_history import PublicReadError, collect_public_history  # noqa: E402
 
 
 class ConciseReportTest(unittest.TestCase):
@@ -557,6 +558,24 @@ class ConciseReportTest(unittest.TestCase):
         self.assertTrue(any('Reference expansion stopped early' in w for w in source['metadata']['warnings']))
         self.assertEqual(source['jira']['metadata']['status'],'partial')
         self.assertEqual(source['metadata']['reference_expansion']['status'],'failed')
+
+    def test_lost_public_history_makes_jira_partial_but_a_private_ticket_does_not(self):
+        def jira():
+            return {'metadata':{'status':'ok','site':'jira.example.test','warnings':[],'coverage':{'updated_by':{'status':'ok'}}},
+                    'activity':[],'issues':[{'key':'ACM-1','url':'https://jira.example.test/browse/ACM-1','title':'T',
+                                             'sensitive':False,'roles':['updated_by'],'source':{'key':'ACM-1','id':'1'}}]}
+        for code,status in ((429,'partial'),(503,'partial'),(404,'ok')):
+            def read(tickets,warn,reuse,code=code):
+                def reader(url):
+                    raise PublicReadError('http_error',code)
+                return collect_public_history(tickets,warn,reader=reader,reuse=reuse)
+            with self.subTest(code=code), patch.dict(os.environ,{'GH_HOST':'invalid@host'}), \
+                 patch.object(ws,'collect_local_safely',return_value=(empty_local(),'ok',{'status':'ok'})), \
+                 patch.object(ws,'collect_jira',return_value=jira()), \
+                 patch.object(ws,'collect_public_history',side_effect=read):
+                source=ws.collect('7',[])
+                self.assertEqual(source['jira']['metadata']['status'],status)
+                self.assertEqual('partly read' in ws.render(source),status=='partial')
 
     def test_local_collection_is_told_where_the_user_has_pull_requests(self):
         def discover(ledger,github):
