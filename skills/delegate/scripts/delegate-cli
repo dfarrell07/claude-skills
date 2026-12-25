@@ -1421,6 +1421,14 @@ NUDGE_PACE = knob("NUDGE_PACE", 0.8, 0.1, 2.0,
     "your own pool counts as tight below this pace ratio")  # the caller's own pool counts as tight below this pace ratio, or on hold or blocked
 
 
+def decision_room(now):
+    """{target: its entry} of the accounts a default run here could start on, for the hooks: explain() on cached readings no older than NUDGE_MAX_AGE
+    and not voided, so a hook never names an account a run would refuse. No request; one bwrap/sandbox-exec probe."""
+    cache, stamp = b.load_cache(), now.timestamp()
+    return {t: x for t, x in decision_for(now)["accounts"].items() if x["state"] == "ok"
+            and t in cache and not cache[t].get("invalid") and stamp - cache[t].get("at", 0) <= NUDGE_MAX_AGE}
+
+
 def nudge_line(now, alone=True):
     """-> one line when the calling Claude session's own pool is behind pace, naming where delegate has room; None
     otherwise. Cached readings only: no reading, no request."""
@@ -1465,23 +1473,14 @@ def nudge_parts(now):
                  + (f" with {b.until(pool.reset, now)} to reset" if pool.reset else "") + ", behind pace")
     else:  # blocked, or near a floor: judge's own reason says which limit
         tight = f"your {own} pool is {verdict}: {why}"
-    room = []
-    for group in ("open",):  # every account is listed once
-        names = []
-        for t in b.here(b.group_targets(group)):
-            if t == own or b.TARGETS[t].other or t not in cache or stamp - cache[t].get("at", 0) > NUDGE_MAX_AGE:
-                continue
-            got = b.from_json(cache[t]["pools"])
-            v = b.judge(t, got, now, None, cache[t].get("ratio"))[0]
-            if v not in USABLE or (v == "hold" and t in METERED_TARGETS):
-                continue
-            tt = b.TARGETS[t]
-            left = min((p.left for p in got if b.routed(tt.tool, p, tt.family)), default=None) \
-                if not isinstance(got, str) else None
-            names.append(t + (f" {left:.0f}%" if left is not None else f" ({v})"))
-        if names:
-            room.append(", ".join(names))
-    return tight, verdict, r, room
+    names = []
+    for t, x in decision_room(now).items():
+        if x.get("held") and t in METERED_TARGETS:  # a work account behind pace takes one run now and then: no place to send side work
+            continue
+        tt, got = b.TARGETS[t], b.from_json(cache[t]["pools"])
+        left = min((p.left for p in got if b.routed(tt.tool, p, tt.family)), default=None) if not isinstance(got, str) else None
+        names.append(t + (f" {left:.0f}%" if left is not None else " (metered)" if t in METERED_TARGETS else " (ok)"))
+    return tight, verdict, r, [", ".join(names)] if names else []
 
 
 SUBAGENT_TOOLS = ("Agent", "Task")
@@ -1562,7 +1561,7 @@ def cmd_subagent_gate():
                     if new_input is not None:
                         out["updatedInput"] = new_input
                 print(json.dumps({"hookSpecificOutput": out}))
-    except Exception:  # a hook must never fail or block a session on its own error
+    except (Exception, SystemExit):  # a hook must never fail or block a session on its own error
         pass
     sys.exit(0)
 
@@ -1580,6 +1579,7 @@ def surge_line(now):
         got = b.from_json(c["pools"])
         if not isinstance(got, str) and b.judge(t, got, now, own, c.get("ratio"))[0] == "surge":
             hot.append(t)
+    hot = hot and [t for t in decision_room(now) if t in hot]
     if not hot:
         return None
     return (f"delegate SURGE: {', '.join(hot)} will lose most of this week's quota unless used hard before its reset. "
@@ -1592,6 +1592,7 @@ def spare_line(now):
     """-> one line when a shared account is open to side work (budget.spare_hint), else None. No request here."""
     cache = b.load_cache()
     open_ = [t for t in b.here(b.group_targets("open")) if b.spare_hint(t, cache.get(t), now)]
+    open_ = open_ and [t for t in decision_room(now) if t in open_]
     if not open_:
         return None
     return (f"delegate: {', '.join(open_)} has quota that would lapse: send reviews, audits, research and other side "
@@ -1605,7 +1606,7 @@ def own_lapse_line(now):
     tool, own = b.caller()
     mine_here = tool == "claude" and own in b.TARGETS and not b.TARGETS[own].other
     c = mine_here and b.load_cache().get(own)
-    if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
+    if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE or own_scarce(now):  # scarce: the gate refuses subagents
         return None
     pools = b.from_json(c["pools"])
     if isinstance(pools, str) or b.judge(own, pools, now, own)[0] != "ok":
@@ -1629,7 +1630,7 @@ def cmd_nudge():
             for line in lines:
                 if line:
                     print(line)
-    except Exception:  # a hook must never fail or print a traceback into a session
+    except (Exception, SystemExit):  # a hook must never fail or print a traceback into a session
         pass
     sys.exit(0)
 

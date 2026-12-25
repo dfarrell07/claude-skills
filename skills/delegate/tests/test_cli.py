@@ -1845,7 +1845,8 @@ class NudgeFixture:
         self.verdicts = {"claude:personal": ("hold", 0.55, "week"), "agy:personal": ("ok", 1.2, "week"),
                          "codex:personal": ("hold", 0.7, "30d"), "codex:work": ("metered", None, ""),
                          "claude:work": ("metered", None, "")}
-        b.judge = lambda t, pools, now, own=None, learned=None, work=False: self.verdicts[t]
+        b.judge = lambda t, pools, now, own=None, learned=None, work=False: self.verdicts.get(
+            t, ("blocked", None, "not in this fixture"))
 
     def tearDown(self):
         b.caller, b.load_cache, b.judge, b.machine_profile = self.saved
@@ -1858,7 +1859,11 @@ class Nudge(NudgeFixture, unittest.TestCase):
         self.assertIsNone(cli.spare_line(NOW))
         b.machine_profile = lambda: "personal"
         b.spare_hint = lambda t, c, now: t == "claude:personal2"
-        line = cli.spare_line(NOW)
+        self.assertIsNone(cli.spare_line(NOW))  # a run would not start there: never named
+        self.verdicts["claude:personal2"] = ("spare", 2.0, "week")
+        self.cache["claude:personal2"] = {"at": NOW.timestamp(), "pools": []}
+        with unittest.mock.patch.object(b, "unmade", lambda t: False):
+            line = cli.spare_line(NOW)
         self.assertNotIn("\n", line)
         self.assertIn("claude:personal2", line)
         self.assertIn("Never invent work", line)
