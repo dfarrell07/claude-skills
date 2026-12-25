@@ -22,8 +22,8 @@ sys.exit(int(os.environ.get("JIRA_TEST_EXIT", "0")))
 """
 
 
-def issue(labels, resolution=None):
-    return json.dumps({"key": "EXAMPLE-1", "fields": {"labels": labels, "resolution": resolution}})
+def issue(labels, resolution=None, security=None):
+    return json.dumps({"key": "EXAMPLE-1", "fields": {"labels": labels, "resolution": resolution, "security": security}})
 
 
 class JiraScriptTest(unittest.TestCase):
@@ -76,6 +76,13 @@ class JiraScriptTest(unittest.TestCase):
         result = self.run_script("view", "EXAMPLE-1", reply=issue(["Security", "CVE-2026-0001"], {"name": "Done"}))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("WARNING: This issue has security labels", result.stderr)
+
+    def test_view_warns_for_a_security_level_without_labels(self):
+        result = self.run_script("view", "EXAMPLE-1", reply=issue([], security={"id": "1", "name": "Example Staff"}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WARNING: This issue has security labels or a security level", result.stderr)
+        fields = self.calls()[0][self.calls()[0].index("--fields") + 1]
+        self.assertIn("security", fields.split(","))
 
     def test_view_without_security_labels_is_quiet(self):
         for labels in (["docs"], []):
