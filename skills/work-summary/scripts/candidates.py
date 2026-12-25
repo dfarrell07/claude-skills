@@ -98,6 +98,8 @@ def note(body):
     return text(' '.join(lines), 160)
 
 
+# A title that opens with a ticket key, perhaps after a branch: "[release-4.20] NET-12: Bump x/net".
+TICKET = re.compile(r'(?:\[[^\]]*\]\s*)*(?P<key>[A-Z][A-Z0-9_]*-[1-9][0-9]*)(?:(?P<mark>\s*:|\s+[-–—]\s)|(?=\s))')
 VARIANT = re.compile(r'REPLACE-WITH-JIRA-KEY:?|\[[^\]]*\]|\([^)]*\)|\b(?:release-)?v?\d+(?:\.\d+)+\b|\bdevel\b', re.I)
 
 
@@ -211,6 +213,18 @@ class Digest:
         item = self.items[url]
         return self.own(item), family(item['title'])
 
+    def ticket_and_change(self, title):
+        """(leading ticket key or '', the rest); a word such as "HTTP-2" counts only if marked off or captured."""
+        match = TICKET.match(title or '')
+        if not match or not (match['mark'] or match['key'] in self.tickets):
+            return '', title
+        return match['key'], title[:match.start('key')] + title[match.end():]
+
+    def pattern_key(self, url):
+        # A change fanned out with a tracker per repository has one title behind keys of one project.
+        ticket, change = self.ticket_and_change(self.items[url]['title'])
+        return self.own(self.items[url]), ticket.rpartition('-')[0], family(change)
+
     def family_line(self, urls):
         items = [self.items[url] for url in urls]
         states = Counter(re.sub(r' \d\d-\d\d$', '', self.state(item)) for item in items)
@@ -225,6 +239,9 @@ class Digest:
         variants = list(dict.fromkeys(' '.join(VARIANT.findall(item['title'])) for item in items))
         varies = ('varies: ' + ', '.join(text(value, 40) or 'none' for value in variants[:6])
                   + (f' (+{len(variants) - 6} more)' if len(variants) > 6 else '') + ': ' if len(variants) > 1 else '')
+        tickets = list(dict.fromkeys(filter(None, (self.ticket_and_change(item['title'])[0] for item in items))))
+        if len(tickets) > 1:
+            varies = f"alike titles, different tickets {', '.join(tickets)}: " + varies
         return (f"- {len(urls)}× \"{text(items[0]['title'], 80)}\" ({counted(states.elements())}; "
                 f"{len(repos)} repo{'s' if len(repos) > 1 else ''}: {', '.join(repos[:4])}{' …' if len(repos) > 4 else ''}{others}; "
                 f"{span(self.dates(urls))}): " + varies
@@ -326,9 +343,12 @@ class Digest:
             lines.append(f'- (+{len(months) - LIMIT_CONTEXT} more repositories)')
         families = {}
         for url in self.events:
-            families.setdefault(self.family_key(url), []).append(url)
-        patterns = [(name, urls) for (_, name), urls in families.items()
-                    if name and (len({self.items[u]['repo'] for u in urls}) >= 3 or len(urls) >= 6)]
+            families.setdefault(self.pattern_key(url), []).append(url)
+        # Alike titles under different tickets are listed together only once they span three repositories; two tickets
+        # of one repository can then share a line, so the line names every ticket and claims no more than the titles.
+        patterns = [(name, urls) for (_, _, name), urls in families.items()
+                    if name and (len({self.items[u]['repo'] for u in urls}) >= 3
+                                 or max(Counter(map(self.family_key, urls)).values()) >= 6)]
         if patterns:
             lines.extend(['', '## Cross-repository patterns (one change fanned out across repositories or branches)'])
             for name, urls in sorted(patterns, key=lambda row: (-self.merged(row[1]), -len(row[1]))):
