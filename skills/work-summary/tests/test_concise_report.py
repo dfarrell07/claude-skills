@@ -218,6 +218,27 @@ class ConciseReportTest(unittest.TestCase):
         self.assertIn(issue['url'],ws.work_urls(source,ws.fallback_topics(source)[0]))
         self.assertNotIn('Merged:',report)
 
+    def test_fallback_names_merges_of_others_and_replies_on_your_own_pr(self):
+        source=self.capture()
+        pr=source['github']['prs'][0]
+        def report(author, *actions):
+            source['github']={'prs':[],'issues':[],'context_prs':[{**pr,'author_login':author}],'activity':[
+                {'item_url':pr['url'],'repo':pr['repo'],'number':pr['number'],'actor':'person','action':action,
+                 'at':f'2026-01-11T12:00:0{number}Z','url':pr['url'],'id':number,'body':''}
+                for number,action in enumerate(actions,1)]}
+            return ws.render(source).splitlines()[0]
+        self.assertEqual(report('teammate','merged','closed'),"- Merged teammate's PR: "+pr['title'])
+        self.assertEqual(report('teammate','review','merged','closed'),"- Merged teammate's PR: "+pr['title'])
+        self.assertEqual(report('teammate','review'),'- Reviewed: '+pr['title'])
+        self.assertEqual(report('Person','review'),'- Discussed: '+pr['title'])
+        # Merging someone else's PR later in the week does not outrank opening your own.
+        report('teammate','merged','closed')
+        own={**pr,'number':8,'url':pr['url']+'8','title':'Own change','author_login':'person','state':'open','merged_at':None}
+        source['github']['prs']=[own]
+        source['github']['activity'].append({'item_url':own['url'],'repo':own['repo'],'number':8,'actor':'person',
+            'action':'opened','at':'2026-01-10T12:00:00Z','url':own['url'],'id':8,'body':''})
+        self.assertEqual(ws.render(source).splitlines()[0],'- Opened: Own change')
+
     def test_passive_native_actor_events_are_context_until_substantive_work_exists(self):
         source=self.capture()
         pr=source['github']['prs'][0]

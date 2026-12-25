@@ -411,7 +411,9 @@ def fallback_topics(data, limit=12):
     for item in data['github']['prs']:
         if item.get('merged_at') and start is not None and start <= timestamp(item['merged_at']) <= end:
             add(item['url'], 0, timestamp(item['merged_at']), github_topic(item, 'Merged: ' + item['title']))
-    actions = {'opened': (1, 'Opened'), 'review': (2, 'Reviewed'),
+    login = (metadata.get('github_user') or '').casefold()
+    # Merging someone else's PR also records a "closed" event; say what happened, and to whose work.
+    actions = {'opened': (1, 'Opened'), 'merged': (1, 'Merged'), 'review': (2, 'Reviewed'),
                'review_comment': (3, 'Discussed'), 'issue_comment': (3, 'Discussed'),
                'closed': (4, 'Closed'),
                'reopened': (4, 'Reopened')}
@@ -421,7 +423,12 @@ def fallback_topics(data, limit=12):
         if event['action'] not in actions or event['item_url'] not in items:
             continue
         item = items[event['item_url']]
-        priority, verb = actions[event['action']]
+        action = event['action']
+        if action == 'review' and login and (item.get('author_login') or '').casefold() == login:
+            action = 'review_comment'  # answering reviewers on your own PR is not a review
+        priority, verb = actions[action]
+        if action == 'merged' and (item.get('author_login') or '').casefold() != login:
+            priority, verb = 2, f"Merged {item.get('author_login') or 'unknown'}'s PR"
         add(item['url'], priority, timestamp(event['at']), github_topic(item, verb + ': ' + item['title']))
     for event in data.get('jira', {}).get('activity', []):
         item = jira[event['key']]
