@@ -191,8 +191,10 @@ def read_archive(name):
     return git('cat-file', 'blob', blob).stdout if blob else None
 
 
-def publish(changes, message, squash=False):
-    """Commit {name: ciphertext} onto the branch (or, squashing, its current tree alone) and push it."""
+def publish(changes, message, squash=False, again='the same command'):
+    """Commit {name: ciphertext} onto the branch (or, squashing, its current tree alone) and push it.
+
+    again: what to run after a push that failed."""
     base, entries = head(), tree_entries()
     for name, cipher in changes.items():
         blob = git('hash-object', '-w', '--stdin', data=cipher).stdout.decode().strip()
@@ -206,8 +208,12 @@ def publish(changes, message, squash=False):
     lease = [f'--force-with-lease=refs/heads/{BRANCH}:{base or ""}'] if squash else []
     try:
         git('push', '--quiet', *lease, REMOTE, f'{commit}:refs/heads/{BRANCH}')
-    except Refused as error:
-        raise Refused(f'{error}\nnothing changed; another computer may have pushed meanwhile: run sync again')
+    except Refused as error:  # the connection can also drop after the remote took it
+        now = git('ls-remote', REMOTE, f'refs/heads/{BRANCH}', ok=(0, 128))
+        if now.stdout.decode().split()[:1] != [commit]:
+            raise Refused(f'{error}\n' + (f'{REMOTE} cannot be reached to see whether it arrived'
+                                          if now.returncode else 'nothing changed; another computer may have pushed '
+                                          'meanwhile') + f': run {again} again')
     git('update-ref', DATA, commit)
     SEEN['head'] = commit
     return commit
@@ -222,18 +228,25 @@ def state_file(name):
 
 def load_state(name):
     path = state_file(name)
+    pushing = path.with_suffix('.pushing')
+    if (pushing.is_file() and not (path.is_file() and path.stat().st_mtime_ns > pushing.stat().st_mtime_ns)
+            and in_history(json.loads(pushing.read_text())['blob'])):
+        os.replace(pushing, path)  # a seal stopped after its push arrived and before it was recorded
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
-def save_state(name, archive, folder, manifest):
+def save_state(name, archive, folder, manifest, pushing=None):
+    """Remember the archive this computer last sealed or opened; pushing: one about to be pushed, as blob id."""
     path = state_file(name)
     path.parent.mkdir(mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     with os.fdopen(fd, 'w') as stream:
-        json.dump({'archive': archive, 'blob': archives().get(name), 'dir': str(folder), 'manifest': manifest},
-                  stream)
-    os.replace(tmp, path)
-    looked_file(name).unlink(missing_ok=True)
+        json.dump({'archive': archive, 'blob': pushing or archives().get(name), 'dir': str(folder),
+                   'manifest': manifest}, stream)
+    os.replace(tmp, path.with_suffix('.pushing') if pushing else path)
+    if not pushing:
+        path.with_suffix('.pushing').unlink(missing_ok=True)
+        looked_file(name).unlink(missing_ok=True)
 
 
 def looked_file(name):
@@ -585,7 +598,9 @@ def _seal(name, folder=None, force=False, identity=None):
         check_header(name, current, recipients)
     data, manifest = pack(folder)
     cipher = encrypt(data, recipients)
-    publish({name: cipher}, f'private: seal {name}')
+    blob = git('hash-object', '--stdin', data=cipher).stdout.decode().strip()
+    save_state(name, sha256(cipher), folder, manifest, pushing=blob)
+    publish({name: cipher}, f'private: seal {name}', again='sync')
     save_state(name, sha256(cipher), folder, manifest)
     report('sealed and pushed', name, folder, cipher, manifest, recipients)
 

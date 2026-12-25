@@ -52,7 +52,7 @@ guarantees:
   during the YubiKey touch, or a branch rewritten by `squash`. Nothing is
   deleted unless it matches a version still on the branch.
 - Plaintext never opens where a git repository would track it.
-- A rejected push changes nothing; run `sync` again.
+- A rejected push changes nothing, and says what to run again.
 
 ## Data directories that are git repositories
 

@@ -206,6 +206,62 @@ class Lifecycle(unittest.TestCase):
         self.refused('c', 'seal', 'demo', '--force')
         self.assertIn('sealed and pushed', self.ok('c', 'seal', 'demo', '--force'))  # said once, then your call
 
+    def on_push(self, script):
+        """An environment where git push runs, then a shell script decides how it ends."""
+        shim = self.tmp / 'shim'
+        shim.mkdir(exist_ok=True)
+        (shim / 'git').write_text(f'#!/bin/sh\ncase " $* " in *" push "*) {shutil.which("git")} "$@"; {script};; '
+                                  f'esac\nexec {shutil.which("git")} "$@"\n')
+        os.chmod(shim / 'git', 0o755)
+        return {'PATH': f'{shim}:{os.environ["PATH"]}'}
+
+    def test_a_push_that_arrived_is_no_conflict(self):
+        killed = self.on_push('kill -9 $PPID; exit 1')
+        self.assertEqual(self.tool('a', 'sync', 'demo', extra_env=killed).returncode, -9)  # the first seal
+        self.assertIn('demo: up to date', self.ok('a', 'status', key=None))
+        (self.store['a'] / 'a.md').write_text('v2\n')
+        self.assertEqual(self.tool('a', 'sync', 'demo', extra_env=killed).returncode, -9)
+        (self.store['a'] / 'a.md').write_text('v3\n')
+        self.assertIn('demo: local changes', self.ok('a', 'status'))
+        self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo'))
+        (self.store['a'] / 'a.md').write_text('v4\n')
+        self.assertEqual(self.tool('a', 'sync', 'demo', extra_env=killed).returncode, -9)
+        self.ok('b', 'sync', 'demo')
+        (self.store['b'] / 'b.md').write_text('on top of v4\n')
+        self.ok('b', 'sync', 'demo')
+        self.assertIn('newer archive pushed elsewhere', self.ok('a', 'status'))
+        self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
+        (self.store['a'] / 'a.md').write_text('v5\n')
+        recorded = Path(git('rev-parse', '--absolute-git-dir', cwd=self.tmp / 'a').strip()) / 'private' / 'demo.json'
+        older = recorded.read_text()
+        dropped = self.on_push('echo "the remote end hung up unexpectedly" >&2; exit 128')
+        self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo', extra_env=dropped))
+        self.assertIn('demo: up to date', self.ok('a', 'status'))
+        recorded.with_suffix('.pushing').write_text(older)  # a note that outlived a later seal or open
+        os.utime(recorded.with_suffix('.pushing'), (1, 1))
+        self.assertIn('demo: up to date', self.ok('a', 'status'))
+
+    def test_a_push_that_never_arrived_is_still_a_local_change(self):
+        self.ok('a', 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('v2\n')
+        remote = self.tmp / 'remote.git'
+        lost = self.on_push(f'mv {remote} {remote}.gone; exit 128')
+        (remote / 'hooks').mkdir(exist_ok=True)
+        (remote / 'hooks' / 'pre-receive').write_text('#!/bin/sh\nexit 1\n')
+        os.chmod(remote / 'hooks' / 'pre-receive', 0o755)
+        self.assertIn('cannot be reached to see whether it arrived',
+                      self.tool('a', 'sync', 'demo', extra_env=lost).stderr)
+        Path(f'{remote}.gone').rename(remote)
+        self.assertIn('nothing changed', self.refused('a', 'sync', 'demo'))
+        (remote / 'hooks' / 'pre-receive').unlink()
+        self.assertIn('demo: local changes', self.ok('a', 'status'))
+        (self.store['a'] / 'a.md').write_text('alpha\n')  # undone: nothing left to seal
+        self.assertIn('demo: up to date', self.ok('a', 'status'))
+        self.ok('b', 'sync', 'demo')
+        (self.store['b'] / 'a.md').write_text('v3\n')
+        self.ok('b', 'sync', 'demo')
+        self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
+
     def on_age(self, mode, script):
         """An environment where age --encrypt/--decrypt first runs a shell script, as if while it waits."""
         shim = self.tmp / 'shim'
@@ -235,6 +291,8 @@ class Lifecycle(unittest.TestCase):
                 result = self.tool('a', *command, extra_env=env)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn('nothing changed; another computer may have pushed', result.stderr)
+                self.assertIn('run the same command again' if command == ('rekey',) else 'run sync again',
+                              result.stderr)  # a sync would leave the dropped key working
                 self.assertIn('demo: up to date', self.ok('b', 'status'))  # b's version is still the pushed one
                 self.assertIn('both changed', self.ok('a', 'status'))
                 (self.store['a'] / 'b.md').write_text(f'from b before {mode}\n')
