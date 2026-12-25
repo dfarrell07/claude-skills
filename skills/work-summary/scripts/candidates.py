@@ -79,9 +79,12 @@ def adf_text(value):
 
 def summary_line(body):
     """First line of a PR description that says something, skipping template headings."""
-    for line in (body or '').splitlines():
+    # A template's hidden instructions often span several lines. One that is never closed hides the
+    # rest only where it opens a line; inside a sentence, "<!--" is text.
+    body = re.sub(r'<!--.*?-->', '', body or '', flags=re.S)
+    for line in re.sub(r'^\s*<!--.*', '', body, count=1, flags=re.S | re.M).splitlines():
         line = line.strip().lstrip('-*> ').strip()
-        if line and not line.startswith(('#', '<!--', '|', '```')) and not line.endswith(':'):
+        if line and not line.startswith(('#', '|', '```')) and not line.endswith(':'):
             return text(line, 160)
     return ''
 

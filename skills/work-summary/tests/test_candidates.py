@@ -372,6 +372,17 @@ class CandidatesTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(note(body), expected)
 
+    def test_summary_skips_hidden_template_instructions(self):
+        data = capture()
+        for body in ('<!--\nThanks for sending a PR!\nDescribe it below.\n-->\n## What\nRenews the lease earlier.',
+                     '<!-- one line --> Renews the lease earlier.\n<!-- never closed\nKeep this.'):
+            data['github']['prs'][0]['body'] = body
+            self.assertIn('  - summary: Renews the lease earlier.\n', candidates(data))
+        data['github']['prs'][0]['body'] = 'Accept "<!--" in titles.\nMore.'
+        self.assertIn('  - summary: Accept "<!--" in titles.\n', candidates(data))
+        data['github']['prs'][0]['body'] = '<!--\nDescribe it below.\n-->\n'
+        self.assertNotIn('  - summary:', candidates(data))
+
     def test_personal_namespace_repositories_follow_work_repositories(self):
         data = capture()
         own = [{'kind': 'github', 'host': 'github.com', 'repo': 'me/dotfiles', 'name': 'origin'}]
