@@ -20,7 +20,8 @@ GITLAB_MR = re.compile(r'(/(?:[A-Za-z0-9_.-]+/){2,}-/merge_requests/[1-9][0-9]*)
 def urls(text):
     """Each URL in text with trailing punctuation stripped, as (original, parts); bad authorities skipped."""
     for match in URL.finditer(text or ''):
-        original = match.group().rstrip('.,;:!?`\'’”')
+        # Markdown emphasis around a link is not part of it; GitHub trims the same characters.
+        original = match.group().rstrip('.,;:!?`\'’”*_~')
         try:
             parts = urlsplit(original)
             # Accessing port also rejects invalid and out-of-range authorities.

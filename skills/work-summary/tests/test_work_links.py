@@ -125,6 +125,8 @@ class WorkLinksTest(unittest.TestCase):
                 self.assertEqual(found(rejected), [])
         self.assertEqual(found('https://GitLab.Example.test/a/b/-/merge_requests/3'),
                          ['https://gitlab.example.test/a/b/-/merge_requests/3'])
+        for mark in ('**', '_', '~~'):
+            self.assertEqual(found(f'{mark}https://github.com/o/r/pull/8{mark}'), ['https://github.com/o/r/pull/8'])
         for page in ('diffs', 'pipelines', 'diffs?commit_id=0a1b2c3#note_4'):
             self.assertEqual(found('https://gitlab.example.test/a/b/-/merge_requests/3/' + page),
                              ['https://gitlab.example.test/a/b/-/merge_requests/3'])
@@ -412,7 +414,7 @@ class WorkLinksTest(unittest.TestCase):
                 self.assertEqual(pr['jira_links'][0]['key'], 'VERSION-4')
 
     def test_browse_links_keep_keys_with_sentence_punctuation_or_code_quotes(self):
-        for suffix in ('.', ', then verify.', '`', ';', '!', '?', "'.", '’', '”'):
+        for suffix in ('.', ', then verify.', '`', ';', '!', '?', "'.", '’', '”', '**', '_.'):
             for host in ('jira.example.test', 'other-jira.example'):
                 data = self.capture()
                 pr = data['github']['prs'][0]
