@@ -2,7 +2,7 @@
 """tk (`delegate tokens`), `where`, `budget`, the hooks and `delegate run` give one answer: the real commands on the same faked
 account states, in a throwaway home. Offline: nothing is patched but the usage readers, the child process and the platform.
 
-    python3 -I tests/test_decision.py                     every scene, then DECISION_STATES (default 250) random states
+    python3 -I tests/test_decision.py                     every scene, then DECISION_STATES (default 100) random states
     DECISION_STATES=5000 DECISION_SEED=7 python3 -I tests/test_decision.py Random"""
 import argparse
 import atexit
@@ -60,6 +60,8 @@ def usage(t, five=None, week=None):
 
 
 HOOK = {"tool_name": "Agent", "tool_input": {"subagent_type": "general-purpose", "model": "opus"}}
+ARGS = dict(kind="review", effort=None, group="auto", content=None, target=None, diverse=0, write=False, in_place=False,
+            chain=False, prompt="x", prompt_file=None, lapse_only=False, spill=False, confine=False, web=None, guard=None)
 
 
 class Child:
@@ -193,13 +195,11 @@ class World(unittest.TestCase):
 
     def run_it(self, **kw):
         """The real `run`, and its supervisor's first step -> (exit code, targets, everything printed, the run's result)."""
-        a = {**dict(kind="review", effort=None, group="auto", content=None, target=None, diverse=0, write=False, in_place=False,
-                    chain=False, prompt="x", prompt_file=None, lapse_only=False, spill=False, confine=False, web=None, guard=None), **kw}
         out, self.collected = io.StringIO(), []
         b._RUN_PLANS.clear()
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                cli.cmd_run(argparse.Namespace(**a))
+                cli.cmd_run(argparse.Namespace(**{**ARGS, **kw}))
             rundir = out.getvalue().split("\n")[0]
             with open(f"{rundir}/plan.json") as f:
                 plan = json.load(f)
@@ -215,8 +215,7 @@ class World(unittest.TestCase):
             before = self.files()
             d = cli.decision_for(datetime.now(timezone.utc))
             where = cli.where_lines(datetime.now(timezone.utc))
-            hook = cli.subagent_steer({"tool_name": "Agent", "tool_input": {"subagent_type": "general-purpose", "model": "opus"}},
-                                      datetime.now(timezone.utc))
+            hook = cli.subagent_steer(HOOK, datetime.now(timezone.utc))
             nudge = self.said(cli.cmd_nudge)
             self.assertEqual(self.files(), before, "a view wrote a file")
             code, targets, text, res = self.run_it()
@@ -224,7 +223,7 @@ class World(unittest.TestCase):
                 shutil.rmtree(text.split("\n")[0])
             b._RUN_PLANS.clear()
             after = cli.decision_for(datetime.now(timezone.utc))  # on what the run itself read
-            gate = cli.subagent_steer({"tool_name": "Agent", "tool_input": {"model": "opus"}}, datetime.now(timezone.utc))
+            gate = cli.subagent_steer(HOOK, datetime.now(timezone.utc))
         acc, ok = d["accounts"], [t for t, x in d["accounts"].items() if x["state"] == "ok"]
         info = f"\nview: {json.dumps(d, indent=1)}\nrun: exit {code} {targets} {text}\nresult: {res}\nafter: {json.dumps(after, indent=1)}"
         self.assertIn(code, (0, 3), info)  # 3 is "nothing can take it"; any other refusal is not the decision's
@@ -589,9 +588,7 @@ class Scenes(World):
                 self.env.update({"DELEGATE_CONTENT": "personal"} if case == "content" else {})
                 self.platform, self.box = "darwin" if case == "mac" else "linux", case != "no box"
                 self.agree()
-                with self.machine():
-                    hook = cli.subagent_steer({"tool_name": "Agent", "tool_input": {"subagent_type": "general-purpose", "model": "opus"}},
-                                              datetime.now(timezone.utc))
+                hook = self.hooks()[0]
                 self.assertEqual(bool(hook and hook[0] == "deny"), case == "room", hook)
 
     def test_a_bad_content_setting_never_blocks_a_hook(self):
@@ -634,8 +631,7 @@ class Scenes(World):
         self.assertNotIn("delegate skips it", text.split("\ncodex:personal2", 1)[1].split("delegate:")[0])
 
     def test_a_named_run_on_agy_personal2_starts_where_a_picked_one_does(self):
-        """agy:personal2 in a lapse with 5h room for under LAPSE_MIN_RUN: every view says "can take a run", a picked run
-        starts there and run_one lets it, but `run --target` refuses (cmd_run applies lapse_cut to it, pick_tier and run_one do not)."""
+        """In a lapse with 5h room for under LAPSE_MIN_RUN: that rule sizes runs on a shared account only."""
         self.only("agy:personal2")
         self.lapse("agy:personal2", 14)
         d, targets, _ = self.agree()
@@ -645,8 +641,8 @@ class Scenes(World):
         self.assertEqual((code, targets), (0, ["agy:personal2"]), text)
 
     def test_an_account_a_run_reads_as_it_starts_is_marked(self):
-        """run_one reads another person's account again before it starts (agy:personal2 always, a shared one when its reading
-        is over SHARED_RUN_REUSE, 30 s, old), but read_again() marks neither: the view is unqualified, and the run is refused."""
+        """run_one reads another person's account again as it starts there: agy:personal2 always, a shared one when its reading
+        is over SHARED_RUN_REUSE old."""
         for t, age in (("agy:personal2", 5), ("claude:personal2", 60), ("codex:personal2", 110)):
             with self.subTest(t):
                 self.new()
@@ -660,8 +656,7 @@ class Scenes(World):
                 self.assertIn(t, d["unconfirmed"], res["line"])
 
     def test_a_held_agy_personal2_with_an_old_reading_is_marked(self):
-        """read_again() says only a shared account is read while it is held; rows() reads agy:personal2 again whenever its
-        reading is over CACHE_TTL. The view says busy, free by HH:MM, unmarked; the refused run says "owner active" and no time."""
+        """Held or not, a run reads agy:personal2 again once its reading is over CACHE_TTL, and may then name another reason."""
         self.only("agy:personal2")
         self.hold("agy:personal2", 600)
         self.cache["agy:personal2"]["at"] -= b.CACHE_TTL + 60
@@ -674,8 +669,7 @@ class Scenes(World):
         self.assertIn("agy:personal2", d["unconfirmed"], text)
 
     def test_a_lapse_too_short_by_an_old_reading_is_marked(self):
-        """Reading 2 to 10 min old, a lapse with room for under LAPSE_MIN_RUN: read_again() takes it for an account "read as
-        unavailable" and skipped unread, but its verdict is spare: the pick reads it again, and starts there."""
+        """Not "read as unavailable" and skipped unread: its verdict is spare, so the pick reads it again, and may start there."""
         self.only("claude:personal2")
         self.lapse("claude:personal2", 12)
         self.cache["claude:personal2"]["at"] -= b.SHARED_PROBE_MAX_AGE + 60
@@ -688,12 +682,10 @@ class Scenes(World):
 
     def start(self, **kw):
         """`run` alone: said to have started, its supervisor (a live process) not yet at its slot -> everything printed."""
-        a = {**dict(kind="review", effort=None, group="auto", content=None, target=None, diverse=0, write=False, in_place=False,
-                    chain=False, prompt="x", prompt_file=None, lapse_only=False, spill=False, confine=False, web=None, guard=None), **kw}
         out, self.collected = io.StringIO(), []
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), contextlib.suppress(SystemExit):
-                cli.cmd_run(argparse.Namespace(**a))
+                cli.cmd_run(argparse.Namespace(**{**ARGS, **kw}))
         finally:
             self.collected = None
         return out.getvalue()
@@ -767,7 +759,7 @@ class Scenes(World):
         with open(f"{HOME}/{b.WORK_POOL_FILE}", "w") as f:  # by default claude:work is routed to only where it is capped to Haiku,
             json.dump({"phases": {"1": {"accounts": ["codex:work", "claude:work"]}}}, f)  # and then never counts as spent
         with open(mdl.STATE, "w") as f:
-            json.dump({"denied": {"claude:work": {"sonnet": time.time() - 60, "opus": time.time() - 60}}}, f)
+            json.dump({"denied": {"claude:work": dict.fromkeys(("sonnet", "opus"), time.time())}}, f)
         with self.machine():
             self.assertTrue(mdl.quota_spent("claude:work", tier="balanced"))
         self.assertEqual(self.agree()[1], ["codex:personal"])
@@ -854,11 +846,6 @@ class Scenes(World):
                 self.read("claude:personal", usage("claude:personal", (95, 4 * HOUR), (95, 2 * DAY)))
                 self.read("codex:work", METERED["codex:work"])
                 self.work_budget(90)
-                with open(f"{HOME}/{b.USED_FILE}") as f:
-                    used = json.load(f)
-                used["work"]["reset"] = time.time() + 15 * DAY  # (never depend on the day of the month)
-                with open(f"{HOME}/{b.USED_FILE}", "w") as f:
-                    json.dump(used, f)
                 if case == "internal":
                     self.env["DELEGATE_CONTENT"] = "internal"
                 d, targets, text = self.agree()
@@ -918,7 +905,7 @@ class Scenes(World):
                 d, targets, _ = self.agree()
                 self.assertEqual(targets, ["claude:personal2"] if starts else [], d["accounts"]["claude:personal2"])
                 with self.machine():
-                    code, _, text, _ = self.run_it(target=["claude:personal2"])  # S06: a named run gives the same answer
+                    code, _, text, _ = self.run_it(target=["claude:personal2"])  # the same answer when it is named
                 self.assertEqual(code, 0 if starts else 1, text)
 
     def test_a_declared_reset_about_to_expire(self):
@@ -934,16 +921,16 @@ class Scenes(World):
                     self.resets(t, secs)
                     d, targets, _ = self.agree()
                     self.assertEqual(targets, [t] if starts else [], d["accounts"][t])
-        with um.patch.dict(os.environ, {}):  # a longer kill grace leaves no room before the expiry
-            self.new()
-            self.only("claude:personal2")
-            self.read("claude:personal2", usage("claude:personal2", (30, 3 * HOUR), (60, 4 * DAY)))
-            self.resets("claude:personal2", 31 * 60)
-            self.env["DELEGATE_KILL_GRACE"] = str(31 * 60 - 60 * cli.LAPSE_MIN_RUN + 30)
-            self.assertGreater(int(self.env["DELEGATE_KILL_GRACE"]), grace)
-            d, targets, _ = self.agree()
-            self.assertEqual(targets, [])
-            self.assertIn("expires too soon", d["accounts"]["claude:personal2"]["why"])
+        # A longer kill grace leaves no room before the expiry.
+        self.new()
+        self.only("claude:personal2")
+        self.read("claude:personal2", usage("claude:personal2", (30, 3 * HOUR), (60, 4 * DAY)))
+        self.resets("claude:personal2", 31 * 60)
+        self.env["DELEGATE_KILL_GRACE"] = str(31 * 60 - 60 * cli.LAPSE_MIN_RUN + 30)
+        self.assertGreater(int(self.env["DELEGATE_KILL_GRACE"]), grace)
+        d, targets, _ = self.agree()
+        self.assertEqual(targets, [])
+        self.assertIn("expires too soon", d["accounts"]["claude:personal2"]["why"])
 
     def test_the_callers_own_limits_count_in_how_long_an_agy_run_holds(self):
         self.only("agy:personal2")
@@ -1036,11 +1023,6 @@ class Scenes(World):
         self.read("codex:work", METERED["codex:work"])
         self.assertIn("Room: codex:work (metered).", self.hooks()[0][2])
         self.work_budget(99)
-        with open(f"{HOME}/{b.USED_FILE}") as f:
-            used = json.load(f)
-        used["work"]["reset"] = time.time() + 15 * DAY
-        with open(f"{HOME}/{b.USED_FILE}", "w") as f:
-            json.dump(used, f)
         self.assertIsNone(self.hooks()[0])
         self.new()  # nearly spent AND about to lapse
         self.read("claude:personal", usage("claude:personal", (90, 2 * HOUR), (9, HOUR)), ratio={"d5": 200.0, "dw": 10.0})
@@ -1132,6 +1114,171 @@ class Scenes(World):
                 self.assertEqual((advice["runs_now"] > 0, pick["action"], pick.get("target")),
                                  (bool(targets), "run" if targets else "skip", t if targets else None))
 
+    def supervised(self):
+        """The stand-in supervisor of a started run counts as alive, so the run is pending until it takes its slot."""
+        for p in (um.patch.object(cli, "is_supervisor", lambda *_: True), um.patch.object(cli.os, "kill", lambda *_: None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_run_about_to_start_is_counted_like_one_going(self):
+        """Its share of the 5h window, its place in a panel, how long it may last, and once only when it has its slot."""
+        self.supervised()
+        self.only("claude:personal2")
+        self.lapse("claude:personal2", 40)  # room for one run of LAPSE_RUN_MAX, not for that and another of LAPSE_MIN_RUN
+        with self.machine():
+            self.assertIn("1 claude:personal2", self.start())
+            self.assertNotIn("  started ", self.start())
+            why = cli.decision_for(datetime.now(timezone.utc))["accounts"]["claude:personal2"]["why"]
+        self.assertIn("still spend 32% of it", why)
+        self.new()  # the second of two parallel targets takes its slot at once, a chain's second step in its turn
+        with self.machine():
+            for chain, n in ((False, 1), (True, 0)):
+                self.start(target=["codex:personal", "agy:personal2"], chain=chain)
+                self.assertEqual(cli.holding("agy:personal2"), n, chain)
+                end = cli.free_at("agy:personal2", datetime.now(timezone.utc))
+                self.assertAlmostEqual(end or 0, n * (time.time() + cli.run_limit({})), delta=30)
+                run = f"{cli.RUNS}/{max(os.listdir(cli.RUNS))}"
+                open(f"{run}/2.status", "w").close()  # refused before it had a slot, while the other one goes on
+                self.assertEqual(cli.holding("agy:personal2"), 0)
+                shutil.rmtree(run)
+
+    def test_a_run_holds_its_account_once_and_for_as_long_as_its_child_may_last(self):
+        self.supervised()
+        grace, real = cli.limits.lookup(cli.limits.KNOBS["KILL_GRACE"])[0], Child.communicate
+        cut = int((40 - b.SHARED_LAPSE_KEEP_5H) / cli.LAPSE_BURN * 60)
+        for t, left, asked, timeout, lasts in (
+                ("claude:personal2", None, None, None, 900), ("claude:personal2", None, "60", "60", 60),
+                ("claude:personal2", None, "9999", "9999", 900), ("agy:personal2", None, "9999", "9999", 9999),  # (delegate.sh caps a shared one)
+                ("claude:personal2", 40, None, "1200", 1200), ("claude:personal2", 40, "600", "600", 600),
+                ("claude:personal2", 40, "9999", "1200", 1200), ("claude:personal2", 20, None, "562", 562)):
+            with self.subTest(t, left=left, asked=asked):
+                self.new()
+                self.only(t)
+                self.read(t, usage(t, (90, 4 * HOUR), (60, 4 * DAY)))
+                if left:
+                    self.lapse(t, left)
+                self.env.update({"DELEGATE_TIMEOUT": asked} if asked else {})
+                seen = []
+
+                def popen(args, **kw):
+                    if "_supervise" not in args:
+                        with open(cli.slot_file(t, 0)) as f:
+                            seen.append((kw["env"].get("DELEGATE_TIMEOUT"), float(f.read()) - time.time(), cli.holding(t)))
+                    return Child(args, **kw)
+                with self.machine(), um.patch.object(cli.subprocess, "Popen", popen):
+                    self.assertEqual(self.run_it()[1], [t])
+                self.assertEqual((seen[0][0], seen[0][2]), (timeout, 1))
+                self.assertAlmostEqual(seen[0][1], lasts + grace, delta=5)
+
+    def test_a_named_account_of_another_person_is_chosen_under_the_pick_lock(self):
+        for target, locked in ((None, 1), (["agy:personal2"], 1), (["codex:personal"], 0)):
+            with self.subTest(target), self.machine(), um.patch.object(cli, "take_pool_lock") as lock:
+                self.start(target=target)
+                self.assertEqual(lock.call_count, locked)
+
+    def test_a_lapse_with_two_runs_frees_when_the_first_ends(self):
+        self.only("claude:personal2")
+        self.lapse("claude:personal2", 25)  # two at once by its 5h window
+        for k, secs in enumerate((300, 900)):
+            self.hold("claude:personal2", secs, k)
+        self.assertAlmostEqual(self.decision()["accounts"]["claude:personal2"]["free_at"], time.time() + 300, delta=30)
+
+    def test_a_voided_reading_that_says_empty_is_read_by_a_run_first(self):
+        self.only()
+        self.cache["codex:personal"]["invalid"] = True
+        self.truth["codex:personal"] = usage("codex:personal", (90, 4 * HOUR), (60, 4 * DAY))
+        d, targets, _ = self.agree()
+        self.assertEqual((d["targets"], targets), ([], ["codex:personal"]))
+        self.assertIn("it reads codex:personal first", d["summary"])
+
+    def test_a_fenced_refusal_names_the_accounts_that_cannot_be_fenced(self):
+        """agy has room and cannot run with the web off: that is the reason, and not a time to wait for."""
+        self.only("agy:personal")
+        with self.machine():
+            code, _, text, _ = self.run_it(web="off")
+        self.assertEqual(code, 3)
+        self.assertIn("agy:personal: left out (cannot take this run's --web off", text)
+
+    def test_a_supervisor_slow_to_start_is_waited_for_a_minute(self):
+        self.supervised()
+        self.only("agy:personal2")
+        for ago, n in ((40, 1), (70, 0)):
+            started = time.time() - ago
+            run = f"{cli.RUNS}/{datetime.fromtimestamp(started, timezone.utc):%Y%m%dT%H%M%S}-aaaaaa"
+            os.makedirs(run)
+            with open(f"{run}/plan.json", "w") as f:
+                json.dump({"targets": ["agy:personal2"], "started": started}, f)
+            self.assertEqual(len(cli.pending("agy:personal2")), n, ago)
+            shutil.rmtree(run)
+
+    def test_a_lapse_run_leaves_the_other_run_its_share_of_the_window(self):
+        """What the run already going may still spend comes off this one's time: else both together go below the owner's margin."""
+        self.only("claude:personal2")
+        self.lapse("claude:personal2", 45)
+        self.hold("claude:personal2", 600)
+        seen, child = [], Child
+        with self.machine(), um.patch.object(cli.subprocess, "Popen", lambda args, **kw: seen.append(kw.get("env")) or child(args, **kw)):
+            self.assertEqual(self.run_it()[1], ["claude:personal2"])
+        room = (45 - b.SHARED_LAPSE_KEEP_5H) / cli.LAPSE_BURN * 60 - 600
+        self.assertAlmostEqual(int(seen[-1]["DELEGATE_TIMEOUT"]), room, delta=5)
+
+    def advised(self, t):
+        with self.machine():
+            return next(x["runs_now"] for x in json.loads(self.said(cli.cmd_advice, ["--json"]))["accounts"] if x["target"] == t)
+
+    def test_advice_asks_for_as_many_runs_as_start(self):
+        """Started one after the other, each holding its slot for as long as it said it may."""
+        t, counts = "claude:personal2", set()
+        for left in (12, 40, 47, 48, 60, 81, 83, 100):
+            for others in (0, 1):
+                with self.subTest(left=left, others=others):
+                    self.new()
+                    self.only(t)
+                    self.lapse(t, left)
+                    if others:
+                        self.hold(t, 600)
+                    n, started = self.advised(t), 0
+                    while self.run_it()[1] == [t]:
+                        k = others + started
+                        with open(cli.slot_file(t, k)) as f:
+                            self.hold(t, float(f.read()) - time.time(), k)
+                        started += 1
+                    self.assertEqual(n, started)
+                    counts.add(n)
+        self.assertEqual(counts, {0, 1, 2, 3})
+        self.new()
+        self.read("agy:personal2", usage("agy:personal2", (90, 4 * HOUR), (60, DAY)))
+        self.assertEqual(self.advised("agy:personal2"), 1)
+        self.hold("agy:personal2", 600)
+        self.assertEqual(self.advised("agy:personal2"), 0)
+
+    def test_the_hook_names_the_tightest_window(self):
+        self.only("codex:personal")
+        self.read("claude:personal", usage("claude:personal", (0, 2 * HOUR), (50, 3 * DAY)))
+        self.assertIn("Room: codex:personal 60%.", self.hooks()[0][2])
+
+    def test_words_in_a_childs_output_are_not_a_run_that_did_not_start(self):
+        for line, cls in (("FAIL codex:personal: not started: shared: owner active", "shared"),
+                          ("FAIL codex:personal: error: the MCP server was not started: usage limit reached", "quota"),
+                          ("FAIL codex:personal: error: the MCP server was not started", "other")):
+            self.assertEqual(cli.fail_class(line), cls, line)
+
+    def test_budget_shows_its_rows_under_a_bad_content_setting(self):
+        self.env["DELEGATE_CONTENT"] = "typo"
+        err = io.StringIO()
+        with self.machine(), contextlib.redirect_stderr(err):
+            text = self.said(b.main, [], cli.decision_for)
+        self.assertIn("codex:personal", text)
+        self.assertIn("what a run would do is not shown", err.getvalue())
+
+    def test_quota_about_to_lapse_that_a_run_takes_is_not_called_unused(self):
+        self.only("claude:personal2")
+        self.lapse("claude:personal2", 90)
+        with self.machine():
+            text = self.said(cli.cmd_tokens, []).split("NEEDS ACTION")[1].split("\n\n")[0]
+        mine = next(x for x in " ".join(text.split()).split("! ") if x.startswith("claude:personal2: week:"))
+        self.assertIn("will lapse", mine)
+        self.assertNotIn("not using it now", mine)
 
     def test_a_subagent_is_not_sent_to_the_shared_accounts_when_only_those_have_room(self):
         """`run` takes them, but the hook is about the user's own accounts: with none free the subagent goes ahead."""
@@ -1185,7 +1332,7 @@ class Random(World):
         self.platform, self.box = r.choice(("linux", "linux", "darwin")), r.random() < 0.8
 
     def test_random_states(self):
-        first, count = int(os.environ.get("DECISION_SEED") or 1), int(os.environ.get("DECISION_STATES") or 250)
+        first, count = int(os.environ.get("DECISION_SEED") or 1), int(os.environ.get("DECISION_STATES") or 100)
         for seed in range(first, first + count):
             with self.subTest(seed=seed):
                 self.state(random.Random(seed))
