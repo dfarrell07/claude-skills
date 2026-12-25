@@ -37,6 +37,13 @@ class ReportingWindowTest(unittest.TestCase):
                 self.assertEqual(start, endpoint(since))
                 self.assertEqual(metadata['window_kind'], 'explicit')
 
+    def test_offsets_as_macos_date_prints_them_are_accepted(self):
+        self.assertEqual(endpoint('2026-07-01T00:00:00-0400'), endpoint('2026-07-01T00:00:00-04:00'))
+        self.assertEqual(endpoint('2026-07-01T00:00:00+0530'), endpoint('2026-07-01T00:00:00+05:30'))
+        for bad in ('2026-07-01T00:00:00-04', '2026-07-01T00:00:00-2500', '2026-07-01T00:00:00-0460'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                endpoint(bad)
+
     def test_microsecond_window_and_offsets_normalize_before_day_count(self):
         start, end, metadata = resolve_window(None, since='2026-04-01T01:00:00.000001+01:00',
                                              until='2026-04-01T00:00:00.000002Z')
