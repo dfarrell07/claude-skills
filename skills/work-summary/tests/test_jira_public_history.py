@@ -3,6 +3,7 @@
 import copy
 from datetime import datetime, timezone
 from email.message import Message
+from http.client import HTTPResponse
 import io
 from pathlib import Path
 import ssl
@@ -336,6 +337,19 @@ class JiraPublicHistoryTest(unittest.TestCase):
             with self.assertRaises(ph.PublicReadError) as caught:
                 ph.read_json(changelog_url(1))
         self.assertEqual((caught.exception.reason, caught.exception.status), ('transport_error', None))
+
+    def test_a_response_cut_short_is_one_failed_ticket(self):
+        class Connection:
+            def makefile(self, *args):
+                return io.BytesIO(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n{"startAt": 0')
+
+        cut = HTTPResponse(Connection())
+        cut.begin()
+        with patch.object(ph, 'build_opener') as build:
+            build.return_value.open.return_value = cut
+            with self.assertRaises(ph.PublicReadError) as caught:
+                ph.read_json(changelog_url(1))
+        self.assertEqual((caught.exception.reason, caught.exception.status), ('transport_error', 200))
 
     def test_reader_http_error_keeps_status(self):
         headers = Message()

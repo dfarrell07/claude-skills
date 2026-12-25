@@ -6,6 +6,7 @@ where the site allows no anonymous reads), which is expected; any other failure 
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from pathlib import Path
 import re
 import ssl
@@ -59,7 +60,7 @@ def read_json(url):
             body = raw.decode('utf-8')
     except HTTPError as error:
         raise PublicReadError('http_error', error.code) from error
-    except (OSError, URLError, UnicodeError, PublicReadError) as error:
+    except (OSError, URLError, HTTPException, UnicodeError, PublicReadError) as error:
         raise PublicReadError(error.reason if isinstance(error, PublicReadError) else 'transport_error',
                               status) from error
     try:

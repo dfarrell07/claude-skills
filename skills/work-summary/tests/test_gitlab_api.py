@@ -1,6 +1,7 @@
 """Anonymous GitLab MR detail reads and verified-email identity binding."""
 
 import copy
+from http.client import IncompleteRead
 from pathlib import Path
 import sys
 import unittest
@@ -132,6 +133,18 @@ class GitLabApiTest(unittest.TestCase):
         result, _, _ = self.collect(read, urls=(WEB, other))
         self.assertEqual([item['number'] for item in result['items']], [8])
         self.assertEqual(result['metadata']['failures'][0]['reason'], 'http_404')
+
+    def test_a_response_cut_short_keeps_other_mrs(self):
+        other = 'https://' + HOST + '/group/project/-/merge_requests/8'
+
+        def read(url):
+            if url == DETAIL:
+                raise IncompleteRead(b'{"id"')
+            return response(url, mr(8))
+        result, _, _ = self.collect(read, urls=(WEB, other))
+        self.assertEqual([item['number'] for item in result['items']], [8])
+        self.assertEqual(result['metadata']['failures'], [{'url': WEB, 'reason': 'IncompleteRead'}])
+        self.assertEqual(result['metadata']['status'], 'partial')
 
     def test_project_rename_needs_a_redirect_and_identity_must_match(self):
         renamed = mr(repo='group/renamed')

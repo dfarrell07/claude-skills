@@ -1,5 +1,6 @@
 """Anonymous GitLab MR detail reads for MRs linked from the user's work."""
 
+from http.client import HTTPException
 import re
 import socket
 import ssl
@@ -13,7 +14,7 @@ from evidence import HOST, decode_json, integer, require, timestamp
 
 SCOPE = 'explicit_public_merge_requests'
 MAX_REDIRECTS, MAX_BYTES = 5, 20 * 1024 * 1024
-ERRORS = (OSError, URLError, ValueError, TypeError, KeyError, AttributeError)
+ERRORS = (OSError, URLError, HTTPException, ValueError, TypeError, KeyError, AttributeError)
 PART = re.compile(r'[A-Za-z0-9_.-]+\Z')
 
 
