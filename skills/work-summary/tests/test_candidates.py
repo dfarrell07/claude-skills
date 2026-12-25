@@ -303,6 +303,19 @@ class CandidatesTest(unittest.TestCase):
         self.assertNotIn('- none', digest.split('## Jira')[0])
         self.assertIn('- GitHub unavailable; not searched', digest)
 
+    def test_empty_sections_of_a_partly_read_source_name_the_gap(self):
+        data = capture()
+        data['metadata'].update(github_status='partial', local_status='partial')
+        data['github'].update(prs=[], context_prs=[], activity=[])
+        data['jira']['metadata']['status'] = 'partial'
+        data['commits'] = {}
+        for since in ('2026-10-09T00:00:00Z', '2026-07-01T00:00:00Z'):
+            data['metadata']['since_at'] = since
+            digest = candidates(data)
+            for source in ('GitHub', 'Jira', 'local Git'):
+                self.assertIn(f'- none found, but {source} was only partly read (see Coverage)', digest)
+            self.assertNotIn('- none\n', digest)
+
     def test_quarter_groups_work_by_epic_then_repository(self):
         data = capture()
         data['metadata']['since_at'] = '2026-07-01T00:00:00Z'

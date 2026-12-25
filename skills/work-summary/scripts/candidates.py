@@ -106,6 +106,12 @@ def family(title):
     return ' '.join(VARIANT.sub('', title or '').split()).strip(' :-').casefold()
 
 
+def nothing(source, status, gone):
+    """An empty section, without passing a gap off as nothing to report."""
+    return {'unavailable': '- ' + gone,
+            'partial': f'- none found, but {source} was only partly read (see Coverage)'}.get(status, '- none')
+
+
 def cite(item):
     return {key: item[key] for key in ('repo', 'number', 'url')}
 
@@ -132,8 +138,7 @@ class Digest:
                 self.events.setdefault(item['url'], [])
         self.passive = Counter(event['action'] for event in data['github'].get('activity', [])
                                if event['action'] not in SUBSTANTIVE)
-        self.github_none = ('- GitHub unavailable; not searched' if metadata.get('github_status') == 'unavailable'
-                            else '- none')
+        self.github_none = nothing('GitHub', metadata.get('github_status'), 'GitHub unavailable; not searched')
 
     def in_window(self, value):
         try:
@@ -397,7 +402,7 @@ class Digest:
             if related:
                 lines.append('  - related: ' + self.capped(related))
         if not events:
-            lines.append('- Jira unavailable' if jira.get('metadata', {}).get('status') == 'unavailable' else '- none')
+            lines.append(nothing('Jira', jira.get('metadata', {}).get('status'), 'Jira unavailable'))
         # Jira's updatedBy() finds transitions, filings and field edits that comment
         # reads cannot show; the CLI exposes no changelog to confirm the exact action.
         updated = sorted(key for key, ticket in self.tickets.items()
@@ -584,7 +589,7 @@ class Digest:
         if self.long and len(ordered) > 25:
             lines.append(f'- (+{len(ordered) - 25} more repositories in data.json commits)')
         if len(lines) == 1:
-            lines.append('- local Git unavailable' if self.metadata.get('local_status') == 'unavailable' else '- none')
+            lines.append(nothing('local Git', self.metadata.get('local_status'), 'local Git unavailable'))
         return lines
 
     def open_prs(self):
