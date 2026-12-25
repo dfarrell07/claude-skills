@@ -5,7 +5,8 @@ set -euo pipefail
 run_with_retry() {
   local OUTPUT
   for ATTEMPT in 1 2; do
-    if OUTPUT=$("$@" </dev/null); then
+    # Every caller asks for JSON. We assume acli prints [] for no matches, so no output at all is a failed read.
+    if OUTPUT=$("$@" </dev/null) && [[ -n "$OUTPUT" ]]; then
       echo "$OUTPUT"
       return 0
     fi
