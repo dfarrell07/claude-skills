@@ -5,6 +5,7 @@ import collections
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
@@ -280,7 +281,10 @@ def committed_burn(target, own, now):
         try:
             with open(path) as f:
                 text = f.read().strip()
-            total += LAPSE_BURN * max(0.0, (float(text) if text else now + SLOT_MAX_RUN) - now) / 60  # empty: being written
+            deadline = float(text) if text else now + SLOT_MAX_RUN  # empty: being written
+            if not math.isfinite(deadline):  # "nan" or "inf" parse, and would break the sums below: the longest
+                raise ValueError(text)
+            total += LAPSE_BURN * max(0.0, deadline - now) / 60
         except OSError:
             pass
         except ValueError:  # unreadable deadline of a held slot: assume the longest
@@ -435,6 +439,16 @@ def held_slots(target):
 PENDING_MAX = 900  # seconds a `run` that is alive may take over its snapshot and still keep the account it announced
 
 
+def proc_start(pid):
+    """When process `pid` started, in clock ticks since boot (a pid is reused, this tells which process it is), or None
+    where /proc does not say."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rpartition(")")[2].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def pending(target):
     """Start times of the runs just announced on another person's account whose supervisor has not taken a slot yet (a second
     or so, or as long as the snapshot takes): without them a second `run` in that moment names the account too, and fails. One
@@ -458,6 +472,8 @@ def pending(target):
                 continue
             if plan.get("by") and not plan.get("pid"):
                 os.kill(plan["by"], 0)  # ProcessLookupError: the `run` was killed before it started anything
+                if plan.get("by_start") and proc_start(plan["by"]) not in (None, plan["by_start"]):
+                    continue  # that pid is another process now: the `run` died and its number was reused
             elif stamp - written >= 60 or not alive(d):
                 continue
             found.append(float(plan["started"]))
@@ -1309,7 +1325,8 @@ def cmd_run(a):
     os.makedirs(rundir, mode=0o700)
     started = False
     try:
-        write_json(f"{rundir}/plan.json", {"targets": targets, "chain": a.chain, "started": now.timestamp(), "by": os.getpid()})  # reserved: counted from here
+        write_json(f"{rundir}/plan.json", {"targets": targets, "chain": a.chain, "started": now.timestamp(), "by": os.getpid(),
+                                           "by_start": proc_start(os.getpid())})  # reserved: counted from here
         if pick_lock:
             pick_lock.close()
         sweep()  # after the lock: it may wait 15 s for each killed run's children
@@ -1327,7 +1344,8 @@ def cmd_run(a):
         with open(f"{rundir}/prompt.md", "w") as f:
             f.write(prompt)
         plan = {"targets": targets, "chain": a.chain, "write": a.write, "workdir": workdir, "group": a.group,
-                "caller": b.caller()[0], "started": now.timestamp(), "by": os.getpid(), "from": os.getcwd(), "session": caller_session(),
+                "caller": b.caller()[0], "started": now.timestamp(), "by": os.getpid(), "by_start": proc_start(os.getpid()),
+                "from": os.getcwd(), "session": caller_session(),
                 "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort,
                 "kind": a.kind, "tier": a.tier, "lapse_only": a.lapse_only, "named": bool(a.target),
                 **({"web_off": True} if web_off else {}), **({"guard": guard} if guard else {}),

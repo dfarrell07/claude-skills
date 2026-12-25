@@ -1245,6 +1245,23 @@ class Scenes(World):
                 self.assertEqual(len(cli.pending("agy:personal2")), n)
                 shutil.rmtree(run)
 
+    def test_a_dead_runs_reused_pid_does_not_keep_the_account_it_announced(self):
+        """`run` was killed during its snapshot and its pid now belongs to another process: not the run that announced it."""
+        self.supervised()
+        self.only("agy:personal2")
+        mine = cli.proc_start(os.getpid())
+        if mine is None:
+            self.skipTest("no /proc here")
+        for by_start, n in ((mine, 1), (mine + 1000, 0), (None, 1)):
+            started = time.time() - 30
+            run = f"{cli.RUNS}/{datetime.fromtimestamp(started, timezone.utc):%Y%m%dT%H%M%S}-bbbbbb"
+            os.makedirs(run)
+            with open(f"{run}/plan.json", "w") as f:
+                json.dump({"targets": ["agy:personal2"], "started": started, "by": os.getpid(), "by_start": by_start}, f)
+            os.utime(f"{run}/plan.json", (started, started))
+            self.assertEqual(len(cli.pending("agy:personal2")), n, by_start)
+            shutil.rmtree(run)
+
     def test_a_run_that_waited_for_the_pick_lock_goes_by_the_reading_just_taken(self):
         """and does not ask the owner's account once more."""
         t = "claude:personal2"
