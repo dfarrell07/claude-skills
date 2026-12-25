@@ -380,11 +380,13 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
     # Names select verification leads only. They never establish ownership.
     unknown = {}
     for entry in entries.values():
+        # Mail addresses are compared without case: a config and an older commit can spell one differently.
+        known = {email.casefold() for email in [*entry['identities'], *aliases]}
         # Historical backup tips can supply alias leads even when no commit
         # using that email falls inside the requested rolling window.
         for commit in records.get(entry['path'], []) + tip_records.get(entry['path'], []):
             email = commit['author_email']
-            if email not in entry['identities'] and email not in aliases and ' '.join(commit['author_name'].casefold().split()) in configured_names:
+            if email.casefold() not in known and ' '.join(commit['author_name'].casefold().split()) in configured_names:
                 unknown.setdefault(email, (entry, commit))
     for email, (entry, commit) in unknown.items():
         if api and identity.get('login'):
@@ -392,7 +394,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
                 response = api('--method', 'GET', 'search/commits', '-f',
                                f'q=author:{identity["login"]} author-email:{email}', '-F', 'per_page=1')
                 for item in response.get('items', []):
-                    if item.get('author', {}).get('login', '').casefold() == identity['login'].casefold() and item.get('commit', {}).get('author', {}).get('email') == email:
+                    if item.get('author', {}).get('login', '').casefold() == identity['login'].casefold() and item.get('commit', {}).get('author', {}).get('email', '').casefold() == email.casefold():
                         aliases[email] = {'email': email, 'source': 'github_commit_account', 'url': item.get('html_url'), 'hash': item['sha']}
                         break
             except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -406,9 +408,12 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
         if not entry['identities'] and entry.get('status') == 'ok':
             entry['status'] = 'skipped'
             skipped += 1
-        found = [record for record in records.get(entry['path'], []) if record['author_email'] in entry['identities']]
+        own = {email.casefold() for email in entry['identities']}
+        found = [record for record in records.get(entry['path'], []) if record['author_email'].casefold() in own]
         if found:
             commits[entry['path']] = found
+            # Readers of the capture match a commit's address exactly, so list it as spelled there.
+            entry['identities'] = sorted({*entry['identities'], *(record['author_email'] for record in found)})
     return {'metadata': {'repos_searched': len(entries), 'repos_skipped': skipped, 'repos_with_commits': len(commits),
                          'scan_roots': [str(root.absolute()) for root in scan_roots], 'scan_exclusions': sorted(set(exclusions)),
                          'scan_unreadable': sorted(set(unreadable)),
