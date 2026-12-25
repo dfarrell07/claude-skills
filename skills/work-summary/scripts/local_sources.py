@@ -347,7 +347,11 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
             for name in git(entry['path'], 'remote').splitlines():
                 routing = {}
                 for direction, options in (('fetch', []), ('push', ['--push'])):
-                    for url in git(entry['path'], 'remote', 'get-url', *options, '--all', name).splitlines():
+                    try:
+                        urls = git(entry['path'], 'remote', 'get-url', *options, '--all', name).splitlines()
+                    except subprocess.CalledProcessError:
+                        break  # settings without a URL, e.g. a global remote.origin.fetch: no route to record
+                    for url in urls:
                         remote = remote_info(name, url, host)
                         key = tuple(remote.values())
                         record = routing.setdefault(key, {**remote, 'directions': []})
