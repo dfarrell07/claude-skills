@@ -231,6 +231,16 @@ def comment_fidelity(data):
                            for v in rows(data, 'jira_comments')) else 'rendered'
 
 
+def all_listed(comments, issue):
+    """Refuse a list shorter than the issue capture's count, unless its pages carry a total of their own."""
+    if isinstance(comments, dict) or any(isinstance(page, dict) and 'comments' in page for page in comments):
+        return
+    embedded, listed = issue['fields'].get('comment'), len(rows(comments, 'jira_comments'))
+    advertised = embedded.get('total') if isinstance(embedded, dict) else None
+    if type(advertised) is int and listed < advertised:
+        raise ValueError(f'comment list returned {listed} of the {advertised} comments in the issue capture')
+
+
 def issue_comments(issue):
     comments = issue['fields'].get('comment')
     if not isinstance(comments, dict):
@@ -463,7 +473,21 @@ class Collector:
                          s['schema'], s['captured_at'], s.get('identity_ref'), s.get('id'), s.get('pagination'), raw.read_bytes(), s.get('access'))
             except (ValueError, KeyError, OSError, TypeError, AttributeError, IndexError) as e:
                 self.gap('import:' + str(s.get('resource', '?')), e)
+        self.short_comment_lists()
         self.identities()
+
+    def short_comment_lists(self):
+        """Mark an imported comment list incomplete where the issue capture, imported or new, counts more."""
+        issues = {(s['site'], s['resource']): self.data[s['id']] for s in self.packet['sources']
+                  if s['kind'] == 'jira_issue' and s['complete']}
+        for s in self.packet['sources']:
+            if s['kind'] == 'jira_comments' and s['complete'] and (s['site'], s['resource']) in issues:
+                try:
+                    all_listed(self.data[s['id']], issues[s['site'], s['resource']])
+                except ValueError as e:
+                    s['complete'] = False
+                    s['fingerprint'] = source_fingerprint(self.data[s['id']], s)
+                    self.gap(s['id'], e)
 
     def identities(self):
         for s in self.packet['sources']:
@@ -685,6 +709,8 @@ class Collector:
                         validate_shape(kind, data)
                         resource_identity(kind, key, site, data)
                         issue_capture = (data, raw, provenance)
+                    elif issue_capture:
+                        all_listed(data, issue_capture[0])
                     results.append((kind, data, raw, None, provenance))
                 except ValueError as e:
                     results.append((kind, None, None, str(e), {}))
@@ -1183,6 +1209,7 @@ def main(argv=None):
         selected = explicit_keys or [i['key'] for i in collector.packet['inventory'] if i.get('active') and i.get('role') in {'assigned', 'specialist'}]
         if not args.offline:
             collector.enrich(selected)
+            collector.short_comment_lists()
             for url in args.pr:
                 collector.pr(url, args.github_host)
         else:
