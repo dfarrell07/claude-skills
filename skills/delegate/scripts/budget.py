@@ -1542,6 +1542,9 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
     cache, stamp = load_cache(), now.timestamp()
     want = [t for t in targets if needs_read(t, cache.get(t), stamp, refresh, t in probe_shared, reuse)]
     if NO_COLLECT:
+        cache = dict(cache)
+        for t in [t for t in want if t in LOCAL]:  # this session's own settings, no request: evaluated, only not written down
+            cache[t] = {"at": stamp, "pools": to_json(collect(t, now))}
         want = []
     if want:
         holds = {t: (cache.get(t) or {}).get("hold_until") for t in want}

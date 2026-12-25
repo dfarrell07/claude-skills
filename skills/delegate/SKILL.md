@@ -133,7 +133,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   account's reason and, when accounts are only busy, when to retry): for open content use your built-in
   subagents (the Agent tool), which run on your own account and may handle the same data (for personal or internal content
   the message says to handle it only if your own account may hold it, else stop and tell the user); but when your own week is nearly spent (OWN_SCARCE_LEFT)
-  do the smallest part yourself or defer the rest. Don't retry.
+  do the smallest part yourself or defer the rest. Retry only when the refusal gives a time ("retry after").
 - **`--diverse N`** takes N targets from different model families (gemini, gpt, claude), filling families other than
   the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review panel
   before merging, for second opinions, and for audits. When a panel has to repeat a family (or an account), the repeat

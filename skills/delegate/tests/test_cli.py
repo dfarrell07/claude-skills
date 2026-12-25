@@ -940,11 +940,13 @@ class Pick(unittest.TestCase):
                            row("codex:work", "ok", 1.5)])
         with unittest.mock.patch.dict(os.environ, {"DELEGATE_CONTENT": "internal"}):
             d = cli.decision_for(NOW)
-        self.assertTrue(set(d["accounts"]) <= set(b.group_targets("internal")), d["accounts"])
-        self.assertNotIn("codex:personal", d["accounts"])
+        for t in set(d["accounts"]) - set(b.group_targets("internal")):  # listed, so tokens never calls one available
+            self.assertEqual((d["accounts"][t]["state"], d["accounts"][t]["why"]),
+                             ("left out", "internal content runs only on a work account"))
         with unittest.mock.patch.dict(os.environ, {"DELEGATE_CONTENT": "personal"}):
             d = cli.decision_for(NOW)
-        self.assertFalse(set(d["accounts"]) & {"codex:work", "claude:work"}, d["accounts"])
+        self.assertEqual({d["accounts"][t]["why"] for t in ("codex:work", "claude:work")},
+                         {"personal content never runs on a work account"})
 
     def test_a_shared_account_is_marked_unconfirmed_in_the_view_only(self):
         """A run reads a shared account again first: the view says its answer is the last reading's; a refusal does not."""
@@ -1003,6 +1005,9 @@ class Pick(unittest.TestCase):
     def test_a_refusal_judged_on_a_shared_accounts_last_reading_says_a_run_may_still_start(self):
         self.cache = {t: {"at": NOW.timestamp(), "pools": []} for t in b.TARGETS}
         self.readings_all([row("claude:personal2", "blocked", why="1d 0% <= 10% floor")])
+        d = cli.explain("open", NOW, kind="review", view=True)
+        self.assertEqual(d["unconfirmed"], [])  # read as unavailable minutes ago: a run skips it unread too
+        self.cache["claude:personal2"]["at"] -= cli.SHARED_RECHECK + 60
         d = cli.explain("open", NOW, kind="review", view=True)
         self.assertEqual(d["targets"], [])
         self.assertIn("claude:personal2", d["unconfirmed"])
@@ -3697,6 +3702,9 @@ class Refusals(unittest.TestCase):
         self.assertEqual(p.returncode, 3, p.stderr)
         self.assertIn("left out (agy has no read-only mode)", p.stderr)
 
+    def why(self, group, **kw):
+        return cli.refusal_why(cli.explain(group, NOW, **kw), NOW)
+
     def test_nothing_picked_says_why_an_account_was_left_out(self):
         saved = b.rows, b.machine_profile, b.caller
         self.addCleanup(lambda: (setattr(b, "rows", saved[0]), setattr(b, "machine_profile", saved[1]),
@@ -3707,7 +3715,7 @@ class Refusals(unittest.TestCase):
         b.rows = lambda targets, now, *a, **k: asked.extend(targets) or [
             row(t, "unread: a shared account is read only when a run is about to use it"
                 if t == "claude:personal2" else "blocked: out") for t in targets]
-        why = cli.why_none("open", NOW, True, True)
+        why = self.why("open", exclude_agy=True, write=True)
         self.assertIn("claude:personal2: left out", why)
         self.assertIn("another person's account", why)
         self.assertNotIn("unread", why)
@@ -3715,10 +3723,10 @@ class Refusals(unittest.TestCase):
         self.assertIn("claude:personal: left out (this session's own account)", why)
         self.assertIn("codex:personal: blocked: out", why)
         self.assertIn("agy:personal2: left out", why)  # no owner-first rule: only when named
-        self.assertEqual(asked, ["codex:personal", "codex:work", "claude:work"])  # nothing left out is read
+        self.assertEqual(set(asked), {"codex:personal", "codex:work", "claude:work"})  # nothing left out is read
         del asked[:]
-        plain = cli.why_none("personal", NOW, False, False)
-        self.assertIn("claude:personal2: unread", plain)
+        plain = self.why("personal")
+        self.assertNotIn("claude:personal2: left out", plain)
         self.assertNotIn("agy has no read-only mode", plain)
         self.assertIn("claude:personal: left out (this session's own account)", plain)
         self.assertNotIn("claude:personal", asked)
@@ -3765,8 +3773,8 @@ class Refusals(unittest.TestCase):
         self.assertIn("needs bubblewrap", p.stderr)
 
     def test_the_reason_for_leaving_agy_out_names_bubblewrap_when_that_is_why(self):
-        self.assertIn("needs bubblewrap", cli.why_none("personal", NOW, True, False, True))
-        self.assertIn("no read-only mode", cli.why_none("personal", NOW, True, False))
+        self.assertIn("needs bubblewrap", self.why("personal", exclude_agy=True, no_box=True))
+        self.assertIn("no read-only mode", self.why("personal", exclude_agy=True))
 
     def test_write_needs_in_place_and_agy_cannot_be_read_only_in_place(self):
         p = self.run_cli("run", "--group", "personal", "--write", "--prompt", "x")

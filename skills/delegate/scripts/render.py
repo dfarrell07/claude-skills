@@ -420,8 +420,9 @@ def loud_idle(x, j, judged, live):
     return bool(longer) and any(w["state"] == "under" for w in longer)
 
 
-def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None):
-    """(target, text) that need action: a login, a failed reading, quota that will lapse."""
+def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None, routes=None):
+    """(target, text) that need action: a login, a failed reading, quota that will lapse. routes: the decision's accounts, so
+    that quota no run will spend now is said to be that."""
     out = [(x["target"], f"needs a login: {x['verdict']}") for x in unauth]
     for x in accounts:
         if x["verdict"].startswith("error") and not busy(x["verdict"]):
@@ -443,7 +444,12 @@ def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None):
                             f"{local_reset(p.reset, now)} (in {span(p.reset - now)}); unused room is lost then  << ACT NOW"))
             if j["state"] == "under":
                 soon = p.reset - now < timedelta(days=1)
-                held = f"; delegate is not using it now: {summary(x, now)}" if x["verdict"] == "blocked" and x.get("why") else ""
+                route = (routes or {}).get(x["target"])
+                held = ""
+                if route and route["state"] != "ok":
+                    held = f"; delegate is not using it now: {route['why']}"
+                elif x["verdict"] == "blocked" and x.get("why"):
+                    held = f"; delegate is not using it now: {summary(x, now)}"
                 out.append((x["target"], f"{j['name']}: {j['lapse']}% of the quota will lapse at "
                             f"{local_reset(p.reset, now)} unless used"
                             + (f" (in {span(p.reset - now)})" if soon else f" (about {j['per_day']}% a day to catch up)") + held
@@ -477,7 +483,7 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         "it is fine.", width)]
     if full:
         lines.append(paint("  Bar:  = used so far    | even-spend point for now ('target')    - not used yet", DIM))
-    warn = attention(accounts, unauth, judged, now, b=b, banked=banked)
+    warn = attention(accounts, unauth, judged, now, b=b, banked=banked, routes=routes)
     if warn:
         lines += ["", paint("NEEDS ACTION", RED + ";" + BOLD)]
         for target, why in warn:
@@ -492,8 +498,10 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         text = ("Not read this time: the machine was busy and the reading timed out; run it again."
                 if busy(verdict) else summary(x, now))
         held = routes.get(x["target"], {}).get("state")
-        if held in ("busy", "no", "left out") and text.startswith("Available"):
+        if held in ("busy", "no", "left out") and text.startswith(("Available", "Use it")):
             text = "Has quota left (the reading is fine)."  # the delegate line below says why a run will not use it now
+        elif held == "ok" and text.startswith(("Could not be read", "Not used")):
+            text = "No usable reading yet."  # a run reads it first, as the delegate line says
         head = textwrap.wrap(f"{x['target']}{mark}  {text}", width, subsequent_indent="    ")
         idle_all = unused(x, judged, b)
         live = [e for e in banked.get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
