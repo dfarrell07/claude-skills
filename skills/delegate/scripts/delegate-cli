@@ -79,9 +79,11 @@ delegate: hand a self-contained task to agents on other models and accounts.
       value, default, allowed range and where the value came from. `set` writes ~/.config/delegate/limits.json (refused
       outside the range); DELEGATE_LIMIT_<NAME>=v sets one for one process tree. A change reaches the next command.
   delegate run --kind lookup|review|audit [--content personal|internal|open] [--diverse N | --target T ...] [--chain]
-               [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F | --prompt-file -)
+               [--in-place [--write]] [--lapse-only] [--spill] [--wait SECS] (--prompt "text" | --prompt-file F | --prompt-file -)
                [--confine [--allow-read DIR]... [--allow-write DIR]...]
-      Starts in the background and prints the run directory at once. --confine (not with --chain): the run starts in an empty folder and its
+      Starts in the background and prints the run directory at once. --wait SECS (up to WAIT_MAX): when only accounts held by another
+      run stand in the way, wait for one to free instead of refusing; a pace hold, spent or logged-out account refuses at once.
+      --confine (not with --chain): the run starts in an empty folder and its
       tools read only that, the allowed folders and the system, never the home (claude; codex on Linux; not agy).
   delegate where                              (what this machine can use per group, from cached readings;
                                                unchecked: no reading to go by, a run reads it first; not picked: never
@@ -1167,12 +1169,61 @@ def kind_settings(kind, effort):
     return tier, effort or kind_effort
 
 
+WAIT_MAX = knob("WAIT_MAX", 1800, 0, 7200, "longest `run --wait` waits for an account another run holds, in seconds")
+WAIT_POLL = 15  # seconds between looks at the held accounts
+
+
+def wait_for_room(a, now, exclude_agy, guessed, no_box, unfit, lock):
+    """`run --wait SECS`, when the pick found nobody: while another run holds an account, look every WAIT_POLL seconds and
+    pick again once one is free. Nothing else is waited on (a pace hold, a spent or logged-out account). A look reads no
+    account. The pick lock is let go while sleeping, so that other runs choose meanwhile, and taken again for each pick, so
+    that of many waiters each sees the run announced before it. -> (targets, notes, now, lock, seconds waited)"""
+    def look():
+        states = explain(a.group, now, exclude_agy, a.write, guessed, a.kind, a.effort, no_box, unfit)["accounts"]
+        return {t: x for t, x in states.items() if x["state"] == "busy"}, any(x["state"] == "ok" for x in states.values())
+
+    start, held = time.monotonic(), {}
+    end = start + min(a.wait, WAIT_MAX)
+    while True:
+        busy, room = look()
+        if room or held.keys() - busy.keys():
+            lock = lock or take_pool_lock(max(1, min(b.PROBE_TIMEOUT + 30.0, end - time.monotonic())))
+            now = datetime.now(timezone.utc)
+            if lock:
+                got, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, skip=unfit, kind=a.kind)
+                if got:
+                    return got, notes, now, lock, time.monotonic() - start
+                busy, room = look()  # another run was announced there while this one waited for the lock, say
+                busy = busy or (held if room else {})  # and is done already: look again, never give up on a free account
+            else:  # another caller has had the lock for too long: never pick without it here, look again
+                busy = busy or held
+        if lock:
+            lock.close()
+        left = end - time.monotonic()
+        if not busy or left <= 0:
+            return [], [], now, None, time.monotonic() - start
+        if not held:
+            ends = [x["free_at"] for x in busy.values() if x["free_at"]]
+            by = f" (free by {datetime.fromtimestamp(min(ends), timezone.utc):%H:%M}Z at the latest)" if ends else ""
+            print(f"delegate: waiting up to {min(a.wait, WAIT_MAX)}s for {', '.join(busy)}{by}", file=sys.stderr, flush=True)
+        held, lock = busy, None
+        time.sleep(min(WAIT_POLL, left))
+        now = datetime.now(timezone.utc)
+
+
 def cmd_run(a):
     if nested():
         die("not available inside a delegated run; do the task yourself")
     if a.write and not a.in_place:
         die("--write needs --in-place: a snapshot is thrown away")
     a.tier, a.effort = kind_settings(a.kind, a.effort)
+    a.wait = getattr(a, "wait", 0)
+    if a.wait < 0:
+        die("--wait takes seconds, 0 or more")
+    if a.wait and a.target:
+        die("--wait is for an unnamed run: a named --target is tried as it is, with no queue")
+    if a.wait > WAIT_MAX:
+        print(f"delegate: --wait {a.wait} is cut to {WAIT_MAX}s (WAIT_MAX)", file=sys.stderr)
     a.group, auto = resolve_content(a.content), None  # a.group carries the content class from here on
     if a.content == "open" and a.group != "open":
         auto = f"DELEGATE_CONTENT={a.group} stands: --content open does not loosen it"
@@ -1285,10 +1336,14 @@ def cmd_run(a):
     else:
         targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, skip=unfit,
                                       kind=a.kind)
+        waited = 0.0
+        if not targets and a.wait:
+            targets, notes, now, pick_lock, waited = wait_for_room(a, now, exclude_agy, guessed, no_box, unfit, pick_lock)
         if not targets:
             why = refusal_why(explain(a.group, now, exclude_agy, a.write, guessed, a.kind, a.effort, no_box, unfit), now)
             # Fenced: a built-in subagent is no stand-in, it has neither the guard nor the web switch.
-            die(f"no account can take this --web off/--guard/--confine run now ({why})" if FENCED else no_target(a.group, why), 3)
+            die((f"no account can take this --web off/--guard/--confine run now ({why})" if FENCED else no_target(a.group, why))
+                + (f" Waited {waited:.0f}s." if waited >= 1 else ""), 3)
     targets, notes, instead = steer(targets, notes, now, a.group, a.diverse, exclude_agy, a.write, guessed, a.effort, a.kind,
                                     unfit, named=bool(a.target))
     if instead:
@@ -3025,6 +3080,7 @@ def main():
         p.add_argument("--write", action="store_true")
         p.add_argument("--lapse-only", action="store_true")
         p.add_argument("--spill", action="store_true")
+        p.add_argument("--wait", type=int, default=0, metavar="SECS")
         p.add_argument("--prompt")
         p.add_argument("--prompt-file")
         a = p.parse_args(rest)

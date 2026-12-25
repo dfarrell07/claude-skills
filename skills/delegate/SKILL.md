@@ -50,7 +50,7 @@ delegate lease acquire|release TARGET [--ttl MIN]   a slot hold on another perso
 delegate advice [--json]                    where work should go now: runs to start, urgency, prompt kind, and `unattended` when a lapsing account has had no ok run on this machine for IDLE_LAPSE_MIN minutes (read-only, for schedulers)
 delegate resets add|list|used|remove|advice          declared usage resets and when each is worth a click: references/resets.md
 delegate run --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
-             [--in-place [--write]] [--lapse-only] [--spill] (--prompt "text" | --prompt-file F)
+             [--in-place [--write]] [--lapse-only] [--spill] [--wait SECS] (--prompt "text" | --prompt-file F)
 delegate wait <dir> [--timeout S]           exit 0 all ok, 1 some failed, 124 still running: wait again
 delegate status <dir>                       never blocks; same exit codes as wait
 ```
@@ -167,6 +167,10 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   [references/accounts.md](references/accounts.md#surge-use-it-or-lose-it).
 - A named `--target` that breaks the `--content` rule exits 4. A named other-person account that is refused with no
   `--spill` replacement left exits 1.
+- `--wait SECS` (an unnamed run; up to WAIT_MAX, 1800 by default): when the only thing in the way is another run
+  holding an account, wait for it to free instead of refusing, for at most SECS. Any other reason (pace hold, spent or
+  logged-out account) still refuses at once, with the usual reasons. The command blocks until then, so run it in the
+  background or give the shell a longer timeout. It is refused with `--target`.
 - `--target` names targets explicitly (at most 6; repeat one to run it twice); a named target is tried even when
   `blocked`, except another person's account.
 
