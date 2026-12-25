@@ -311,6 +311,47 @@ class Lifecycle(unittest.TestCase):
         aside = [p for p in self.home['b'].iterdir() if '.replaced-' in p.name]
         self.assertEqual((aside[0] / 'notes' / 'cache.tmp').read_text(), 'x')
 
+    def test_decomposed_names_are_sealed_where_git_composes_them(self):
+        # git on macOS (core.precomposeunicode, set by git init) reports "e + accent" names as one character,
+        # while listing the directory returns them as stored. This shim does the same anywhere.
+        shim = self.tmp / 'shim'
+        shim.mkdir()
+        (shim / 'git').write_text(
+            f'#!{sys.executable}\nimport subprocess, sys, unicodedata\n'
+            f'done = subprocess.run([{shutil.which("git")!r}, *sys.argv[1:]], '
+            'stdout=subprocess.PIPE if "ls-files" in sys.argv else None)\n'
+            'if done.stdout:\n    sys.stdout.buffer.write(unicodedata.normalize("NFC", done.stdout.decode()).encode())\n'
+            'sys.exit(done.returncode)\n')
+        os.chmod(shim / 'git', 0o755)
+        store, stored = self.store['a'], 're\u0301sume\u0301'
+        git('init', '-q', cwd=store)
+        (store / stored).mkdir()
+        (store / stored / f'{stored}.md').write_text('mine\n')
+        self.ok('a', 'sync', 'demo', extra_env={'PATH': f'{shim}:{os.environ["PATH"]}'})
+        self.ok('b', 'sync', 'demo')
+        self.assertEqual((self.store['b'] / stored / f'{stored}.md').read_text(), 'mine\n')
+
+    def needs_apart(self, one, other):
+        """Skip on a disk where both names are one file, as on a Mac."""
+        (self.tmp / one).touch()
+        if (self.tmp / other).exists():
+            self.skipTest(f'this disk does not tell {one!a} from {other!a}')
+
+    def test_two_spellings_of_one_name_are_refused(self):
+        self.needs_apart('caf\u00e9.md', 'cafe\u0301.md')
+        store = self.store['a']
+        git('init', '-q', cwd=store)
+        (store / '.gitignore').write_text('caf\u00e9.md\n')
+        (store / 'cafe\u0301.md').write_text('wanted\n')
+        self.ok('a', 'sync', 'demo')
+        (store / 'caf\u00e9.md').write_text('ignored\n')  # git lists the other one, whose name composes to this
+        self.assertIn('local changes', self.ok('a', 'status'))
+        message = self.refused('a', 'sync', 'demo')
+        self.assertIn(r"'cafe\u0301.md'", message)
+        self.assertIn(r"'caf\xe9.md'", message)
+        (store / 'caf\u00e9.md').rename(store / 'other-caf\u00e9.md')
+        self.ok('a', 'sync', 'demo')
+
     def test_git_config_and_hooks_never_travel(self):
         store = self.store['a']
         git('init', '-q', cwd=store)
