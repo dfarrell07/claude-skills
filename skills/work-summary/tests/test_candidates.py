@@ -389,6 +389,18 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn('- [merged 08-20] https://github.com/org/a/pull/20 "Bump x/net": opened (07-10)', digest)
         self.assertNotIn('5×', digest)
 
+    def test_quarter_names_what_tells_folded_titles_apart(self):
+        data = capture()
+        data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
+        data['github']['prs'] = [{**pr(URL[:-1] + str(n), n, 'me', '2026-08-20T00:00:00Z'), 'title': title}
+                                 for n, title in ((7, 'Release 0.23.4'), (8, 'Release 0.24.0'), (9, 'Release'))]
+        data['github']['activity'] = []
+        digest = candidates(data)
+        self.assertIn('- 3× "Release 0.23.4" (merged ×3; 1 repo: org/repo; 08-20): varies: 0.23.4, 0.24.0, none: ', digest)
+        for item in data['github']['prs']:
+            item['title'] = 'Release 0.23.4'
+        self.assertNotIn('varies', candidates(data))
+
     def test_digest_shows_summaries_notes_and_true_pr_states(self):
         data = capture()
         data['github']['prs'][0]['body'] = '## What this PR does\n\nFixes failover when the lease expires.'

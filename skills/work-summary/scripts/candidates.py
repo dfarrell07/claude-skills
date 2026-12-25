@@ -98,11 +98,12 @@ def note(body):
     return text(' '.join(lines), 160)
 
 
+VARIANT = re.compile(r'REPLACE-WITH-JIRA-KEY:?|\[[^\]]*\]|\([^)]*\)|\b(?:release-)?v?\d+(?:\.\d+)+\b|\bdevel\b', re.I)
+
+
 def family(title):
     """Title with versions, branches and placeholders removed: one change fanned out."""
-    title = re.sub(r'REPLACE-WITH-JIRA-KEY:?|\[[^\]]*\]|\([^)]*\)|\b(?:release-)?v?\d+(?:\.\d+)+\b|\bdevel\b',
-                   '', title or '', flags=re.I)
-    return ' '.join(title.split()).strip(' :-').casefold()
+    return ' '.join(VARIANT.sub('', title or '').split()).strip(' :-').casefold()
 
 
 def cite(item):
@@ -214,9 +215,14 @@ class Digest:
             authors = list(dict.fromkeys(item.get('author_login') or 'unknown' for item in items))
             others = (f"; author: {', '.join(authors[:4])}{' …' if len(authors) > 4 else ''}; you: "
                       + counted(SUBSTANTIVE[e['action']] for url in urls for e in self.events[url]))
+        # The first title stands for all of them, so name what tells the others apart: "Release 0.23.4"
+        # and "Release 0.24.0" are two releases.
+        variants = list(dict.fromkeys(' '.join(VARIANT.findall(item['title'])) for item in items))
+        varies = ('varies: ' + ', '.join(text(value, 40) or 'none' for value in variants[:6])
+                  + (f' (+{len(variants) - 6} more)' if len(variants) > 6 else '') + ': ' if len(variants) > 1 else '')
         return (f"- {len(urls)}× \"{text(items[0]['title'], 80)}\" ({counted(states.elements())}; "
                 f"{len(repos)} repo{'s' if len(repos) > 1 else ''}: {', '.join(repos[:4])}{' …' if len(repos) > 4 else ''}{others}; "
-                f"{span(self.dates(urls))}): "
+                f"{span(self.dates(urls))}): " + varies
                 + ' '.join(urls[:3]) + (f' (+{len(urls) - 3} more)' if len(urls) > 3 else ''))
 
     def render(self):
