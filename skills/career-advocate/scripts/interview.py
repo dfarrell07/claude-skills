@@ -388,7 +388,8 @@ def render(state, level):
     """Questions for the user by priority, in the level document's order."""
     order = {key: index for index, key in enumerate(level)}
     lines = ['# Interview', '',
-             f'Run {state["runs"]}. Answers become recorded evidence. {SOURCE}', '']
+             f'Run {state["runs"]}. The next run rewrites this file: answers go in '
+             f'questions.json, or tell the agent. {SOURCE}', '']
     current = [q for q in state['questions'] if q['status'] == 'open']
 
     def label(question, key):
