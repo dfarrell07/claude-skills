@@ -2,6 +2,8 @@
 # commit-msg: drop lines that only attribute an AI tool (Co-authored-by with a tool's noreply address, Assisted-by,
 # Claude-Session, a claude.ai session link, "Generated with/by <tool>"), then any blank lines left at the end.
 # Human co-authors, Signed-off-by and sentences that merely mention a tool stay. Install with `make hooks`.
+# Bytes, not characters: a message that is not valid UTF-8 would otherwise count as binary, and grep drops its lines.
+export LC_ALL=C
 _ai_trailer='^(Co-authored-by:[[:space:]]*[^<]*<(noreply@(anthropic|openai)\.com|[0-9]+\+Copilot@users\.noreply\.github\.com)>|Assisted-by:[[:space:]]*(Claude|Codex|Copilot|Gemini|Antigravity|ChatGPT|GPT|Cursor|Aider)([^[:alnum:]<][^<]*)?|Claude-Session:.*|https://claude\.ai/code/session_[[:alnum:]_-]+|(🤖[[:space:]]*)?Generated (with|by) \[?(Claude Code|Claude|Codex|Gemini CLI|Gemini|Copilot|Antigravity|ChatGPT|Cursor)\]?(\([^)]*\))?\.?)[[:space:]]*$'
 if grep -qiE "$_ai_trailer" "$1" 2>/dev/null; then
   _stripped=$(mktemp "$1.XXXXXX") &&

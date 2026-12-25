@@ -100,6 +100,14 @@ class AttributionStrip(unittest.TestCase):
                 self.commit(f'Docs: note\n\n{line}\n{SIGNOFF}\n')
                 self.assertIn(line, self.body())
 
+    def test_a_message_that_is_not_utf8_keeps_every_other_line(self):
+        self.env.pop('LC_ALL', None)
+        self.env['LC_CTYPE'] = 'C.UTF-8'
+        path = self.dir / 'latin1'
+        path.write_bytes(f'Fix: caf\u00e9 parser\n\nWhy.\n\n{TRAILER}\n{SIGNOFF}\n'.encode('latin-1'))
+        subprocess.run([str(self.dir / 'hooks/commit-msg'), str(path)], env=self.env, check=True, capture_output=True)
+        self.assertEqual(path.read_bytes(), f'Fix: caf\u00e9 parser\n\nWhy.\n\n{SIGNOFF}\n'.encode('latin-1'))
+
     def test_amend_drops_it_too(self):
         self.commit(f'Docs: note\n\n{SIGNOFF}\n')
         path = self.dir / 'amend'
