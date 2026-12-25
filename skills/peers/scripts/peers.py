@@ -62,7 +62,8 @@ def is_socket(path):
 
 
 def clean(text):
-    return re.sub(r"[\x00-\x1f\x7f]", "?", str(text))
+    # A name cut in the middle of an emoji holds a lone surrogate, which cannot be printed.
+    return re.sub(r"[\x00-\x1f\x7f\ud800-\udfff]", "?", str(text))
 
 
 def live_sessions():
