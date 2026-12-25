@@ -14,7 +14,7 @@ import unicodedata
 
 from evidence import timestamp
 from jira_public_history import public_field_events
-from work_links import github_items
+from work_links import KEY, github_items
 
 
 # Personal timeline actions that show work rather than notification or bookkeeping.
@@ -255,7 +255,19 @@ class Digest:
 
     def workstream(self, item):
         """Cluster by the linked ticket's parent epic, then the ticket, then the repository."""
-        for relation in item.get('jira_links', []):
+        named = {key.upper() for key in KEY.findall(item['title'])}
+        order = [key.upper() for key in KEY.findall(f"{item['title']}\n{item.get('body') or ''}")]
+        proofs = ('custom_field', 'github_body_key')
+
+        def strength(relation):
+            # The PR title says which ticket it is for, then the ticket's own PR field, then the PR
+            # description; a comment or another ticket's description may only mention it. Of equals, the
+            # first named wins: "Fixes X. Similar to Y."
+            proof, keys = relation.get('proof'), {relation.get('key'), relation.get('source_key')}
+            return (not named & keys, proofs.index(proof) if proof in proofs else len(proofs),
+                    next((place for place, key in enumerate(order) if key in keys), len(order)))
+
+        for relation in sorted(item.get('jira_links', []), key=strength):
             ticket = self.tickets.get(relation.get('key'))
             if ticket is None:
                 continue
