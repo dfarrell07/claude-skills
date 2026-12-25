@@ -385,6 +385,20 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
         self.assertIn('demo: up to date', self.ok('a', 'status'))
 
+    def test_status_shows_the_others_when_one_directory_is_refused(self):
+        self.ok('a', 'sync', 'demo')
+        first = self.home['a'] / 'alpha'
+        first.mkdir()
+        (first / 'x.md').write_text('x\n')
+        self.ok('a', 'sync', 'alpha')
+        os.symlink('x.md', first / 'latest')
+        (self.store['a'] / 'a.md').write_text('not sealed yet\n')
+        result = self.tool('a', 'status')
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stdout, r'alpha: sync would refuse: .*/latest: symlinks')
+        self.assertIn('demo: local changes: run sync to seal', result.stdout)
+        self.assertIn('cannot tell whether alpha needs a sync', result.stderr)
+
     def test_edits_during_decrypt_are_kept(self):
         self.ok('a', 'sync', 'demo')
         self.ok('b', 'sync', 'demo')

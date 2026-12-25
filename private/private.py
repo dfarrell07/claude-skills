@@ -758,8 +758,14 @@ def status():
     names = set(archives()) | {p.stem for p in state_file('x').parent.glob('*.json')}
     if not names:
         print(f'no archives on {REMOTE}/{BRANCH}')
+    refused = []
     for name in sorted(names):
-        folder, state, cipher, local, pulled, edited = assess(name)
+        try:
+            folder, state, cipher, local, pulled, edited = assess(name)
+        except (Refused, OSError) as error:  # one directory must not hide what the others need
+            refused.append(name)
+            print(f'{name}: sync would refuse: {error}')
+            continue
         if cipher is None:
             word = f'no archive on {REMOTE}/{BRANCH} any more'
         elif not state:
@@ -778,6 +784,8 @@ def status():
         commits = git('rev-list', '--count', head()).stdout.decode().strip()
         print(f'{BRANCH}: {commits} commits, {sum(map(int, sizes)) // 1024} KiB across its history '
               f'(squash drops old versions)')
+    if refused:
+        raise Refused(f'cannot tell whether {describe(refused)} needs a sync: see above')
 
 
 def verify(name, identity=None):
