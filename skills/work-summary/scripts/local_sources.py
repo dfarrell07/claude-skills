@@ -7,7 +7,7 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 
-from evidence import GIT_ENV, HASH, REPO, UTC, git, iso, require
+from evidence import GIT_ENV, HASH, REPO, UTC, command, git, iso, require
 
 
 PRUNED = {'.git', 'node_modules', 'vendor', '__pycache__', '.pytest_cache', '.venv', 'venv', 'go-cache'}
@@ -120,7 +120,14 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
     identity = identity or {}
     host = os.environ.get('GH_HOST', 'github.com').lower()
     entries, inspected, queue = {}, set(), []
-    configured_names = {' '.join(identity['name'].casefold().split())} if identity.get('name') else set()
+    # A repository's own name, such as a fixture's "Test", says nothing about commits elsewhere.
+    account_names = {' '.join(identity['name'].casefold().split())} if identity.get('name') else set()
+    try:
+        account_names.add(' '.join(command(['git', 'config', '--global', '--includes', '--get', 'user.name'],
+                                           env=GIT_ENV).casefold().split()))
+    except (subprocess.SubprocessError, OSError, UnicodeError):
+        pass  # no global name
+    own_names, configured_names = {}, set(account_names)  # own_names: by common directory
 
     def add_repo(directory, marked=False):
         directory = Path(directory)
@@ -154,7 +161,9 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
             try:
                 name = git(canonical, 'config', '--get', 'user.name').strip()
                 if name:
-                    configured_names.add(' '.join(name.casefold().split()))
+                    name = ' '.join(name.casefold().split())
+                    configured_names.add(name)
+                    own_names.setdefault(str(common), set()).add(name)
             except subprocess.SubprocessError:
                 pass
             if not entry.get('worktrees_inspected'):
@@ -400,7 +409,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
             except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError, AttributeError):
                 warn('Could not verify a commit author address with GitHub; commits made under it may be missing.')
 
-    commits = {}
+    commits, uncredited = {}, {}
     for entry in entries.values():
         configured = list(entry['identities'])
         entry['configured_identities'] = configured
@@ -410,10 +419,21 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
             skipped += 1
         own = {email.casefold() for email in entry['identities']}
         found = [record for record in records.get(entry['path'], []) if record['author_email'].casefold() in own]
+        names = account_names | own_names.get(entry['common_dir'], set())
+        for record in records.get(entry['path'], []):
+            if (record['author_email'].casefold() not in own
+                    and ' '.join(record['author_name'].casefold().split()) in names):
+                uncredited.setdefault(record['hash'], entry['path'])
         if found:
             commits[entry['path']] = found
             # Readers of the capture match a commit's address exactly, so list it as spelled there.
             entry['identities'] = sorted({*entry['identities'], *(record['author_email'] for record in found)})
+    for found in commits.values():
+        for record in found:  # credited through another clone that configures the address
+            uncredited.pop(record['hash'], None)
+    if uncredited:
+        warn(f'{len(uncredited)} commit(s) in the window carry your name under an address that is neither configured there '
+             f'nor confirmed as yours by GitHub, so they are left out (first in {next(iter(uncredited.values()))}).')
     return {'metadata': {'repos_searched': len(entries), 'repos_skipped': skipped, 'repos_with_commits': len(commits),
                          'scan_roots': [str(root.absolute()) for root in scan_roots], 'scan_exclusions': sorted(set(exclusions)),
                          'scan_unreadable': sorted(set(unreadable)),

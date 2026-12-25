@@ -230,6 +230,44 @@ class LocalSourcesTest(unittest.TestCase):
         self.assertTrue(any('author' in text.lower() for text in warnings), warnings)
         self.assertFalse(any('historical@example.test' in text for text in warnings), warnings)
 
+    def test_commits_left_out_for_an_unconfirmed_address_are_a_stated_gap(self):
+        repo = self.repo(self.root / 'repository')
+        self.git(repo, '-c', 'user.email=own@laptop.example.test', 'commit', '--allow-empty', '-qm', 'Laptop work')
+        self.git(repo, '-c', 'user.name=Other Author', '-c', 'user.email=other@example.test',
+                 'commit', '--allow-empty', '-qm', 'Other work')
+        end = datetime.now(timezone.utc).replace(microsecond=0)
+        for api, identity in ((None, {}), (lambda *args: {'items': []}, {'login': 'own-user'})):
+            with self.subTest(github=api is not None):
+                warnings = []
+                data = local_sources.collect_local([str(repo)], end - timedelta(days=7), end, warnings.append,
+                                                  api, identity)
+                self.assertEqual([commit['message'] for commit in data['commits'][str(repo)]], ['Initial'])
+                self.assertEqual(len(warnings), 1, warnings)
+                self.assertTrue(warnings[0].startswith('1 commit(s) in the window carry your name'), warnings)
+                self.assertIn(str(repo), warnings[0])
+        clone = self.root / 'clone'
+        self.git(self.root, 'clone', '-q', str(repo), str(clone))
+        self.git(clone, 'config', 'user.email', 'own@laptop.example.test')
+        warnings = []
+        data = local_sources.collect_local([str(repo), str(clone)], end - timedelta(days=7), end, warnings.append)
+        self.assertEqual([commit['message'] for commit in data['commits'][str(clone)]], ['Laptop work'])
+        self.assertEqual(warnings, [])
+
+    def test_one_repositorys_configured_name_does_not_claim_commits_elsewhere(self):
+        fixture = self.repo(self.root / 'fixture')
+        self.git(fixture, 'config', 'user.name', 'Test')
+        repo = self.repo(self.root / 'repository')
+        def warnings_after(name, email):
+            self.git(repo, '-c', 'user.name=' + name, '-c', 'user.email=' + email, 'commit', '--allow-empty', '-qm', name)
+            warnings, end = [], datetime.now(timezone.utc)
+            local_sources.collect_local([str(fixture), str(repo)], end - timedelta(days=7), end, warnings.append)
+            return warnings
+        self.assertEqual(warnings_after('Test', 'someone@example.test'), [])
+        self.git(repo, 'config', '--global', 'user.name', 'Global Name')
+        found = warnings_after('Global Name', 'old@example.test')
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith('1 commit(s) in the window carry your name'), found)
+
     def test_distinct_push_fork_and_fetch_upstream_are_both_retained(self):
         repo = self.repo(self.root / 'repository')
         self.git(repo, 'remote', 'add', 'origin', 'https://github.com/upstream/repository.git')
