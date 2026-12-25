@@ -1442,9 +1442,11 @@ class WorkPool(unittest.TestCase):
             with open(b.WORK_POOL_FILE, "w") as f:
                 f.write(text)
             err = io.StringIO()
+            b.WARNED.clear()
             with contextlib.redirect_stderr(err):
                 self.assertEqual(b.work_config(), b.WORK_DEFAULT, text)
-            self.assertIn("ignored", err.getvalue(), text)
+                self.assertEqual(b.work_config(), b.WORK_DEFAULT, text)
+            self.assertEqual(err.getvalue().count("ignored"), 1, "said once, however often it is asked: " + text)
 
     def test_one_pool_is_paced_once_and_holds_both_accounts_together(self):
         self.spend(1200)  # 60% used early in the month

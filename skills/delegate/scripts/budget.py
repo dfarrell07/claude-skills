@@ -1118,6 +1118,16 @@ WORK_DEFAULT = {
 TIER_NAMES = ("cheap", "balanced", "top")
 
 
+WARNED = set()
+
+
+def warn_once(text):
+    """One line per process, however often the rule behind it is asked."""
+    if text not in WARNED:
+        WARNED.add(text)
+        print(f"delegate: {text}", file=sys.stderr)
+
+
 def work_config():
     """The work-pool rule: WORK_DEFAULT with any valid keys of ~/.config/delegate/work-pool.json laid over it. A bad key
     is ignored with one stderr line and the default stands."""
@@ -1129,11 +1139,11 @@ def work_config():
     except FileNotFoundError:
         return cfg
     except (OSError, ValueError, AssertionError):
-        print(f"delegate: {WORK_POOL_FILE} is not a JSON object; using the defaults", file=sys.stderr)
+        warn_once(f"{WORK_POOL_FILE} is not a JSON object; using the defaults")
         return cfg
 
     def bad(what):
-        print(f"delegate: {WORK_POOL_FILE}: {what} ignored", file=sys.stderr)
+        warn_once(f"{WORK_POOL_FILE}: {what} ignored")
 
     if "budget_usd" in got:
         if isinstance(got["budget_usd"], (int, float)) and not isinstance(got["budget_usd"], bool) and 0 < got["budget_usd"] < 1e9:
@@ -1726,7 +1736,12 @@ def main(argv=None, decide=None):
                                                       probe_shared=[t for t in targets if TARGETS[t].shared] if probe else ()))}
     news = new_models()  # after with_models, which refreshes lists past their TTL
     seen = {title: got for title, _ in groups}
-    decision = decide(now) if decide else {}
+    decision = {}
+    if decide:
+        try:
+            decision = decide(now)
+        except (Exception, SystemExit) as e:  # a bad DELEGATE_CONTENT, say: the readings stand on their own
+            print(f"delegate: what a run would do is not shown: {type(e).__name__}", file=sys.stderr)
     routes = decision.get("accounts", {})
     if as_json:
         print(json.dumps({"now": now.isoformat(), "groups": {title: rows_json([seen[title][t] for t in order_of(ts, seen[title])])

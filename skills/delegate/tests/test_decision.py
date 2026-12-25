@@ -5,6 +5,7 @@ account states, in a throwaway home. Offline: nothing is patched but the usage r
     python3 -I tests/test_decision.py                     every scene, then DECISION_STATES (default 250) random states
     DECISION_STATES=5000 DECISION_SEED=7 python3 -I tests/test_decision.py Random"""
 import argparse
+import atexit
 import contextlib
 import fcntl
 import importlib.machinery
@@ -23,6 +24,7 @@ import unittest.mock as um
 from datetime import datetime, timezone
 
 HOME = tempfile.mkdtemp(prefix="delegate-decision-")
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)  # also after ^C or a mistyped test name, which run no tearDownModule
 for k in list(os.environ):
     if k.startswith(("CLAUDE", "DELEGATE", "ANTHROPIC", "CODEX", "ANTIGRAVITY", "GIT_")):
         del os.environ[k]
@@ -38,6 +40,7 @@ import models as mdl  # noqa: E402
 HOUR, DAY = 3600, 86400
 METERED = {"codex:work": "no usage source: API-key auth, billed to the org budget",
            "claude:work": "no quota reading: billed per token"}
+SPACES = {ord(c): None for c in " \n"}  # `tokens` wraps its lines, also inside a name
 AGAIN = re.compile(r" \((not read yet|last reading); a run reads it again first\)$")
 
 
@@ -54,6 +57,9 @@ def usage(t, five=None, week=None):
     tool, fam = b.TARGETS[t].tool, "Claude/GPT " if b.TARGETS[t].family == "claude" else "Gemini "
     names = {"agy": (fam + "5h", fam + "week"), "codex": ("5h", "7d"), "claude": ("session 5h", "week")}[tool]
     return [pool(n, *x) for n, x in ((names[0], five and (five[0], 5 * HOUR, five[1])), (names[1], week and (week[0], 7 * DAY, week[1]))) if x]
+
+
+HOOK = {"tool_name": "Agent", "tool_input": {"subagent_type": "general-purpose", "model": "opus"}}
 
 
 class Child:
@@ -133,7 +139,7 @@ class World(unittest.TestCase):
         now = time.time()
         with open(f"{HOME}/{b.USED_FILE}", "w") as f:
             json.dump({"work": {"used": used, "spent": used * 20.0, "budget": 2000, "at": now - 600,
-                                "reset": b.next_month(datetime.now(timezone.utc)).timestamp()}}, f)
+                                "reset": now + 15 * DAY}}, f)
         if last_run_ago is not None:
             d = f"{cli.RUNS}/{datetime.fromtimestamp(now - last_run_ago, timezone.utc):%Y%m%dT%H%M%S}-aaaaaa"
             os.makedirs(d)
@@ -203,51 +209,183 @@ class World(unittest.TestCase):
         finally:
             self.collected, cli.FENCED = None, False
 
-    def agree(self):
+    def agree(self, named=True, views=True):
         """Every view and the run give one answer on this state. -> (the decision, the run's targets, what it printed)"""
         with self.machine():
             before = self.files()
             d = cli.decision_for(datetime.now(timezone.utc))
-            where = self.said(lambda: print("\n".join(cli.where_lines(datetime.now(timezone.utc)))))
+            where = cli.where_lines(datetime.now(timezone.utc))
             hook = cli.subagent_steer({"tool_name": "Agent", "tool_input": {"subagent_type": "general-purpose", "model": "opus"}},
                                       datetime.now(timezone.utc))
             nudge = self.said(cli.cmd_nudge)
             self.assertEqual(self.files(), before, "a view wrote a file")
             code, targets, text, res = self.run_it()
+            if code == 0:  # the run's folder would count as one more run on the work budget
+                shutil.rmtree(text.split("\n")[0])
+            b._RUN_PLANS.clear()
+            after = cli.decision_for(datetime.now(timezone.utc))  # on what the run itself read
+            gate = cli.subagent_steer({"tool_name": "Agent", "tool_input": {"model": "opus"}}, datetime.now(timezone.utc))
         acc, ok = d["accounts"], [t for t, x in d["accounts"].items() if x["state"] == "ok"]
-        info = f"\nview: {json.dumps(d, indent=1)}\nrun: exit {code} {targets} {text}\nresult: {res}"
-        unread = any(t not in self.cache or self.cache[t].get("invalid") for t in acc) or self.truth
-        if not (unread and d["unconfirmed"]):  # (a view marked as resting on a reading a run takes again first may change)
+        info = f"\nview: {json.dumps(d, indent=1)}\nrun: exit {code} {targets} {text}\nresult: {res}\nafter: {json.dumps(after, indent=1)}"
+        self.assertIn(code, (0, 3), info)  # 3 is "nothing can take it"; any other refusal is not the decision's
+        changed = self.changed(d, after)
+        self.assertLessEqual(changed, set(d["unconfirmed"]), "an answer changed that the view did not mark" + info)
+        took = ([res["target"]] if res["ok"] else []) if res else []  # (a run moves on once when its account's owner is back)
+        self.allowed(took, info)
+        self.assertEqual(took, after["targets"], "where the run went is not what its own readings say" + info)
+        if not (d["unconfirmed"] and self.truth):  # (a new reading may change the order even where it changes no answer)
             self.assertEqual((code == 0, targets), (bool(d["targets"]), d["targets"]), info)
         for t in targets:
             self.assertTrue(acc[t]["state"] == "ok" or acc[t].get("unconfirmed"), info)
         self.assertEqual(bool(ok), bool(d["targets"]), info)  # "can take a run" and "would refuse" never stand together
-        if res and not unread:
+        self.assertLessEqual(set(d["targets"]), set(ok), info)
+        if res and not changed:
             self.assertTrue(res["ok"], info)  # said to start, started, and not refused by its own first step
             self.assertNotIn("after", res, info)
+        if d["instead"] and not changed:
+            self.assertIn(d["instead"], text, info)
         if code == 3 and not d["instead"] and not d["targets"]:
             for t, x in acc.items():
                 if not x.get("unconfirmed"):
                     self.assertIn(self.norm(f"{t}: "), self.norm(text), info)
                     self.assertIn(self.norm(AGAIN.sub("", x["why"])), self.norm(text), info)
         for t, x in acc.items():
-            self.assertIn(t, where, info)
             if x["state"] == "busy" and x.get("free_at"):
                 self.assertGreater(x["free_at"], time.time() - 60, info)
+        # `where`: the state each account is listed under, and one closing sentence.
+        usable = {re.sub(r"\?$| \(behind pace\)\??$", "", x) for x in where[0].split(";")[0].removeprefix("usable: ").split(", ")}
+        self.assertEqual(usable, set(ok) or {"none"}, (where, info))
+        for t, x in acc.items():
+            word = {"busy": "busy", "no": "unchecked" if x.get("unread") else "not usable"}.get(x["state"])
+            if word:
+                self.assertIn(self.norm(f"; {word}: {t} ({x['why']})"), self.norm(where[0]), info)
+        if d["targets"]:
+            self.assertIn("would start on: " + ", ".join(d["targets"]), d["summary"], info)
+        else:
+            self.assertNotIn("would start on", d["summary"], info)
+            self.assertNotIn("can take a run", d["summary"], info)
+            self.assertEqual("would refuse" in d["summary"], not d["instead"] and not any(x.get("unread") for x in acc.values()), info)
         # The hooks name only accounts a run here takes, and refuse a subagent only when there is one.
         offers = " ".join(re.findall(r"Room: [^.]*\.|delegate SURGE: .*? will|delegate: .*? has quota that would lapse", (hook and hook[2] or "") + nudge))
-        named = {t for t in b.TARGETS if re.search(rf"(?<![\w-]){t}(?![\w-])", offers)}
-        self.assertLessEqual(named, set(ok), (hook, nudge, info))
+        offered = {t for t in b.TARGETS if re.search(rf"(?<![\w-]){t}(?![\w-])", offers)}
+        self.assertLessEqual(offered, set(ok), (hook, nudge, info))
         if hook and hook[0] == "deny":
-            self.assertTrue(ok, info)
+            self.assertTrue(offered, (hook, info))
+            for word in ("use built-in subagents", "se your built-in subagents", "Use the Agent tool"):  # refused by the hook: advised by nobody
+                self.assertNotIn(word, nudge + d["summary"], (hook, info))
+        if gate and gate[0] == "deny" and code == 3:
+            self.assertNotIn("built-in subagents (the Agent tool)", text, (gate, info))
+        if named and not changed:
+            self.by_name(d, info)
+        if views:
+            self.shown(d, info)
         return d, targets, text
+
+    def shown(self, d, info):
+        """`tokens` and `budget` read the caller's own stale accounts first: they then say what a run right after them does."""
+        for name, fn in (("tokens", lambda *a: cli.cmd_tokens(list(a))), ("budget", lambda *a: b.main(list(a), cli.decision_for))):
+            with self.machine():
+                self.collected = []
+                text = self.said(fn)
+                got = json.loads(self.said(fn, "--json"))["delegate"]
+                more = [self.said(fn, "-v")] if name == "tokens" else []
+                self.collected = None
+                code, targets, out, _ = self.run_it()
+                if code == 0:
+                    shutil.rmtree(out.split("\n")[0])
+                b._RUN_PLANS.clear()
+                after = cli.decision_for(datetime.now(timezone.utc))
+            where = f"\n{name}: {json.dumps(got, indent=1)}\n{text}\nrun: {code} {targets} {out}{info}"
+            changed = self.changed(got, after)
+            self.assertLessEqual(changed, set(got["unconfirmed"]), name + " did not mark what changed" + where)
+            if not (got["unconfirmed"] and self.truth):
+                self.assertEqual((code == 0, targets), (bool(got["targets"]), got["targets"]), where)
+            self.assertLessEqual(self.changed(d, got), set(d["unconfirmed"]), where)
+            for x in [text] + more:
+                self.assertIn(self.norm(got["summary"]).translate(SPACES), self.norm(x).translate(SPACES), where)
+            for t in re.findall(r"SURGE on (.*?): its week", text):
+                self.assertLessEqual(set(t.split(", ")), {t for t, x in got["accounts"].items() if x["state"] == "ok"}, where)
+
+    def allowed(self, targets, info):
+        """What the scene itself knows, asked of none of the code that both the views and the run share: a rule that breaks in
+        that code breaks for both alike, and they still agree."""
+        try:
+            with open(cli.LEASES) as f:
+                leases = json.load(f)
+        except OSError:
+            leases = {}
+        with open(b.cache_path()) as f:
+            read = json.load(f)  # the readings the run went by
+        now, content = time.time(), self.env.get("DELEGATE_CONTENT")
+        for t in set(targets):
+            x, got = b.TARGETS[t], read[t]["pools"]
+            self.assertNotEqual(x.group, {"personal": "work", "internal": "personal"}.get(content), info)
+            self.assertFalse(x.other and self.env.get("DELEGATE_SCHEDULED"), info)
+            self.assertFalse(x.tool == "agy" and (not self.box or self.platform == "darwin" and x.account == "personal"), info)
+            held = sum(f.name in (cli.slot_file(t, k) for k in range(cli.LAPSE_SLOTS_MAX)) for f in self.slots) + sum(
+                e["until"] > now for e in leases.get(t, []))
+            self.assertLess(held, cli.LAPSE_SLOTS if x.shared else 1 if x.other else 99, info)
+            self.assertFalse(isinstance(got, str) and not got.startswith(b.METERED), info)
+            for q in got if isinstance(got, list) else ():
+                if q["model"] is None and q["reset"] > now and b.routed(x.tool, b.from_json([q])[0], x.family):
+                    self.assertGreater(q["left"], 0, info)
+
+    @staticmethod
+    def changed(d, after):
+        """The accounts whose answer is another one now. (Whether the run is steered away hangs on every account's reading, so
+        that part of the answer is the marked accounts' too; held and out of quota both mean no run.)"""
+        def answer(x, t):
+            no = x["state"] == "no" and "steered to a built-in subagent" not in x["why"] or x["state"] == "busy"
+            return "no" if no else x["state"], bool(x.get("held"))
+        one_steers = bool(d["instead"]) != bool(after["instead"]) and d["unconfirmed"]
+        return {t for t, x in d["accounts"].items() if answer(x, t) != answer(after["accounts"][t], t)
+                and not (one_steers and not x.get("unconfirmed"))}
+
+    def by_name(self, d, info):
+        """What the decision says of each account is also what a run that names it gets."""
+        for t, x in d["accounts"].items():
+            if t in self.truth:  # a named run reads another person's account again, whatever the view had to go by
+                continue
+            if x["state"] == "ok" or (x["state"] in ("no", "busy") and b.TARGETS[t].other and not x.get("unconfirmed")
+                                      and "this run is steered" not in x["why"]):
+                with self.machine():
+                    code, targets, text, res = self.run_it(target=[t], group="open")
+                    if code == 0:
+                        shutil.rmtree(text.split("\n")[0])
+                    b._RUN_PLANS.clear()
+                if x["state"] == "ok":
+                    if not x.get("unconfirmed"):
+                        self.assertEqual((code, bool(res and res["ok"])), (0, True), f"--target {t}: {code} {text} {res}{info}")
+                else:
+                    self.assertNotEqual(code, 0, f"--target {t} started, the view says {x}: {text}{info}")
 
     def files(self):
         return {os.path.join(d, f): os.stat(os.path.join(d, f)).st_mtime_ns for d, _, fs in os.walk(HOME) for f in fs}
 
     @staticmethod
     def norm(text):
-        return re.sub(r"\d+d\d\dh|\d+h\d\dm|\bnow\b", "T", text)  # the minutes tick between the two
+        return re.sub(r"\d+d\d\dh|\d+h\d\dm|\bnow\b|\d\d:\d\dZ|(?<=room for )\d+ min|(?<=may still spend )\d+%", "T", text)  # these tick between the two
+
+    def resets(self, target, secs, kind="weekly", count=1):
+        os.makedirs(f"{HOME}/.config/delegate", exist_ok=True)
+        with open(f"{HOME}/.config/delegate/resets.json", "w") as f:
+            json.dump([{"target": target, "kind": kind, "count": count,
+                        "expires": datetime.fromtimestamp(time.time() + secs, timezone.utc).isoformat()}], f)
+
+    def lease(self, target, *secs):
+        with open(cli.LEASES, "w") as f:
+            json.dump({target: [{"id": str(i), "until": time.time() + s} for i, s in enumerate(secs)]}, f)
+
+    def lines(self):
+        with self.machine():
+            return cli.where_lines(datetime.now(timezone.utc))
+
+    def hooks(self):
+        with self.machine():
+            return cli.subagent_steer(HOOK, datetime.now(timezone.utc)), self.said(cli.cmd_nudge)
+
+    def lapse(self, t, five, hours=10):
+        self.read(t, usage(t, (five, 3 * HOUR), (50, hours * HOUR)))
 
 
 class Scenes(World):
@@ -495,6 +633,474 @@ class Scenes(World):
         self.assertNotIn("Use it", busy.split("delegate:")[0])
         self.assertNotIn("delegate skips it", text.split("\ncodex:personal2", 1)[1].split("delegate:")[0])
 
+    def test_a_named_run_on_agy_personal2_starts_where_a_picked_one_does(self):
+        """agy:personal2 in a lapse with 5h room for under LAPSE_MIN_RUN: every view says "can take a run", a picked run
+        starts there and run_one lets it, but `run --target` refuses (cmd_run applies lapse_cut to it, pick_tier and run_one do not)."""
+        self.only("agy:personal2")
+        self.lapse("agy:personal2", 14)
+        d, targets, _ = self.agree()
+        self.assertEqual((d["accounts"]["agy:personal2"]["state"], targets), ("ok", ["agy:personal2"]))
+        with self.machine():
+            code, targets, text, _ = self.run_it(target=["agy:personal2"])
+        self.assertEqual((code, targets), (0, ["agy:personal2"]), text)
+
+    def test_an_account_a_run_reads_as_it_starts_is_marked(self):
+        """run_one reads another person's account again before it starts (agy:personal2 always, a shared one when its reading
+        is over SHARED_RUN_REUSE, 30 s, old), but read_again() marks neither: the view is unqualified, and the run is refused."""
+        for t, age in (("agy:personal2", 5), ("claude:personal2", 60), ("codex:personal2", 110)):
+            with self.subTest(t):
+                self.new()
+                self.only(t)
+                self.read(t, usage(t, (90, 4 * HOUR), (60, 4 * DAY)), age=age)
+                self.truth[t] = usage(t, (5, 4 * HOUR), (60, 4 * DAY))  # its owner is back
+                with self.machine():
+                    d = cli.decision_for(datetime.now(timezone.utc))
+                    code, targets, _, res = self.run_it()
+                self.assertEqual((d["targets"], code, targets, res["ok"]), ([t], 0, [t], False))  # announced, then refused
+                self.assertIn(t, d["unconfirmed"], res["line"])
+
+    def test_a_held_agy_personal2_with_an_old_reading_is_marked(self):
+        """read_again() says only a shared account is read while it is held; rows() reads agy:personal2 again whenever its
+        reading is over CACHE_TTL. The view says busy, free by HH:MM, unmarked; the refused run says "owner active" and no time."""
+        self.only("agy:personal2")
+        self.hold("agy:personal2", 600)
+        self.cache["agy:personal2"]["at"] -= b.CACHE_TTL + 60
+        self.truth["agy:personal2"] = usage("agy:personal2", (0, 4 * HOUR), (60, 4 * DAY))
+        with self.machine():
+            d = cli.decision_for(datetime.now(timezone.utc))
+            _, _, text, _ = self.run_it()
+        self.assertEqual(d["accounts"]["agy:personal2"]["state"], "busy")
+        self.assertNotIn("busy with another delegated run", text)
+        self.assertIn("agy:personal2", d["unconfirmed"], text)
+
+    def test_a_lapse_too_short_by_an_old_reading_is_marked(self):
+        """Reading 2 to 10 min old, a lapse with room for under LAPSE_MIN_RUN: read_again() takes it for an account "read as
+        unavailable" and skipped unread, but its verdict is spare: the pick reads it again, and starts there."""
+        self.only("claude:personal2")
+        self.lapse("claude:personal2", 12)
+        self.cache["claude:personal2"]["at"] -= b.SHARED_PROBE_MAX_AGE + 60
+        self.truth["claude:personal2"] = usage("claude:personal2", (90, 5 * HOUR), (50, 10 * HOUR))
+        with self.machine():
+            d = cli.decision_for(datetime.now(timezone.utc))
+            code, targets, _, res = self.run_it()
+        self.assertEqual((d["targets"], code, targets, res["ok"]), ([], 0, ["claude:personal2"], True))
+        self.assertIn("claude:personal2", d["unconfirmed"], d["summary"])
+
+    def test_tokens_never_breaks_an_account_name_over_two_lines(self):
+        """textwrap breaks at the hyphen: "can take a run: agy-" / "claude:personal" on the next line names another account."""
+        self.only("agy-claude:personal")
+        with self.machine():
+            text = self.said(cli.cmd_tokens, [])
+        self.assertNotRegex(text, r"(?m)agy-\s*$")
+
+    def test_where_puts_each_account_under_its_own_state(self):
+        """the words, not only the names."""
+        self.only("codex:personal", "claude:personal2")
+        self.read("codex:personal", usage("codex:personal", (90, 4 * HOUR), (30, 6 * DAY)))  # behind pace
+        self.hold("claude:personal2", 600)
+        self.cache["agy:personal2"]["invalid"] = True
+        first, summary = self.lines()[:2]
+        self.assertTrue(first.startswith("usable: codex:personal (behind pace); "), first)
+        self.assertIn("; busy: claude:personal2 (", first)
+        self.assertIn("; not usable: codex:personal2 (", first)
+        self.assertIn("would start on: codex:personal", summary)
+        self.assertIn("; busy: claude:personal2 (free by ", summary)
+        self.read("codex:personal", usage("codex:personal", (90, 4 * HOUR), (60, 4 * DAY)), age=b.CACHE_TTL + 60)
+        self.assertTrue(self.lines()[0].startswith("usable: codex:personal?; "))
+        self.only()
+        self.cache["codex:personal"].update(invalid=True, pools="error: x")
+        self.assertIn("; unchecked: codex:personal (", self.lines()[0])
+        self.assertIn("; not usable: agy:personal (", self.lines()[0])
+
+    def test_an_old_reading_that_says_empty_is_not_called_unread(self):
+        self.only()
+        self.cache["codex:personal"]["at"] -= b.CACHE_TTL + 60
+        d = self.decision()
+        self.assertEqual((d["accounts"]["codex:personal"].get("unread"), d["unconfirmed"]), (None, ["codex:personal"]))
+        self.assertIn("would refuse", d["summary"])
+
+    def test_a_work_account_with_its_quota_spent_waits_behind_the_others(self):
+        """--kind review tries a Haiku-only account last, and the view knows that it speaks of a review."""
+        self.only("claude:work", "codex:personal")
+        self.read("claude:work", METERED["claude:work"])
+        self.read("codex:personal", usage("codex:personal", (90, 4 * HOUR), (30, 6 * DAY)))  # behind pace: ranks under metered
+        os.makedirs(f"{HOME}/.config/delegate", exist_ok=True)
+        with open(f"{HOME}/{b.WORK_POOL_FILE}", "w") as f:  # by default claude:work is routed to only where it is capped to Haiku,
+            json.dump({"phases": {"1": {"accounts": ["codex:work", "claude:work"]}}}, f)  # and then never counts as spent
+        with open(mdl.STATE, "w") as f:
+            json.dump({"denied": {"claude:work": {"sonnet": time.time() - 60, "opus": time.time() - 60}}}, f)
+        with self.machine():
+            self.assertTrue(mdl.quota_spent("claude:work", tier="balanced"))
+        self.assertEqual(self.agree()[1], ["codex:personal"])
+        self.read("codex:personal", usage("codex:personal", (0, HOUR), (50, 3 * DAY)))
+        with self.machine():
+            code, _, text, _ = self.run_it(kind="audit")
+        self.assertEqual(code, 3)
+        self.assertIn("claude:work: its quota is spent for the month", text)
+
+    def test_the_other_work_account_is_judged_by_this_session(self):
+        """claude:work is evaluated from this session's own settings each time: never the cached word, never marked."""
+        for now_says, targets in ((METERED["claude:work"], ["claude:work"]), ("not set up (no work-env)", [])):
+            with self.subTest(now_says):
+                self.new()
+                self.only("claude:work")
+                self.read("claude:work", METERED["claude:work"] if not targets else "not set up (no work-env)", age=9)
+                self.truth["claude:work"] = now_says
+                self.work_budget(100)  # phase 2: it is routed to
+                with self.machine():
+                    d = cli.decision_for(datetime.now(timezone.utc))
+                    got = self.run_it()[1]
+                self.assertEqual((d["targets"], got, d["unconfirmed"]), (targets, targets, []))
+
+    def test_a_shared_account_read_as_unavailable_lately_is_not_read_again_by_a_pick(self):
+        """each reading is a request on its owner's account."""
+        self.only()
+        for t in ("claude:personal2", "codex:personal2"):
+            self.cache[t]["at"] -= b.SHARED_PROBE_MAX_AGE + 60
+        seen = []
+        with self.machine(), um.patch.object(b, "collect", lambda t, now: seen.append(t) or self.collect(t, now)):
+            self.assertEqual(self.run_it()[0], 3)
+        self.assertFalse({t for t in seen if b.TARGETS[t].shared})
+
+    def test_quota_about_to_lapse_that_no_run_can_take_says_so(self):
+        self.read("claude:personal2", usage("claude:personal2", (90, 4 * HOUR), (60, 10 * HOUR)))
+        self.lease("claude:personal2", 600, 600, 600)
+        with self.machine():
+            text = " ".join(self.said(cli.cmd_tokens, []).split())
+        self.assertRegex(text, r"! claude:personal2: week: \d+% of the quota will lapse [^!]*delegate is not using it now: busy with another")
+
+    def test_a_write_run_leaves_other_peoples_accounts_out(self):
+        self.only("claude:personal2", "agy:personal2")
+        with self.machine():
+            code, _, text, _ = self.run_it(write=True, in_place=True)
+        self.assertEqual(code, 3)
+        self.assertEqual(text.count("another person's account: not for --write"), 3)
+
+    def test_the_content_rule_is_told_the_right_way_round(self):
+        for content, said in (("personal", "codex:work (personal content never runs on a work account)"),
+                              ("internal", "codex:personal (internal content runs only on a work account)")):
+            self.new()
+            self.env["DELEGATE_CONTENT"] = content
+            self.assertIn(said, self.lines()[0])
+
+    def test_a_refusal_is_never_worded_as_a_start(self):
+        self.only()
+        self.assertIn("delegate would refuse", self.decision()["summary"])
+        self.new()
+        self.only("claude:personal2")
+        self.hold("claude:personal2", 600)
+        self.assertRegex(self.decision()["summary"], r"would refuse.*; busy: claude:personal2 \(free by \d\d:\d\dZ")
+
+    def test_tokens_and_budget_carry_the_same_decision(self):
+        """every form of both commands."""
+        self.only("codex:personal", "claude:personal2")
+        self.hold("claude:personal2", 600)
+        d = self.decision()
+        with self.machine():
+            for fn, args in ((cli.cmd_tokens, ["--json"]), (lambda a: b.main(a, cli.decision_for), ["--json"])):
+                got = json.loads(self.said(fn, args))["delegate"]
+                self.assertEqual(({t: x["state"] for t, x in got["accounts"].items()}, got["targets"], got["summary"]),
+                                 ({t: x["state"] for t, x in d["accounts"].items()}, d["targets"], d["summary"]))
+            self.assertIn(d["summary"], self.said(cli.cmd_tokens, ["-v"]))
+            text = " ".join(self.said(cli.cmd_tokens, []).split())
+        self.assertRegex(text, r"claude:personal2 .*?delegate: BUSY, cannot take a run now: busy")
+        self.assertRegex(text, r"codex:personal .*?delegate: can take a run now: room")
+
+    def test_a_steer_names_the_account_and_every_view_repeats_it(self):
+        """steered with nothing else; not steered when another account has room, or for restricted content."""
+        for case in ("alone", "other has room", "internal"):
+            with self.subTest(case):
+                self.new()
+                self.only("claude:personal", "codex:work", *(["codex:personal"] if case == "other has room" else []))
+                self.read("claude:personal", usage("claude:personal", (95, 4 * HOUR), (95, 2 * DAY)))
+                self.read("codex:work", METERED["codex:work"])
+                self.work_budget(90)
+                with open(f"{HOME}/{b.USED_FILE}") as f:
+                    used = json.load(f)
+                used["work"]["reset"] = time.time() + 15 * DAY  # (never depend on the day of the month)
+                with open(f"{HOME}/{b.USED_FILE}", "w") as f:
+                    json.dump(used, f)
+                if case == "internal":
+                    self.env["DELEGATE_CONTENT"] = "internal"
+                d, targets, text = self.agree()
+                self.assertEqual(bool(d["instead"]), case == "alone", d)
+                self.assertEqual(targets, {"alone": [], "other has room": ["codex:personal"], "internal": ["codex:work"]}[case])
+                if case == "alone":
+                    self.assertIn("Use the Agent tool", text)
+                    self.assertIn("behind pace", d["accounts"]["codex:work"]["why"])
+                    self.assertNotIn("steered to a built-in subagent first", d["accounts"]["codex:work"]["why"])  # its own reason
+
+    def test_leases_hold_an_account_like_runs(self):
+        """counted, timed, and the earliest account to free is the one to wait for."""
+        for t in ("agy:personal2", "claude:personal2", "codex:personal2"):
+            with self.subTest(t):
+                self.new()
+                self.only(t)
+                self.lease(t, 900)
+                d, targets, _ = self.agree()
+                self.assertEqual((d["accounts"][t]["state"], targets), ("busy", []))
+                self.assertAlmostEqual(d["accounts"][t]["free_at"], time.time() + 900, delta=30)
+        self.new()
+        self.only("agy:personal2", "claude:personal2")
+        self.lease("agy:personal2", 3000)
+        self.hold("claude:personal2", 1200)
+        _, _, text = self.agree()
+        self.assertIn(f"retry after {datetime.fromtimestamp(self.free('claude:personal2'), timezone.utc):%H:%M}Z", text)
+        self.new()  # in a lapse a lease may still burn the 5h window: too little is left for a second run
+        self.only("codex:personal2", "codex:personal")
+        self.lapse("codex:personal2", 60)
+        self.lease("codex:personal2", 1800)
+        d, targets, _ = self.agree()
+        self.assertEqual((d["accounts"]["codex:personal2"]["state"], targets), ("busy", ["codex:personal"]))
+        self.assertIn("runs already going may still spend", d["accounts"]["codex:personal2"]["why"])
+
+    def free(self, t):
+        with open(cli.slot_file(t, 0)) as f:
+            return float(f.read())
+
+    def test_a_lapse_with_three_runs_frees_when_the_first_ends(self):
+        """as many as it allows hold it, so one more may start when the EARLIEST is done."""
+        self.only("claude:personal2")
+        self.lapse("claude:personal2", 95)
+        for k, secs in enumerate((300, 900, 1500)):
+            self.hold("claude:personal2", secs, k)
+        d, _, _ = self.agree()
+        self.assertEqual(d["accounts"]["claude:personal2"]["state"], "busy")
+        self.assertAlmostEqual(d["accounts"]["claude:personal2"]["free_at"], time.time() + 300, delta=30)
+
+    def test_a_lapse_run_needs_the_minimum_and_no_more(self):
+        """just under and just over LAPSE_MIN_RUN minutes."""
+        need = b.SHARED_LAPSE_KEEP_5H + cli.LAPSE_MIN_RUN * cli.LAPSE_BURN
+        for left, starts in ((int(need), False), (int(need) + 1, True)):
+            with self.subTest(left=left):
+                self.new()
+                self.only("claude:personal2")
+                self.lapse("claude:personal2", left)
+                d, targets, _ = self.agree()
+                self.assertEqual(targets, ["claude:personal2"] if starts else [], d["accounts"]["claude:personal2"])
+                with self.machine():
+                    code, _, text, _ = self.run_it(target=["claude:personal2"])  # S06: a named run gives the same answer
+                self.assertEqual(code, 0 if starts else 1, text)
+
+    def test_a_declared_reset_about_to_expire(self):
+        """it opens a lapse from 36 h to 30 min before it expires; in the last minutes too short for a run plus its kill
+        grace, the pick, the named run and the start all say so."""
+        grace = cli.limits.lookup(cli.limits.KNOBS["KILL_GRACE"])[0]
+        for t in ("claude:personal2", "codex:personal2"):
+            for secs, starts in ((37 * HOUR, False), (30 * HOUR, True), (45 * 60, True), (31 * 60, True), (29 * 60, False), (-60, False)):
+                with self.subTest(t, secs=secs):
+                    self.new()
+                    self.only(t)
+                    self.read(t, usage(t, (30, 3 * HOUR), (60, 4 * DAY)))  # its owner is at work: only a lapse opens it
+                    self.resets(t, secs)
+                    d, targets, _ = self.agree()
+                    self.assertEqual(targets, [t] if starts else [], d["accounts"][t])
+        with um.patch.dict(os.environ, {}):  # a longer kill grace leaves no room before the expiry
+            self.new()
+            self.only("claude:personal2")
+            self.read("claude:personal2", usage("claude:personal2", (30, 3 * HOUR), (60, 4 * DAY)))
+            self.resets("claude:personal2", 31 * 60)
+            self.env["DELEGATE_KILL_GRACE"] = str(31 * 60 - 60 * cli.LAPSE_MIN_RUN + 30)
+            self.assertGreater(int(self.env["DELEGATE_KILL_GRACE"]), grace)
+            d, targets, _ = self.agree()
+            self.assertEqual(targets, [])
+            self.assertIn("expires too soon", d["accounts"]["claude:personal2"]["why"])
+
+    def test_the_callers_own_limits_count_in_how_long_an_agy_run_holds(self):
+        self.only("agy:personal2")
+        self.env.update(DELEGATE_TIMEOUT="120", DELEGATE_KILL_GRACE="7")
+        with self.machine():
+            seen, real = [], cli.mark_slot
+            with um.patch.object(cli, "mark_slot", lambda lock, secs: seen.append(secs) or real(lock, secs)):
+                self.assertEqual(self.run_it()[1], ["agy:personal2"])
+        self.assertEqual(seen, [127])
+
+    def test_the_marks_say_which_answers_a_run_may_change(self):
+        """no mark where nothing is read again, a mark where it is."""
+        self.only("codex:personal")
+        old = b.SHARED_PROBE_MAX_AGE + 60
+        self.read("claude:work", METERED["claude:work"], age=99999)  # LOCAL: evaluated by the view itself
+        self.read("codex:personal2", usage("codex:personal2", (0, HOUR), (50, 3 * DAY)), age=old)  # unavailable, read lately: skipped unread
+        self.read("claude:personal2", usage("claude:personal2", (90, HOUR), (60, 4 * DAY)), age=old)  # has room: read again
+        self.assertEqual(self.decision()["unconfirmed"], ["claude:personal2"])
+        self.read("claude:personal2", "logged out: a run failed: 401", age=cli.SHARED_RECHECK + 60, hold_until=time.time() + 900)  # held
+        self.assertEqual(self.decision()["unconfirmed"], [])
+        self.lapse("claude:personal2", 95)
+        self.cache["claude:personal2"]["at"] -= old
+        for k in range(cli.LAPSE_SLOTS):  # full: refused unread, whatever a new reading would say
+            self.assertEqual(self.decision()["unconfirmed"], ["claude:personal2"], k)
+            self.hold("claude:personal2", 60, k)
+        self.assertEqual(self.decision()["unconfirmed"], [])
+
+    def test_this_sessions_own_shared_account(self):
+        """this session on claude:personal2; no home for codex:personal2; a timer's call."""
+        self.env["CLAUDE_CONFIG_DIR"] = f"{HOME}/.claude-per2"
+        self.only("claude:personal2", "codex:personal")
+        d, targets, _ = self.agree()
+        self.assertEqual((d["accounts"]["claude:personal2"]["why"], targets), ("this session's own account", ["codex:personal"]))
+        self.new()
+        shutil.rmtree(f"{HOME}/.codex-personal2")
+        self.only("codex:personal2", "codex:personal")
+        d, targets, _ = self.agree()
+        self.assertEqual((d["accounts"]["codex:personal2"]["state"], targets), ("left out", ["codex:personal"]))
+        self.assertIn("not set up", d["accounts"]["codex:personal2"]["why"])
+        self.new()
+        self.only("claude:personal2", "agy:personal2")
+        self.env["DELEGATE_SCHEDULED"] = "1"
+        d, targets, _ = self.agree()
+        self.assertEqual((targets, {t for t in d["accounts"] if b.TARGETS[t].other}), ([], set()))
+
+    def test_other_callers(self):
+        """A Codex or agy session, or one inside a Claude session: the same answer in the view and the run, and no Claude hook."""
+        for env, first in (({"CODEX_THREAD_ID": "x"}, "agy:personal"), ({"ANTIGRAVITY_AGENT": "1"}, "codex:personal"),
+                           ({"CODEX_THREAD_ID": "x", "CLAUDECODE": "1"}, "agy:personal")):
+            with self.subTest(env=env):
+                self.new()
+                self.only("agy:personal", "codex:personal")
+                self.env = env
+                _, targets, _ = self.agree()
+                self.assertEqual(targets, [first])
+                self.assertIsNone(self.hooks()[0])
+
+    def surging(self, t, week=80):
+        self.read(t, usage(t, (90, 2 * HOUR), (week, 20 * HOUR)), ratio={"d5": 200.0, "dw": 20.0})
+
+    def test_a_surging_account_goes_first_and_the_hooks_say_so_only_where_a_run_takes_it(self):
+        self.only("agy:personal", "codex:personal")
+        self.surging("codex:personal")
+        _, targets, _ = self.agree()
+        self.assertEqual(targets, ["codex:personal"])
+        self.assertIn("delegate SURGE: codex:personal will", self.hooks()[1])
+        self.new()
+        self.only("agy:personal", "codex:personal")
+        self.surging("agy:personal")
+        self.platform = "darwin"  # its login is out of the box's reach there
+        _, targets, _ = self.agree()
+        self.assertEqual(targets, ["codex:personal"])
+        with self.machine():
+            text = self.said(b.main, [], cli.decision_for)
+        for said in (self.hooks()[1], text):
+            self.assertNotIn("SURGE on", said)
+            self.assertNotIn("delegate SURGE", said)
+
+    def test_what_the_hooks_leave_out(self):
+        """a reading over NUDGE_MAX_AGE, a work account that takes a run only now and then; and no advice to use
+        subagents freely while they are refused."""
+        spent = usage("claude:personal", (0, 2 * HOUR), (50, 3 * DAY))
+        self.only("codex:personal")
+        self.read("claude:personal", spent)
+        self.cache["codex:personal"]["at"] -= cli.NUDGE_MAX_AGE + 60
+        self.assertIsNone(self.hooks()[0])
+        self.new()
+        self.only("codex:work")
+        self.read("claude:personal", spent)
+        self.read("codex:work", METERED["codex:work"])
+        self.assertIn("Room: codex:work (metered).", self.hooks()[0][2])
+        self.work_budget(99)
+        with open(f"{HOME}/{b.USED_FILE}") as f:
+            used = json.load(f)
+        used["work"]["reset"] = time.time() + 15 * DAY
+        with open(f"{HOME}/{b.USED_FILE}", "w") as f:
+            json.dump(used, f)
+        self.assertIsNone(self.hooks()[0])
+        self.new()  # nearly spent AND about to lapse
+        self.read("claude:personal", usage("claude:personal", (90, 2 * HOUR), (9, HOUR)), ratio={"d5": 200.0, "dw": 10.0})
+        gate, nudge = self.hooks()
+        self.assertEqual(gate[0], "deny")
+        self.assertNotIn("use built-in subagents freely", nudge)
+
+    def test_another_persons_new_week_is_not_offered_by_the_hook(self):
+        self.read("claude:personal2", usage("claude:personal2", (100, HOUR), (90, -60)))
+        self.assertNotIn("would lapse", self.hooks()[1])
+
+    def test_a_model_only_pool_that_is_empty(self):
+        """The one model's week is spent, the account's is not: Opus while the account's own week lapses, Sonnet always."""
+        for model, week, starts in (("opus", 4 * DAY, True), ("opus", 10 * HOUR, True), ("sonnet", 4 * DAY, False), ("sonnet", 10 * HOUR, True)):
+            with self.subTest(model=model, week=week):
+                self.new()
+                self.only("claude:personal2")
+                pools = usage("claude:personal2", (90, 3 * HOUR), (60, week)) + [pool(f"week {model}", 0, 7 * DAY, week, model)]
+                self.read("claude:personal2", pools)
+                _, targets, _ = self.agree()
+                self.assertEqual(targets, ["claude:personal2"] if starts else [])
+
+    def test_a_reading_from_the_future(self):
+        """Another machine's clock, or this one's set back: the view and the run treat it alike."""
+        for t in ("codex:personal", "claude:personal2", "agy:personal2"):
+            for left in (0, 90):
+                with self.subTest(t, left=left):
+                    self.new()
+                    self.only(t)
+                    self.read(t, usage(t, (left, 3 * HOUR), (60, 4 * DAY)), age=-1800)
+                    self.agree()
+
+    def test_the_week_resets_between_the_view_and_the_run(self):
+        """Out in the view, which names the time; a run a second later, past it, starts. The other way round (another person's
+        account): "about to reset" on both sides of it, so nothing is spent from the owner's new week unread."""
+        self.only("codex:personal")
+        self.read("codex:personal", usage("codex:personal", (0, 1), (0, 1)))
+        d = self.decision()
+        self.assertEqual(d["targets"], [])
+        self.assertIn("resets in now", d["accounts"]["codex:personal"]["why"])
+        time.sleep(1.1)
+        _, targets, _ = self.agree()
+        self.assertEqual(targets, ["codex:personal"])
+        self.new()
+        self.only("claude:personal2")
+        self.read("claude:personal2", usage("claude:personal2", (90, 1), (60, 1)))
+        self.assertIn("about to reset", self.decision()["accounts"]["claude:personal2"]["why"])
+        time.sleep(1.1)
+        d, targets, _ = self.agree()
+
+    def test_another_process_replaces_the_reading_between_the_view_and_the_run(self):
+        """The run goes by the newest reading, and the next view agrees with it."""
+        self.only("codex:personal", "agy:personal")
+        first = self.decision()["targets"]
+        self.read(first[0], usage(first[0], (0, HOUR), (50, 3 * DAY)))
+        d, targets, _ = self.agree()
+        self.assertNotEqual(targets, first)
+        self.assertEqual(targets, d["targets"])
+
+    def panel(self, n):
+        with self.machine():
+            code, targets, text, _ = self.run_it(diverse=n)
+        return code, targets, text
+
+    def test_a_panel_uses_only_accounts_the_view_calls_usable(self):
+        for n in (2, 3):
+            with self.subTest(n=n):
+                self.new()
+                self.hold("claude:personal2", 600)
+                self.read("codex:personal2", usage("codex:personal2", (0, HOUR), (50, 3 * DAY)))
+                ok = {t for t, x in self.decision()["accounts"].items() if x["state"] == "ok"}
+                code, targets, _ = self.panel(n)
+                self.assertEqual((code, len(targets)), (0, n))
+                self.assertLessEqual(set(targets), ok)
+        self.new()
+        self.only()
+        self.assertEqual(self.panel(3)[0], 3)
+
+    def test_advice_and_pick_never_send_a_run_where_run_refuses(self):
+        for t, five in (("claude:personal2", 14), ("claude:personal2", 60), ("codex:personal2", 95), ("agy:personal2", 95)):
+            with self.subTest(t, five=five):
+                self.new()
+                self.only(t)
+                self.lapse(t, five)
+                with self.machine():
+                    advice = next(x for x in json.loads(self.said(cli.cmd_advice, ["--json"]))["accounts"] if x["target"] == t)
+                    pick = json.loads(self.said(cli.cmd_pick, ["--kind", "review", "--json"]))
+                _, targets, _ = self.agree()
+                self.assertEqual((advice["runs_now"] > 0, pick["action"], pick.get("target")),
+                                 (bool(targets), "run" if targets else "skip", t if targets else None))
+
+
+    def test_a_subagent_is_not_sent_to_the_shared_accounts_when_only_those_have_room(self):
+        """`run` takes them, but the hook is about the user's own accounts: with none free the subagent goes ahead."""
+        self.only("claude:personal2")
+        steer, nudge = self.hooks()
+        self.assertFalse(steer, steer)
+        self.assertNotIn("claude:personal2", nudge)
+
 
 class Random(World):
     """Random machines, seeded: any state that breaks agree() is a bug, and its seed repeats it."""
@@ -544,7 +1150,7 @@ class Random(World):
         for seed in range(first, first + count):
             with self.subTest(seed=seed):
                 self.state(random.Random(seed))
-                self.agree()
+                self.agree(named=seed % 4 == 0, views=seed % 4 == 1)  # (each doubles the time)
 
 
 if __name__ == "__main__":
