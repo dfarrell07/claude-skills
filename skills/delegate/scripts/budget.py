@@ -878,12 +878,29 @@ def from_json(v):
             for p in v]
 
 
+def sound(c):
+    """Whether a cached reading has the shape save_cache writes. Any other is dropped, and the account read again."""
+    def number(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    def pools(v):
+        return isinstance(v, str) or all(
+            isinstance(p.name, str) and number(p.left) and p.window > timedelta(0) and (p.model is None or isinstance(p.model, str))
+            for p in from_json(v))
+    try:
+        return (number(c["at"]) and number(c.get("hold_until", 0)) and pools(c["pools"]) and pools(c.get("last", []))
+                and all(number(v) or k == "on" and v is None for k, v in c.get("ratio", {}).items()))
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
+        return False
+
+
 def load_cache():
     try:
         with open(cache_path()) as f:
-            return json.load(f)
+            got = json.load(f)
     except (OSError, ValueError):
         return {}
+    return {t: c for t, c in got.items() if sound(c)} if isinstance(got, dict) else {}
 
 
 def save_cache(cache):
