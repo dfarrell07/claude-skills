@@ -399,6 +399,10 @@ class ConciseReportTest(unittest.TestCase):
         self.assertTrue(report.startswith('- Merged: Change 20'))
         self.assertEqual(ws.render(source),report)
         self.assertEqual(source,original)
+        self.assertTrue(report.endswith('\n\n8 more not listed here; '
+                                        'the digest (render-report.sh --candidates) has them all.'))
+        source['github']['prs']=source['github']['prs'][:12]
+        self.assertNotIn('not listed',ws.render(source))
 
     def selective_capture(self):
         source=self.capture()
