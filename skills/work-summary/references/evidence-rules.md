@@ -22,6 +22,12 @@ changing the collector. SKILL.md's credit rules are the short version.
 - Read commits on every ref, including backup refs, detached HEADs and the HEAD
   reflog a stale worktree's administration files keep. Never fetch, repair
   worktrees or change refs.
+- A shallow clone holds nothing before the point where it was cut. If that point is
+  inside or after the window, it is a stated gap when the user has a commit in it or
+  in another clone of its remote, or an own GitHub PR there in the window, and no
+  other clone holds what was cut off. Otherwise nothing shows that work is missing:
+  commits pushed without a PR to a repository found only as a shallow clone whose
+  remaining commits are other people's are not detected.
 - Clones, scratch copies and generated test repositories repeat or fabricate
   history; deduplicate and check purpose before turning them into accomplishments.
 

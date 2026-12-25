@@ -93,7 +93,8 @@ def collect(days_text, roots, now=None, *, since=None, until=None):
     progress("scanning local repositories")
     local, local_status, local_capability = phase(
         "Local Git", lambda: collect_local_safely(collect_local, roots, start, end, warn,
-                                                  api=api if github_user else None, identity=identity),
+                                                  api=api if github_user else None, identity=identity,
+                                                  own_repos={item["repo"] for item in github["prs"]}),
         lambda: (empty_local(), "unavailable", {"status": "unavailable", "reason": "collection failed"}))
     # Git timestamps have whole-second precision and its lower-bound parser truncates
     # fractions; keep exactly the commits inside the window.

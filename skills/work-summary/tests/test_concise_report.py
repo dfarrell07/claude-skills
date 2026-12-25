@@ -558,6 +558,22 @@ class ConciseReportTest(unittest.TestCase):
         self.assertEqual(source['jira']['metadata']['status'],'partial')
         self.assertEqual(source['metadata']['reference_expansion']['status'],'failed')
 
+    def test_local_collection_is_told_where_the_user_has_pull_requests(self):
+        def discover(ledger,github):
+            github['prs'].append({'url':'https://github.com/org/project/pull/7','repo':'org/project','number':7,
+                                  'title':'T','body':'','state':'open','author_login':'me'})
+            github['context_prs'].append({'url':'https://github.com/org/reviewed/pull/8','repo':'org/reviewed','number':8,
+                                          'title':'T','body':'','state':'open','author_login':'other'})
+        jira={'metadata':{'status':'ok','site':'jira.example.test'},'issues':[],'activity':[]}
+        with patch.dict(os.environ,{'GH_HOST':'github.com'}), \
+             patch.object(ws.shutil,'which',return_value='/usr/bin/gh'), \
+             patch.object(ws,'command',return_value='{"login":"me","id":1}'), \
+             patch.object(ws.Github,'discover',discover), \
+             patch.object(ws,'collect_jira',return_value=jira), \
+             patch.object(ws,'collect_local_safely',return_value=(empty_local(),'ok',{'status':'ok'})) as local:
+            ws.collect('7',[])
+        self.assertEqual(local.call_args.kwargs['own_repos'],{'org/project'})
+
     def test_unexpected_source_failure_is_a_gap_not_a_lost_collection(self):
         with patch.object(ws,'collect_local_safely',side_effect=AttributeError('bad record')), \
              patch.object(ws,'collect_jira',side_effect=RuntimeError('acli changed')), \

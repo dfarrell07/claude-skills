@@ -320,6 +320,51 @@ class LocalSourcesTest(unittest.TestCase):
         self.assertEqual(self.git(repo, 'for-each-ref', '--format=%(refname):%(objectname)'), refs_before)
         self.assertIn(detached, {commit['hash'] for commit in data['commits'][str(repo)]})
 
+    def test_a_shallow_clone_cut_inside_the_window_is_a_stated_gap(self):
+        repo = self.repo(self.root / 'repository')
+        self.git(repo, 'commit', '--allow-empty', '-qm', 'Second')
+        self.git(repo, 'commit', '--allow-empty', '-qm', 'Third')
+        shallow = self.root / 'shallow'
+        self.git(self.root, 'clone', '-q', '--depth=2', 'file://' + str(repo), str(shallow))
+        self.git(shallow, 'config', 'user.email', 'own@example.test')
+        end = datetime.now(timezone.utc).replace(microsecond=0)
+        for start, expected in ((end - timedelta(days=7), 1), (end + timedelta(days=1), 0)):
+            with self.subTest(start=start):
+                warnings = []
+                data = local_sources.collect_local([str(shallow)], start, start + timedelta(days=7), warnings.append)
+                self.assertEqual(len(data['commits'].get(str(shallow), [])), 2 * expected)
+                self.assertEqual(len(warnings), expected, warnings)
+                self.assertTrue(all('shallow clone' in text for text in warnings), warnings)
+        self.git(repo, '-c', 'user.name=Other Author', '-c', 'user.email=other@example.test',
+                 'commit', '--allow-empty', '-qm', 'Other work')
+        others = self.root / 'others'
+        self.git(self.root, 'clone', '-q', '--depth=1', 'file://' + str(repo), str(others))
+        self.git(others, 'config', 'user.email', 'own@example.test')
+        self.git(others, 'remote', 'set-url', 'origin', 'https://github.com/Org/Project.git')
+        second = self.repo(self.root / 'second')
+        now = datetime.now(timezone.utc)
+
+        def gaps(*roots, end=now, own_repos=()):
+            warnings = []
+            data = local_sources.collect_local([str(root) for root in roots], end - timedelta(days=7), end,
+                                               warnings.append, own_repos=own_repos)
+            self.assertEqual(data['commits'].get(str(others), []), [])
+            return warnings
+
+        # Only a teammate's commit is left, so the clone alone does not show that the user's three are missing.
+        self.assertEqual(gaps(others), [])
+        self.assertEqual(gaps(others, own_repos={'org/elsewhere'}), [])
+        # An own pull request there does, also when the clone was made after the window.
+        for end in (now, now - timedelta(days=1)):
+            warned = gaps(others, end=end, own_repos={'org/project'})
+            self.assertEqual(len(warned), 1, warned)
+            self.assertIn('shallow clone(s) of repositories you work in are cut inside or after the window', warned[0])
+        # So does an own commit in another clone of the remote, unless that clone holds the missing part.
+        self.assertEqual(gaps(others, repo, own_repos={'org/project'}), [])
+        self.assertEqual(gaps(others, second), [])
+        self.git(second, 'remote', 'add', 'upstream', 'git@github.com:org/project.git')
+        self.assertEqual(len(gaps(others, second)), 1)
+
     def test_mailmap_cannot_change_attribution(self):
         repo = self.repo(self.root / 'repository')
         (repo / '.mailmap').write_text('Other Author <other@example.test> <own@example.test>\n')
