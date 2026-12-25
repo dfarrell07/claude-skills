@@ -62,12 +62,12 @@ def counted(names):
 
 
 def adf_text(value):
-    """Readable text from a plain string or an Atlassian document body."""
+    """Readable text from a plain string or an Atlassian document body, without its quotes."""
     if isinstance(value, str):
         return value
     if isinstance(value, list):
         return ''.join(adf_text(child) for child in value)
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or value.get('type') == 'blockquote':
         return ''
     # Only these fields hold prose; "type", mark names and account IDs do not.
     attrs = value.get('attrs') if isinstance(value.get('attrs'), dict) else {}
@@ -87,9 +87,12 @@ def summary_line(body):
 
 
 def note(body):
-    """A comment worth showing: not a CI or bot command such as /test all."""
-    body = ' '.join(adf_text(body).split())
-    return '' if not body or body.startswith('/') else text(body, 160)
+    """The user's own words in a comment: no quoted replies or bot commands such as /test all."""
+    lines = [line for line in adf_text(body).splitlines()
+             # A Jira document marks its quotes itself; there, ">90% done" is the user's own text.
+             if not (isinstance(body, str) and re.match(r'\s{0,3}>', line))
+             and not re.match(r'\s*/[a-z][a-z0-9_-]*(?:\s|$)', line, re.I)]
+    return text(' '.join(lines), 160)
 
 
 def family(title):
