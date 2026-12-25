@@ -509,8 +509,7 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         lines += [paint(ln, RED + ";" + BOLD if far else BOLD if verdict in GOOD else DIM) for ln in head]
         route = routes.get(x["target"])
         if route:  # the one decision `delegate run` takes, for this account
-            word = {"ok": "can take a run now", "busy": "BUSY, cannot take a run now", "no": "will not be used now",
-                    "left out": "not used by this kind of run"}[route["state"]]
+            word = b.ROUTE_WORDS[route["state"]]
             lines += [paint(ln, GREEN if route["state"] == "ok" else YELLOW) for ln in textwrap.wrap(
                 f"    delegate: {word}: {route['why']}", width, subsequent_indent="      ")]
         if b.TARGETS[x["target"]].tool == "claude" and x["pools"] and not any(

@@ -1617,14 +1617,19 @@ def rows(targets, now, refresh=False, probe_shared=(), reuse=0):
 
 
 
+ROUTE_WORDS = {"ok": "can take a run now", "busy": "BUSY, cannot take a run now", "no": "will not be used now",
+               "left out": "not used by this kind of run"}  # what the decision says of an account, in `budget` and `tokens`
+
+
 LEGEND = f"""\
 Each row: verdict, account, pace, then the pool that decides it (or why it can't be read), [model family,
-first-choice model, notes].
+first-choice model, notes]. The verdict judges the reading alone. A `delegate:` line under a row says why a default
+review run does not start there now all the same (another run holds it, its next run is not due, or it is never picked).
   surge    its week lapses unless used hard (more than half of each remaining short window, 5h or Codex's 1d):
            picked first, each window used down to {SURGE_KEEP_5H}% left. Your own accounts only.
   spare    another person's shared account with quota that would lapse (or behind its even line),
            owner idle: picked first.
-  ok       has room: delegate picks it.
+  ok       has room: delegate picks it, unless a `delegate:` line says otherwise.
   hold     behind pace (pace below {HOLD_BELOW}; {HOLD_BELOW_ORCH} for this session's own account), or a short window
            near its floor: at most one run per call.
   blocked  a pool is empty, or a short window is at its floor ({FLOOR_5H}% left; {FLOOR_5H_ORCH}% for this session's own
@@ -1641,7 +1646,7 @@ first-choice model, notes].
   "unstarted": its window starts with the next use; "(model only)": a limit on one model, not the account."""
 
 
-def print_rows(title, rs, now):
+def print_rows(title, rs, now, routes=None):
     print(f"{title}:")
     for x in rs:
         t = TARGETS[x["target"]]
@@ -1655,6 +1660,9 @@ def print_rows(title, rs, now):
             continue
         r = "-" if x["r"] is None else f"{x['r']:.2f}"
         print(f"  {x['verdict']:<7} {label} pace={r:<5} {x['why']}  [{', '.join(tags)}]")
+        route = (routes or {}).get(x["target"])
+        if route and route["state"] != "ok":
+            print(f"            delegate: {ROUTE_WORDS[route['state']]}: {route['why']}")
         for p in sorted([p for p in x["pools"] if routed(t.tool, p, t.family) or p.model],
                         key=lambda p: p.reset or now + timedelta(days=999)):
             when = f"{p.reset:%Y-%m-%dT%H:%MZ}  {until(p.reset, now)}" if p.reset else "unknown"
@@ -1696,7 +1704,9 @@ def new_models():
         return {}
 
 
-def main(argv=None):
+def main(argv=None, decide=None):
+    """`delegate budget`. decide(now) -> delegate-cli's decision (explain): what a run would do with each account, printed
+    under its row, so that a reading with room is never taken for an account a run can start on."""
     args = list(sys.argv[1:] if argv is None else argv)
     as_json, refresh, legend = "--json" in args, "--fresh" in args, "--legend" in args
     probe = "--probe-shared" in args  # also read the shared accounts: a real request on each
@@ -1716,23 +1726,28 @@ def main(argv=None):
                                                       probe_shared=[t for t in targets if TARGETS[t].shared] if probe else ()))}
     news = new_models()  # after with_models, which refreshes lists past their TTL
     seen = {title: got for title, _ in groups}
+    decision = decide(now) if decide else {}
+    routes = decision.get("accounts", {})
     if as_json:
         print(json.dumps({"now": now.isoformat(), "groups": {title: rows_json([seen[title][t] for t in order_of(ts, seen[title])])
                                                              for title, ts in groups}, "new_models": news,
-                          "anchor": {"target": ANCHOR, "floor_pct": ANCHOR_FLOOR, "line": anchor_line(got, now)}}, indent=1))
+                          "anchor": {"target": ANCHOR, "floor_pct": ANCHOR_FLOOR, "line": anchor_line(got, now)},
+                          **({"delegate": decision} if decision else {})}, indent=1))
     else:
         # The legend is the same every time and stays in the caller's context: one line points to it.
         print(f"now {now:%Y-%m-%dT%H:%MZ}" + ("" if legend else "  (what the columns mean: delegate budget --legend)"))
         if legend:
             print(LEGEND)
         for title, ts in groups:
-            print_rows(title, [seen[title][t] for t in order_of(ts, seen[title])], now)
+            print_rows(title, [seen[title][t] for t in order_of(ts, seen[title])], now, routes)
         for t in targets:
             for line in reset_lines(t, got[t], now):
                 print(line)
         if (line := anchor_line(got, now)):
             print(line)
-        hot = [t for t in targets if got[t]["verdict"] == "surge"]
+        if decision:
+            print(decision["summary"])
+        hot = [t for t in targets if got[t]["verdict"] == "surge" and routes.get(t, {"state": "ok"})["state"] == "ok"]
         if hot:
             print(f"SURGE on {', '.join(hot)}: its week lapses unless used hard. Send real work there now (reviews, "
                   "audits, research, side tasks you would do anyway): delegate picks it first.")

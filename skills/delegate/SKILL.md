@@ -113,7 +113,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   disagree. It shows busy accounts (the run holding another person's account, and when it frees), spacing on a held work
   budget, your own account left out, logged-out and empty accounts, and whether built-in subagents are allowed. It reads
   the last reading only (a shared account that was never read counts as usable and is read when a run starts), so it never
-  makes a request on another person's account. A refused `run` prints the same per-account reasons.
+  makes a request on another person's account. A refused `run` prints the same per-account reasons, `delegate budget` the
+  same line under each row a run would not take now, and the session hooks name only accounts a run would.
 - **Before you say there is no capacity, run `delegate tokens` (`tk`)**: it is the one place that says what delegate
   would do. If it and reality disagree (it says a run starts and `run` refuses, or the reverse), that is a bug in delegate:
   report it, do not work around it.
