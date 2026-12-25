@@ -146,11 +146,20 @@ def check_header(name, cipher, recipients):
 
 # The data branch: fetched into a remote-tracking ref, written with plumbing, pushed at once
 
+SEEN = {}  # the branch's commit as this run read it
+
+
 def head():
-    return git('rev-parse', '--verify', '--quiet', f'{DATA}^{{commit}}', ok=(0, 1)).stdout.decode().strip() or None
+    """The fetched branch's commit, read once: a 'git fetch' in this clone while a key is touched or a directory
+    packed moves DATA, and publishing on top of that would replace an archive nobody here has looked at."""
+    if 'head' not in SEEN:
+        SEEN['head'] = git('rev-parse', '--verify', '--quiet', f'{DATA}^{{commit}}',
+                           ok=(0, 1)).stdout.decode().strip() or None
+    return SEEN['head']
 
 
 def fetch():
+    SEEN.clear()
     git('fetch', '--quiet', '--no-tags', REMOTE, f'+refs/heads/{MAIN}:refs/remotes/{REMOTE}/{MAIN}')
     if git('ls-remote', '--exit-code', REMOTE, f'refs/heads/{BRANCH}', ok=(0, 2)).returncode == 2:
         git('update-ref', '-d', DATA)
@@ -160,14 +169,14 @@ def fetch():
 
 def in_history(blob):
     """Whether a blob is still reachable on the fetched branch (squash drops old versions)."""
-    return bool(blob and head()) and blob in git('rev-list', '--objects', DATA).stdout.decode().split()
+    return bool(blob and head()) and blob in git('rev-list', '--objects', head()).stdout.decode().split()
 
 
 def tree_entries():
     """{path: 'mode type id'} of the fetched branch's top level."""
     if not head():
         return {}
-    out = git('ls-tree', '--full-tree', '-z', DATA).stdout.decode().split('\0')[:-1]
+    out = git('ls-tree', '--full-tree', '-z', head()).stdout.decode().split('\0')[:-1]
     return {path: meta for meta, path in (entry.split('\t', 1) for entry in out)}
 
 
@@ -200,6 +209,7 @@ def publish(changes, message, squash=False):
     except Refused as error:
         raise Refused(f'{error}\nnothing changed; another computer may have pushed meanwhile: run sync again')
     git('update-ref', DATA, commit)
+    SEEN['head'] = commit
     return commit
 
 
@@ -700,10 +710,10 @@ def status():
                     (True, True): 'archive and local copy both changed: run sync for details'}[pulled, edited]
         print(f'{name}: {word} ({len(cipher or b"")} bytes; {folder})')
     if head():
-        objects = git('rev-list', '--objects', DATA).stdout.decode().split('\n')
+        objects = git('rev-list', '--objects', head()).stdout.decode().split('\n')
         sizes = git('cat-file', '--batch-check=%(objectsize)', data=''.join(o.split(' ')[0] + '\n' for o in objects
                                                                            if o).encode()).stdout.split()
-        commits = git('rev-list', '--count', DATA).stdout.decode().strip()
+        commits = git('rev-list', '--count', head()).stdout.decode().strip()
         print(f'{BRANCH}: {commits} commits, {sum(map(int, sizes)) // 1024} KiB across its history '
               f'(squash drops old versions)')
 

@@ -176,6 +176,41 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(len(aside), 1)
         self.assertEqual((aside[0] / 'a.md').read_text(), 'unsealed\n')
 
+    def on_age(self, mode, script):
+        """An environment where age --encrypt/--decrypt first runs a shell script, as if while it waits."""
+        shim = self.tmp / 'shim'
+        shim.mkdir(exist_ok=True)
+        (shim / 'age').write_text(f'#!/bin/sh\ncase "$1" in {mode}) ({script}) </dev/null >/dev/null 2>&1;; esac\n'
+                                  f'exec {shutil.which("age")} "$@"\n')
+        os.chmod(shim / 'age', 0o755)
+        return {'PATH': f'{shim}:{os.environ["PATH"]}'}
+
+    def test_a_git_fetch_meanwhile_never_hides_another_computers_push(self):
+        # b pushes, and something runs "git fetch" in a's clone, while a encrypts (seal) or waits for a touch (rekey).
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        for mode, command in (('--encrypt', ('sync', 'demo')), ('--decrypt', ('rekey',))):
+            with self.subTest(command=command[0]):
+                (self.store['b'] / 'b.md').write_text(f'from b before {mode}\n')
+                (self.store['a'] / 'a.md').write_text(f'from a before {mode}\n')
+                if command == ('rekey',):
+                    self.push_recipients('a', self.keys)
+                    git('pull', '-q', '--ff-only', cwd=self.tmp / 'b')
+                    seal = 'seal demo --force'  # b's own archive still lists the old keys
+                else:
+                    seal = 'sync demo'
+                env = self.on_age(mode, f'PATH={os.environ["PATH"]}; XDG_DATA_HOME={self.home["b"]} '
+                                        f'{sys.executable} -I {self.tmp}/b/private/private.py {seal} '
+                                        f'-i {self.keys[0]}; git -C {self.tmp}/a fetch -q')
+                result = self.tool('a', *command, extra_env=env)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn('nothing changed; another computer may have pushed', result.stderr)
+                self.assertIn('demo: up to date', self.ok('b', 'status'))  # b's version is still the pushed one
+                self.assertIn('both changed', self.ok('a', 'status'))
+                (self.store['a'] / 'b.md').write_text(f'from b before {mode}\n')
+                self.ok('a', 'seal', 'demo', '--force')
+                self.ok('b', 'sync', 'demo')
+
     def test_empty_directory_counts_as_absent(self):
         self.ok('a', 'sync', 'demo')
         self.store['b'].mkdir(parents=True)
