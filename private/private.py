@@ -273,7 +273,9 @@ def selection(folder):
         ('borrowed objects (alternates)', (gitdir / 'objects' / 'info' / 'alternates').exists())) if found]
     if odd:
         raise Refused(f'{folder} is a git repository with {" and ".join(odd)}, which would not survive the trip')
-    out = git(*SAFE_GIT, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', cwd=folder).stdout
+    # Case counts even on a Mac, where git init turns that off: the disk and the copies on other computers go by it
+    out = git(*SAFE_GIT, '-c', 'core.ignorecase=false', 'ls-files', '-z', '--cached', '--others',
+              '--exclude-standard', cwd=folder).stdout
     keep = set()
     for path in os.fsdecode(out).split('\0')[:-1]:
         path = composed(path.rstrip('/'))
