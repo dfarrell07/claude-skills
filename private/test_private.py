@@ -670,7 +670,6 @@ class Lifecycle(unittest.TestCase):
         self.push_recipients('a', self.keys)
         self.assertIn('sealed to 2 keys, recipients lists 3', self.refused('a', 'check'))
         self.assertIn('resealed to 3 keys', self.ok('a', 'rekey'))
-        self.assertIn('already sealed', self.ok('a', 'rekey'))
         self.assertIn('verified demo', self.ok('a', 'verify', 'demo', key=2))
         self.push_recipients('a', self.keys[1:])  # key0 is lost
         self.ok('a', 'rekey', key=2)
@@ -688,6 +687,27 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('opened demo', self.ok('a', 'sync', 'demo', key=1))
         self.assertIn('kept at', self.ok('b', 'open', 'demo', '--force', key=1))
         self.assertIn('up to date', self.ok('b', 'sync', 'demo', key=None))  # no key needed when nothing changed
+
+    def test_rekey_after_swapping_one_age_key_for_another(self):
+        # Same number of keys, and a header does not name plain age keys: only resealing shuts the old one out.
+        self.ok('a', 'sync', 'demo')
+        self.push_recipients('a', [self.keys[0], self.keys[2]])
+        self.assertIn('demo: resealed to 2 keys', self.ok('a', 'rekey'))
+        self.assertIn('verified demo', self.ok('a', 'verify', 'demo', key=2))
+        self.assertIn('cannot decrypt', self.refused('a', 'verify', 'demo', key=1))
+        self.assertIn('demo: up to date', self.ok('a', 'status'))
+
+    def test_rekey_leaves_archives_sealed_to_the_same_yubikeys(self):
+        sys.path.insert(0, str(HERE))
+        import contextlib
+        import private
+        from unittest.mock import patch
+        out = io.StringIO()
+        with patch.multiple(private, fetch=lambda: None, pushed_recipients=lambda r: None, check_header=lambda *a: None,
+                            archives=lambda: {'demo': 'blob'}, git=lambda *a: subprocess.CompletedProcess(a, 0, b'')), \
+                contextlib.redirect_stdout(out):  # the repository's own list: YubiKeys only
+            private.rekey()
+        self.assertIn('demo: already sealed', out.getvalue())
 
     def test_refusals(self):
         self.assertIn('inside this repository', self.refused('a', 'open', 'demo', str(self.tmp / 'a' / 'x')))

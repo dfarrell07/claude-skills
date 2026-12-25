@@ -806,8 +806,9 @@ def rekey(identity=None):
         cipher = git('cat-file', 'blob', blob).stdout
         try:
             check_header(name, cipher, recipients)
-            print(f'{name}: already sealed to the current recipients')
-            continue
+            if all(map(recipient_tag, recipients)):
+                print(f'{name}: already sealed to the current recipients')
+                continue  # a plain age key leaves no trace in the header, so a swapped one would look the same
         except Refused:
             pass
         data = decrypt(name, cipher, identity)
