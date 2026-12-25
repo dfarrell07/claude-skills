@@ -9,6 +9,7 @@ budget.py's own line (total_line of week_x) and its PLAN_BAND; nothing here chan
 import os
 import re
 import shutil
+import functools
 import textwrap
 from datetime import datetime, timedelta, timezone
 
@@ -17,6 +18,8 @@ RED, GREEN, YELLOW, DIM, BOLD, CYAN = "31", "32", "33", "2", "1", "36"
 GOOD = ("ok", "spare", "surge")
 RUNOUT_MARGIN = 0.2  # empty at least this share of the window before the reset to be worth a note
 MIN_ELAPSED = 0.05  # share of a window that must have passed before an empty-by projection means anything
+
+wrap_words = functools.partial(textwrap.wrap, break_on_hyphens=False)  # account names hold hyphens
 
 
 def want_color(stream, env=None):
@@ -95,7 +98,7 @@ def models_lines(m, width):
     used = ", ".join(f"{name} x{n}" for name, n in sorted(recent.items(), key=lambda kv: -kv[1])) or "no runs"
     out = []
     for i, text in enumerate((f"model by kind of job: {default}", f"answered in the last 7 days: {used}")):
-        out += textwrap.wrap(text, width, initial_indent="    ", subsequent_indent="          ")
+        out += wrap_words(text, width, initial_indent="    ", subsequent_indent="          ")
     return out
 
 
@@ -475,9 +478,9 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
     has_decision = "summary" in decision
     total = expected if expected is not None else len(accounts) + len(unauth)
     local = now.astimezone()
-    lines = [paint(ln, BOLD) for ln in textwrap.wrap(
+    lines = [paint(ln, BOLD) for ln in wrap_words(
         f"Token use against an even-spend target - {profile} machine, {local:%a %d %b %H:%M %Z}", width)]
-    lines += [paint(ln, DIM) for ln in textwrap.wrap(
+    lines += [paint(ln, DIM) for ln in wrap_words(
         "Goal: use the quota so none lapses unused. Each line is one window: how much of its quota is used, and where "
         "an even spend would be by now (the target). What matters is the distance: behind it quota lapses, ahead of "
         "it is fine.", width)]
@@ -487,7 +490,7 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
     if warn:
         lines += ["", paint("NEEDS ACTION", RED + ";" + BOLD)]
         for target, why in warn:
-            wrapped = textwrap.wrap(f"{target}: {why}", width - 4)
+            wrapped = wrap_words(f"{target}: {why}", width - 4)
             code = RED + ";" + BOLD if "<< " in why else YELLOW
             lines += [paint(("  ! " if i == 0 else "    ") + ln, code) for i, ln in enumerate(wrapped)]
     lines.append("")
@@ -502,7 +505,7 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
             text = "Has quota left (the reading is fine)."  # the delegate line below says why a run will not use it now
         elif held == "ok" and text.startswith(("Could not be read", "Not used")):
             text = "No usable reading yet."  # a run reads it first, as the delegate line says
-        head = textwrap.wrap(f"{x['target']}{mark}  {text}", width, subsequent_indent="    ")
+        head = wrap_words(f"{x['target']}{mark}  {text}", width, subsequent_indent="    ")
         idle_all = unused(x, judged, b)
         live = [e for e in banked.get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
         far = idle_all or any(j.get("far") or loud_idle(x, j, judged, live) for j in judged[x["target"]])
@@ -510,7 +513,7 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         route = routes.get(x["target"])
         if route:  # the one decision `delegate run` takes, for this account
             word = b.ROUTE_WORDS[route["state"]]
-            lines += [paint(ln, GREEN if route["state"] == "ok" else YELLOW) for ln in textwrap.wrap(
+            lines += [paint(ln, GREEN if route["state"] == "ok" else YELLOW) for ln in wrap_words(
                 f"    delegate: {word}: {route['why']}", width, subsequent_indent="      ")]
         if b.TARGETS[x["target"]].tool == "claude" and x["pools"] and not any(
                 p.window <= b.H5 for p in x["pools"] if p.model is None):
@@ -540,17 +543,17 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
         for e in banked.get(x["target"], []):
             text = e if isinstance(e, str) else banked_line(e, now)
             code = DIM if not isinstance(e, str) and e["expires"] <= now else CYAN
-            lines += [paint(("    " if i == 0 else "      ") + ln, code) for i, ln in enumerate(textwrap.wrap(text, width - 6))]
+            lines += [paint(("    " if i == 0 else "      ") + ln, code) for i, ln in enumerate(wrap_words(text, width - 6))]
     if models:
-        lines += [""] + [paint(ln, DIM) for ln in textwrap.wrap(
+        lines += [""] + [paint(ln, DIM) for ln in wrap_words(
             "Models: an agent picks how demanding the job is (lookup, review or audit), not a model; each account turns "
             "that into its own model. Setting DELEGATE_MODEL forces one model, but only when every account in the run "
             "is the same CLI and model family (the others ignore it). A model an account refuses, or a work account's budget cap, falls back to the next one down.", width)]
     if has_decision:
-        lines += [""] + [paint(ln, BOLD) for ln in textwrap.wrap(decision["summary"], width)]
+        lines += [""] + [paint(ln, BOLD) for ln in wrap_words(decision["summary"], width)]
     else:
         usable = sum(x["verdict"] in ("ok", "spare", "surge", "hold", "metered", "stale") for x in accounts)
-        lines += [""] + [paint(ln, BOLD) for ln in textwrap.wrap(f"Usable now: {usable} of {total} accounts on this machine.", width)]
+        lines += [""] + [paint(ln, BOLD) for ln in wrap_words(f"Usable now: {usable} of {total} accounts on this machine.", width)]
     key = {"on": "on target = within a few points of the target: good",
            "under": f"N behind = N points under the target; the quota left will lapse unless used (red: {FAR_BEHIND}+ behind)",
            "ahead": "+N ahead = N points over the target: fine, an account may run down early",
@@ -559,5 +562,5 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
            "empty": "used up = empty until the reset",
            "fresh": "not started = the window opens at its first use, so no target yet"}
     seen = {j["state"] for js in judged.values() for j in js}
-    lines += [paint(ln, DIM) for ln in textwrap.wrap("  ".join(v + "." for k, v in key.items() if k in seen), width)]
+    lines += [paint(ln, DIM) for ln in wrap_words("  ".join(v + "." for k, v in key.items() if k in seen), width)]
     return "\n".join(lines)

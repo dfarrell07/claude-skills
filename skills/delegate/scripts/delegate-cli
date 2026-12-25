@@ -244,7 +244,7 @@ def lapse_cut(target, why, now, committed=None, admitted=None, expiry=None):
     if mins is None:
         return None, None
     if mins < LAPSE_MIN_RUN:
-        return 0, (f"the 5h window has room for {max(mins, 0):.0f} min above the owner's margin (runs already going may still "
+        return 0, (f"the 5h window has room for {max(int(mins), 0)} min above the owner's margin (runs already going may still "
                    f"spend {committed:.0f}% of it), a run needs {LAPSE_MIN_RUN}")
     cut = reset_cut(why, int(min(mins, LAPSE_RUN_MAX) * 60), target, now, admitted, expiry)
     if cut < LAPSE_MIN_RUN * 60:
@@ -289,11 +289,14 @@ def committed_burn(target, own, now):
     return total + sum(LAPSE_BURN * (x["until"] - now_t) / 60 for x in leases_active(target, now_t))
 
 
-def run_limit(env):
-    """Seconds an agy run (the unshared account of another person) may hold its slot: delegate.sh's timeout and kill grace."""
+def run_limit(env, shared=False):
+    """Seconds a run on another person's account may hold its slot outside a lapse: delegate.sh's timeout (agy's; for a shared
+    account a cap that the caller can only lower) and its kill grace."""
     asked, grace = env.get("DELEGATE_TIMEOUT") or "", env.get("DELEGATE_KILL_GRACE") or ""
     whole = r"[1-9][0-9]*"
-    return ((int(asked) if re.fullmatch(whole, asked) else limits.lookup(limits.KNOBS["TIMEOUT_AGY"])[0])
+    most = limits.lookup(limits.KNOBS["TIMEOUT_SHARED" if shared else "TIMEOUT_AGY"])[0]
+    secs = int(asked) if re.fullmatch(whole, asked) else most
+    return ((min(secs, most) if shared else secs)
             + (int(grace) if re.fullmatch(whole, grace) else limits.lookup(limits.KNOBS["KILL_GRACE"])[0]))
 
 
@@ -721,7 +724,8 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         if t not in checked:
             checked[t] = (False, busy_text(t, now)) if slots_busy(t, now) else shared_ok(t, now)
             if checked[t][0] and (short := lapse_cut(t, checked[t][1], now)[1]):
-                checked[t] = (False, short)
+                waits = held_slots(t) and not lapse_cut(t, checked[t][1], now, 0)[1]  # it is only the runs already going
+                checked[t] = (False, f"{busy_text(t, now)}: {short}" if waits else short)
             if not checked[t][0]:
                 notes.append(f"skipped {t}: {checked[t][1]}")
         return checked[t][0]
@@ -1162,7 +1166,7 @@ def cmd_run(a):
                 good, why = owner_ok(t, now)
                 refusal = why if not good else (f"not in a lapse ({why})"
                                                 if a.lapse_only and not why.startswith("shared lapse")
-                                                else lapse_cut(t, why, now)[1])
+                                                else lapse_cut(t, why, now)[1] if b.TARGETS[t].shared else None)
             if refusal:
                 if not a.spill:
                     die(f"{t} not started: {refusal}", 1)
@@ -1322,7 +1326,7 @@ def out_of_scope(t, group):
     """Why no run of this content class is routed to the account at all (group_targets leaves it out), or None."""
     if not b.content_ok(t, group):
         return f"{group} content {'never runs on a work account' if group == 'personal' else 'runs only on a work account'}"
-    return None if b.work_routable(t) else "the shared work budget is not routed to it in this phase (a run that names it still starts)"
+    return None if b.work_routable(t) else "not used in this phase of the shared work budget"
 
 
 def _explain(group, now, exclude_agy, write, guessed, kind, effort, no_box, unfit, view):
@@ -1372,13 +1376,19 @@ def _explain(group, now, exclude_agy, write, guessed, kind, effort, no_box, unfi
 
 def read_again(t, state, now):
     """Whether a run reads this account again before it judges it, so that what the view says of it may change."""
-    c, stamp = b.load_cache().get(t), now.timestamp()
-    if t in b.LOCAL or not b.needs_read(t, c, stamp, probe=b.TARGETS[t].shared, reuse=b.SHARED_PROBE_MAX_AGE):
-        return False  # LOCAL: the view evaluated it just now, as a run does
-    if state == "busy":  # only a shared account that a lapse may allow one more run is read while it is held
-        return b.TARGETS[t].shared and held_slots(t) < LAPSE_SLOTS
-    # a shared account read as unavailable within SHARED_RECHECK is skipped unread by the pick
-    return not (state == "no" and b.TARGETS[t].shared and c and stamp - c.get("at", 0) < SHARED_RECHECK)
+    c, stamp, x = b.load_cache().get(t), now.timestamp(), b.TARGETS[t]
+    if t in b.LOCAL:
+        return False  # the view evaluated it just now, as a run does
+    if state == "ok" and x.other:  # run_one reads another person's account once more as it starts there (owner_ok)
+        return b.needs_read(t, c, stamp, refresh=True, probe=True, reuse=b.SHARED_RUN_REUSE)
+    if not b.needs_read(t, c, stamp, probe=x.shared, reuse=b.SHARED_PROBE_MAX_AGE):
+        return False
+    if state == "busy":  # a shared account is read while it is held only when a lapse may allow it one more run
+        return not x.shared or held_slots(t) < LAPSE_SLOTS
+    if state == "no" and x.shared and c and stamp - c.get("at", 0) < SHARED_RECHECK:
+        # read as unavailable a moment ago: skipped unread. (Not so one with room that is too little for a lapse run.)
+        return any(r["verdict"] in ("ok", "spare", "stale") for r in b.rows([t], now))
+    return True
 
 
 def refusal_why(d, now):
@@ -1438,7 +1448,7 @@ def nudge_line(now, alone=True):
         note = behind_note(now, alone=alone)
         return note and f"delegate: {note}."
     tight, verdict, r, room = got
-    where = "; ".join(room) if room else "nothing usable read recently (`delegate where` shows more)"
+    where = "; ".join(room) if room else "none of your own accounts by a recent reading (`delegate tokens` shows every account)"
     if verdict == "scarce":
         return (f"delegate: {tight}. Do close to NO built-in subagent work on this account: a built-in subagent is refused "
                 f"(haiku lookups excepted) while delegate has room. Send every panel, review, audit, search and "
@@ -1476,7 +1486,9 @@ def nudge_parts(now):
         tight = f"your {own} pool is {verdict}: {why}"
     names = []
     for t, x in decision_room(now).items():
-        if x.get("held") and t in METERED_TARGETS:  # a work account behind pace takes one run now and then: no place to send side work
+        # Another person's account takes one read-only run at a time (spare_line names it when it lapses), and a work account
+        # behind pace one now and then: neither is a reason to refuse this session its own subagents.
+        if b.TARGETS[t].other or x.get("held") and t in METERED_TARGETS:
             continue
         tt, got = b.TARGETS[t], b.from_json(cache[t]["pools"])
         left = min((p.left for p in got if b.routed(tt.tool, p, tt.family)), default=None) if not isinstance(got, str) else None
@@ -1752,12 +1764,14 @@ def fail_class(line):
         return "install"
     if "exited 124" in low:  # delegate.sh's line for a run its timeout killed
         return "timeout"
+    if re.match(r"FAIL \S+: not started: ", line):  # run_one's own line: no child ran (the words in a child's output are not this)
+        return "shared"
     if re.match(r"FAIL \S+: \S+ is not installed \(not on PATH\)$", line):  # delegate.sh's line for a missing tool
         return "missing"
     for key, cls in (("logged out", "logged out"), ("authentication", "logged out"), ("not logged in", "logged out"),
                      ("hit your limit|usage limit|rate limit|quota", "quota"),  # not the bare word "limit"
                      ("timed out", "timeout"),
-                     ("busy", "busy"), ("not started", "shared"), ("refusing", "refused"),
+                     ("busy", "busy"), ("refusing", "refused"),
                      ("no answer", "no answer")):
         if re.search(key, low):
             return cls
@@ -1888,6 +1902,8 @@ def run_one(rundir, i, target, prompt_file, plan):
                         cut = min(cut, int(env["DELEGATE_TIMEOUT"]))  # (delegate.sh rejects any other value itself)
                     env["DELEGATE_TIMEOUT"] = str(cut)
                     mark_slot(lock, cut + limits.lookup(limits.KNOBS["KILL_GRACE"])[0])
+            else:
+                mark_slot(lock, run_limit(env, shared=True))
     start = time.time()
     out = f"{rundir}/{i}.md"
     with CHILD_LOCK:  # never start once the supervisor is stopping
