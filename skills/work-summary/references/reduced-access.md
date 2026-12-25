@@ -66,14 +66,16 @@ git_read() (
     export GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=
     git --no-pager --no-optional-locks -C "$REPO" "$@"
 )
-git_read rev-parse --git-common-dir
-git_read config --get user.email
-git_read for-each-ref \
-    --format='%(refname) %(objecttype) %(objectname) %(*objecttype) %(*objectname)'
-git_read worktree list --porcelain
+COMMON=$(git_read rev-parse --git-common-dir) && {
+    (CDPATH= cd "$REPO" && CDPATH= cd "$COMMON" && pwd -P)
+    git_read config --get user.email
+    git_read for-each-ref \
+        --format='%(refname) %(objecttype) %(objectname) %(*objecttype) %(*objectname)'
+    git_read worktree list --porcelain
+}
 ```
 
-Deduplicate repositories by their common Git directory. The ref inventory
+Deduplicate repositories by the common Git directory printed first. The ref inventory
 includes backup refs, remote-tracking refs and tags, not only local branches;
 record non-commit objects as context and use tags peeled to commits. Registered
 worktrees supply detached HEADs; keep stale registrations as gaps.
