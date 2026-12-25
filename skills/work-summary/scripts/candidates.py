@@ -189,17 +189,34 @@ class Digest:
             return 'replied in review threads' if own and action in {'review', 'review_comment'} else SUBSTANTIVE[action]
         return counted(name(event['action']) for event in events) + f" ({span(e['at'] for e in events)})"
 
+    def landed(self, item):
+        return self.own(item) and self.in_window(item.get('merged_at'))
+
     def merged(self, urls):
-        return sum(1 for url in urls if self.own(self.items[url]) and self.in_window(self.items[url].get('merged_at')))
+        return sum(1 for url in urls if self.landed(self.items[url]))
+
+    def dates(self, urls):
+        # When you acted or your PRs merged; someone else's merge is not your date.
+        return [e['at'] for url in urls for e in self.events[url]] + [
+            self.items[url]['merged_at'] for url in urls if self.landed(self.items[url])]
+
+    def family_key(self, url):
+        # A teammate's PR with the same title is their work, however alike the change.
+        item = self.items[url]
+        return self.own(item), family(item['title'])
 
     def family_line(self, urls):
         items = [self.items[url] for url in urls]
         states = Counter(re.sub(r' \d\d-\d\d$', '', self.state(item)) for item in items)
         repos = sorted({item['repo'] for item in items})
-        dates = [e['at'] for url in urls for e in self.events[url]] or [item['merged_at'] for item in items]
+        others = ''
+        if not self.own(items[0]):
+            authors = list(dict.fromkeys(item.get('author_login') or 'unknown' for item in items))
+            others = (f"; author: {', '.join(authors[:4])}{' …' if len(authors) > 4 else ''}; you: "
+                      + counted(SUBSTANTIVE[e['action']] for url in urls for e in self.events[url]))
         return (f"- {len(urls)}× \"{text(items[0]['title'], 80)}\" ({counted(states.elements())}; "
-                f"{len(repos)} repo{'s' if len(repos) > 1 else ''}: {', '.join(repos[:4])}{' …' if len(repos) > 4 else ''}; "
-                f"{span(dates)}): "
+                f"{len(repos)} repo{'s' if len(repos) > 1 else ''}: {', '.join(repos[:4])}{' …' if len(repos) > 4 else ''}{others}; "
+                f"{span(self.dates(urls))}): "
                 + ' '.join(urls[:3]) + (f' (+{len(urls) - 3} more)' if len(urls) > 3 else ''))
 
     def render(self):
@@ -289,7 +306,7 @@ class Digest:
         months = {}
         for url, events in self.events.items():
             item = self.items[url]
-            when = item['merged_at'] if self.in_window(item.get('merged_at')) else min(e['at'] for e in events)
+            when = item['merged_at'] if self.landed(item) else min(e['at'] for e in events)
             months.setdefault(item['repo'], Counter())[local(when).strftime('%b')] += 1
         lines = ['## Overview: items with your activity per repository and month (scope, not ranking)']
         for repo, counts in sorted(months.items(), key=lambda row: -sum(row[1].values()))[:LIMIT_CONTEXT]:
@@ -298,8 +315,8 @@ class Digest:
             lines.append(f'- (+{len(months) - LIMIT_CONTEXT} more repositories)')
         families = {}
         for url in self.events:
-            families.setdefault(family(self.items[url]['title']), []).append(url)
-        patterns = [(name, urls) for name, urls in families.items()
+            families.setdefault(self.family_key(url), []).append(url)
+        patterns = [(name, urls) for (_, name), urls in families.items()
                     if name and (len({self.items[u]['repo'] for u in urls}) >= 3 or len(urls) >= 6)]
         if patterns:
             lines.extend(['', '## Cross-repository patterns (one change fanned out across repositories or branches)'])
@@ -322,13 +339,12 @@ class Digest:
         for key, urls in sorted(clusters.items(), key=weight):
             kind, title = labels[key]
             mine = sum(1 for url in urls if self.own(self.items[url]))
-            dates = [e['at'] for url in urls for e in self.events[url]] + [
-                self.items[url]['merged_at'] for url in urls if self.in_window(self.items[url].get('merged_at'))]
             lines.append(f'### {kind} {key}{title}: {len(urls)} items ({mine} yours, '
-                         f'{self.merged(urls)} merged in window), {span(dates)}')
+                         f'{self.merged(urls)} merged in window), {span(self.dates(urls))}')
             grouped = {}
             for url in urls:
-                grouped.setdefault(family(self.items[url]['title']) or url, []).append(url)
+                own, name = self.family_key(url)
+                grouped.setdefault((own, name or url), []).append(url)
             for members in sorted(grouped.values(), key=lambda m: (-self.merged(m), not self.own(self.items[m[0]]), m[0])):
                 if len(members) > 1:
                     lines.append(self.family_line(members))

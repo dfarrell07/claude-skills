@@ -369,6 +369,26 @@ class CandidatesTest(unittest.TestCase):
         self.assertEqual(heading('Fix failover', 'Similar to NET-900.', {'ACM-12': ['comment', 'custom_field']}),
                          ['### ticket ACM-12'])
 
+    def test_quarter_keeps_reviewed_prs_apart_from_your_own_with_the_same_title(self):
+        data = capture()
+        data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
+        data['github'].update(prs=[], context_prs=[], activity=[])
+        for number, (repo, author) in enumerate(
+                [('org/a', 'me'), ('org/b', 'me'), ('org/c', 'me'), ('org/a', 'bob'), ('org/a', 'bob')], 20):
+            url = f'https://github.com/{repo}/pull/{number}'
+            data['github']['prs' if author == 'me' else 'context_prs'].append(
+                {**pr(url, number, author, '2026-08-20T00:00:00Z'), 'repo': repo, 'title': 'Bump x/net'})
+            data['github']['activity'].append({
+                'item_url': url, 'repo': repo, 'number': number, 'actor': 'me', 'url': url, 'id': number, 'body': '',
+                'action': 'opened' if author == 'me' else 'review', 'at': '2026-07-10T00:00:00Z'})
+        digest = candidates(data)
+        # Your PRs count when they merged, others' when you acted on them.
+        self.assertIn('- org/a: Aug 1, Jul 2\n', digest)
+        self.assertIn('- 3× "Bump x/net" (merged ×3; 3 repos: org/a, org/b, org/c; 07-10..08-20)', digest)
+        self.assertIn('- 2× "Bump x/net" (merged ×2; 1 repo: org/a; author: bob; you: reviewed ×2; 07-10)', digest)
+        self.assertIn('- [merged 08-20] https://github.com/org/a/pull/20 "Bump x/net": opened (07-10)', digest)
+        self.assertNotIn('5×', digest)
+
     def test_digest_shows_summaries_notes_and_true_pr_states(self):
         data = capture()
         data['github']['prs'][0]['body'] = '## What this PR does\n\nFixes failover when the lease expires.'
