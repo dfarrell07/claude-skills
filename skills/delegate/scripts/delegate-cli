@@ -1982,15 +1982,24 @@ def group_alive(pgid):
         return True
 
 
+def note_child(rundir, i, pid):
+    with open(f"{rundir}/{i}.pid", "w") as f:
+        f.write(f"{pid} {proc_start(pid) or ''}")
+
+
 def child_pids(rundir):
-    """Pids a killed supervisor left behind; the files are removed, so a pid is never signalled twice."""
+    """Pids a killed supervisor left behind; the files are removed, so a pid is never signalled twice. A file holds the pid
+    and when that process started: a pid that is another process now (the machine rebooted, or the numbers wrapped)
+    is not returned. Where /proc says nothing (macOS), or the leader has exited and left its group running, it is."""
     out = []
     for name in os.listdir(rundir):
         if name.endswith(".pid"):
             try:
                 with open(f"{rundir}/{name}") as f:
-                    out.append(int(f.read().strip()))
+                    pid, _, start = f.read().partition(" ")
                 os.unlink(f"{rundir}/{name}")
+                if not start.strip() or proc_start(int(pid)) in (None, int(start)):  # no start time: from an older run
+                    out.append(int(pid))
             except (OSError, ValueError):
                 pass
     return out
@@ -2105,8 +2114,7 @@ def run_one(rundir, i, target, prompt_file, plan):
             for fd in held:
                 os.close(fd)
         CHILDREN.add(p)
-        with open(f"{rundir}/{i}.pid", "w") as f:  # so a later `wait` can stop it if this process is killed
-            f.write(str(p.pid))
+        note_child(rundir, i, p.pid)  # so a later `wait` can stop it if this process is killed
     stdout, stderr = p.communicate()
     with CHILD_LOCK:
         CHILDREN.discard(p)
