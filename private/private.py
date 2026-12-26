@@ -259,8 +259,8 @@ def load_state(name):
     """
     path = state_file(name)
     try:
-        state = json.loads(path.read_text()) if path.is_file() else {}
-    except ValueError:
+        state = dict(json.loads(path.read_text())) if path.is_file() else {}
+    except (TypeError, ValueError):
         raise Refused(f'{path}, which holds what this computer remembers of {name}, is damaged: delete it, then sync '
                       f'{name} again (with DIR if its data is not in the default directory)')
     if in_history(state.get('pushing', {}).get('blob')):  # its push arrived, but it was stopped before it said so
@@ -463,8 +463,9 @@ def manifest_line(body, arc):
     return f'{sha256(body)}  {arc}\n'
 
 
-def manifest_of(folder):
-    return ''.join(manifest_line(p.read_bytes(), arc) for p, arc in walk(folder, selection(folder)) if p.is_file())
+def manifest_of(folder, everything=False):
+    keep = None if everything else selection(folder)
+    return ''.join(manifest_line(p.read_bytes(), arc) for p, arc in walk(folder, keep) if p.is_file())
 
 
 def digests(manifest):
@@ -761,7 +762,9 @@ def open_archive(name, folder=None, force=False, identity=None, adopt=False):
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
             tar.extractall(work, [m for m in tar if m.name != MANIFEST], filter='data')
-        if manifest_of(new) != manifest:
+        selection(new)  # refuses a repository that could not be sealed again
+        # All files, not this computer's selection: the one that sealed may have read an accented ignore rule otherwise
+        if manifest_of(new, everything=True) != manifest:
             raise Refused('extracted files differ from the manifest')
         os.chmod(new, 0o700)
         ignored = now_ignored(new, local, manifest)
@@ -863,9 +866,16 @@ def sync(name, folder=None, identity=None):
                   + ('' if folder == resolve_dir(name, None, {}) else f' DIR={folder}'))
 
 
+def remembered(name):
+    try:
+        return load_state(name).get('blob')
+    except Refused:
+        return True  # status says why
+
+
 def status():
     known = {p.stem for p in state_file('x').parent.glob('*.json')}
-    names = set(archives()) | {name for name in known if load_state(name).get('blob')}
+    names = set(archives()) | {name for name in known if remembered(name)}
     if not names:
         print(f'no archives on {REMOTE}/{BRANCH}')
     refused = []

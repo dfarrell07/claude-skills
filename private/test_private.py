@@ -72,14 +72,17 @@ class Lifecycle(unittest.TestCase):
         git('commit', '-qam', 'swap', cwd=repo)
         git('push', '-q', 'origin', 'HEAD:main', cwd=repo)
 
+    def env(self, computer, **extra):
+        return dict(os.environ, XDG_DATA_HOME=str(self.home[computer]), GIT_CONFIG_COUNT='3', **extra,
+                    GIT_CONFIG_KEY_0='user.name', GIT_CONFIG_VALUE_0='Test', GIT_CONFIG_KEY_1='user.email',
+                    GIT_CONFIG_VALUE_1='test@example.test', GIT_CONFIG_KEY_2='core.hooksPath',
+                    GIT_CONFIG_VALUE_2='/dev/null')
+
     def tool(self, computer, *args, key=0, extra_env=None):
-        env = dict(os.environ, XDG_DATA_HOME=str(self.home[computer]), GIT_CONFIG_COUNT='3', **(extra_env or {}),
-                   GIT_CONFIG_KEY_0='user.name', GIT_CONFIG_VALUE_0='Test', GIT_CONFIG_KEY_1='user.email',
-                   GIT_CONFIG_VALUE_1='test@example.test', GIT_CONFIG_KEY_2='core.hooksPath',
-                   GIT_CONFIG_VALUE_2='/dev/null')
         if args[0] in ('sync', 'seal', 'open', 'verify', 'rekey') and key is not None:
             args = (*args, '-i', str(self.keys[key]))
-        return run(sys.executable, '-I', str(self.tmp / computer / 'private' / 'private.py'), *args, env=env)
+        return run(sys.executable, '-I', str(self.tmp / computer / 'private' / 'private.py'), *args,
+                   env=self.env(computer, **(extra_env or {})))
 
     def ok(self, computer, *args, key=0, extra_env=None):
         result = self.tool(computer, *args, key=key, extra_env=extra_env)
@@ -103,7 +106,7 @@ class Lifecycle(unittest.TestCase):
         """Run a command after Python code that changes the module (imported as private) or what it calls."""
         code = (f'import os, signal, sys\nsys.path.insert(0, {str(self.tmp / computer / "private")!r})\n'
                 f'import private\n{patch}\nsys.exit(private.main({[*command, "-i", str(self.keys[0])]!r}))\n')
-        return run(sys.executable, '-c', code, env=dict(os.environ, XDG_DATA_HOME=str(self.home[computer])))
+        return run(sys.executable, '-c', code, env=self.env(computer))
 
     def set_aside(self, folder):
         """The previous copies of folder that an open kept or left behind."""
@@ -492,11 +495,17 @@ class Lifecycle(unittest.TestCase):
     def test_a_damaged_memory_is_named(self):
         self.ok('a', 'sync', 'demo')
         path = self.tmp / 'a' / '.git' / 'private' / 'demo.json'
-        for damaged in ('', path.read_text()[:-9]):
+        (self.home['a'] / 'other').mkdir()
+        (self.home['a'] / 'other' / 'x.md').write_text('x\n')
+        self.ok('a', 'sync', 'other')
+        for damaged in ('', '[1]', path.read_text()[:-9]):
             path.write_text(damaged)
-            for command in (('status',), ('sync', 'demo'), ('seal', 'demo', '--force'), ('open', 'demo')):
+            for command in (('sync', 'demo'), ('seal', 'demo', '--force'), ('open', 'demo')):
                 message = self.refused('a', *command)
                 self.assertRegex(message, rf'^private.py: \S*{path}, which holds .* is damaged: delete it.*\n$')
+            status = self.tool('a', 'status').stdout  # names it too, and still shows the others
+            self.assertRegex(status, rf'demo: sync would refuse: \S*{path}, which holds .* is damaged: delete it')
+            self.assertIn('other: up to date', status)
         path.unlink()
         self.assertIn('matches the archive', self.ok('a', 'sync', 'demo'))
 
@@ -772,6 +781,17 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
         self.assertEqual((store / folder / 'scan.png').read_text(), 'scan\n')  # carried over like any ignored file
         self.assertIn('demo: up to date', self.ok('a', 'status'))
+
+    def test_an_archive_opens_whatever_this_computer_would_have_sealed(self):
+        store = self.store['a']
+        git('init', '-q', cwd=store)
+        (store / '.gitignore').write_text('*.png\n')
+        (store / 'scan.png').write_text('scan\n')
+        other_reading = 'real = private.selection\nprivate.selection = lambda folder: {*real(folder), "scan.png"}'
+        sealed = self.patched('a', other_reading, 'sync', 'demo')
+        self.assertIn('sealed and pushed', sealed.stdout, sealed.stderr)
+        self.ok('b', 'sync', 'demo')
+        self.assertEqual((self.store['b'] / 'scan.png').read_text(), 'scan\n')
 
     def test_two_spellings_of_one_name_are_refused(self):
         self.needs_apart('caf\u00e9.md', 'cafe\u0301.md')
