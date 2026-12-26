@@ -71,6 +71,7 @@ class CandidatesTest(unittest.TestCase):
         others = others.split('## Jira')[0]
         self.assertIn(f'[merged 10-12] {URL}', own)
         self.assertIn('you: opened (10-10)', own)
+        self.assertNotIn('related:', own)
         self.assertIn(f'{OTHER} "Change 8" (author: someone)', others)
         self.assertIn('you: reviewed (10-13)', others)
         self.assertIn('## Notification-only events (context, not work)\n- subscribed ×1', others)

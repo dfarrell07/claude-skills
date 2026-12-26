@@ -190,3 +190,28 @@ def associate_gitlab(jira, gitlab):
             for key, relation in named_tickets(item['source'].get(field), jira, 'gitlab_' + field + '_key', item['url']):
                 links.setdefault(key, {**relation, 'key': key, 'url': urls[key]})
         item['jira_links'] = [links[key] for key in sorted(links)]
+
+
+def direct_urls(topic):
+    """The GitHub, Jira and GitLab URLs a topic cites itself."""
+    return list(dict.fromkeys(cited['url'] for field in ('items', 'jira', 'merge_requests')
+                              for cited in topic.get(field, [])))
+
+
+def work_urls(data, topic):
+    """Every URL a topic may show: tickets, then changes, that it cites or that a cited one links to."""
+    tickets = {issue['key']: issue for issue in data.get('jira', {}).get('issues', [])}
+    changes = {item['url']: item for item in data.get('gitlab', {}).get('items', []) + github_items(data['github'])[::-1]}
+    ticket_urls, change_urls, context_urls = set(), set(), set()
+    for cited in topic.get('jira', []):
+        ticket = tickets[cited['key']]
+        ticket_urls.add(ticket['url'])
+        change_urls.update(link['url'] for link in ticket.get('pr_links', []))
+        context_urls.update(link['url'] for link in ticket.get('review_links', []))
+    for cited in topic.get('items', []) + topic.get('merge_requests', []):
+        change_urls.add(cited['url'])
+        for relation in changes[cited['url']].get('jira_links', []):
+            if relation['key'] in tickets:
+                ticket_urls.add(tickets[relation['key']]['url'])
+                context_urls.update(link['url'] for link in tickets[relation['key']].get('review_links', []))
+    return sorted(ticket_urls) + sorted(change_urls - ticket_urls) + sorted(context_urls - ticket_urls - change_urls)

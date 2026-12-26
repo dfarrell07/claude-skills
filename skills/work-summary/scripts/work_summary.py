@@ -9,7 +9,6 @@ import re
 import shutil
 import subprocess
 import sys
-import unicodedata
 from urllib.parse import urlsplit
 
 
@@ -17,14 +16,15 @@ from urllib.parse import urlsplit
 sys.dont_write_bytecode = True
 
 from evidence import (  # noqa: E402
-    HOST, command, decode_json, integer, iso, network_calls, progress, read_json, require,
+    HOST, command, decode_json, integer, iso, network_calls, one_line, progress, read_json, require,
     reset_network_state, timestamp,
 )
+from candidates import candidates  # noqa: E402
 from local_sources import collect_local  # noqa: E402
 from capabilities import collect_local_safely, empty_local  # noqa: E402
 from github_sources import Github  # noqa: E402
 from jira_sources import collect_jira, add_referenced_jira  # noqa: E402
-from work_links import associate_work, code_urls, github_items, issue_links  # noqa: E402
+from work_links import associate_work, code_urls, direct_urls, github_items, issue_links, work_urls  # noqa: E402
 from gitlab_api import collect_gitlab, public_get, verified_aliases  # noqa: E402
 from jira_public_history import collect_public_history, public_field_events  # noqa: E402
 from references import follow_references  # noqa: E402
@@ -274,51 +274,11 @@ def validate(data):
 
 def markdown(text):
     # Keep untrusted text on one line; encode HTML and escape Markdown syntax.
-    text = "".join(" " if unicodedata.category(char) in {"Cc", "Cf", "Cs"} else char for char in str(text))
-    text = " ".join(text.split())
+    text = one_line(text)
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     text = re.sub(r"([\\`*_{}\[\]()#+!|~])", r"\\\1", text)
     # Only a leading ordered-list marker makes a period structural here.
     return re.sub(r"^([0-9]{1,9})\.(?=\s|$)", r"\1\\.", text)
-
-
-def topic_github_items(data, topic):
-    by_url = {item['url']: item for item in reversed(github_items(data['github']))}
-    return list({item['url']: by_url[item['url']] for item in topic.get('items', [])}.values())
-
-
-def topic_merge_requests(data, topic):
-    by_url = {item['url']: item for item in data.get('gitlab', {}).get('items', [])}
-    return list({reference['url']: by_url[reference['url']] for reference in topic.get('merge_requests', [])}.values())
-
-
-def work_urls(data, topic):
-    """Return only captured citations and their validated counterpart links."""
-    jira = {item['key']: item for item in data.get('jira', {}).get('issues', [])}
-    ticket_urls, change_urls, context_urls = set(), set(), set()
-
-    def ticket(item, include_prs):
-        ticket_urls.add(item['url'])
-        if include_prs:
-            change_urls.update(link['url'] for link in item.get('pr_links', []))
-        context_urls.update(link['url'] for link in item.get('review_links', []))
-
-    def github(item):
-        change_urls.add(item['url'])
-        for relation in item.get('jira_links', []):
-            if relation['key'] in jira:
-                ticket(jira[relation['key']], False)
-
-    for item in topic_github_items(data, topic):
-        github(item)
-    for reference in topic.get('jira', []):
-        ticket(jira[reference['key']], True)
-    for mr in topic_merge_requests(data, topic):
-        change_urls.add(mr['url'])
-        for relation in mr.get('jira_links', []):
-            if relation['key'] in jira:
-                ticket(jira[relation['key']], False)
-    return sorted(ticket_urls) + sorted(change_urls - ticket_urls) + sorted(context_urls - ticket_urls - change_urls)
 
 
 def validate_selected_links(data, topic):
@@ -327,14 +287,14 @@ def validate_selected_links(data, topic):
     selected = topic['links']
     require(isinstance(selected, list) and all(isinstance(url, str) for url in selected),
             "Invalid selected links")
-    candidates = set(work_urls(data, topic))
-    missing = [url for url in selected if url not in candidates]
+    allowed = set(work_urls(data, topic))
+    missing = [url for url in selected if url not in allowed]
     require(not missing, f"Selected link {missing[0] if missing else ''} is not among this topic's cited "
-            f"evidence; cite its item, ticket, MR or commit in the same topic (candidates: {sorted(candidates)})")
+            f"evidence; cite its item, ticket or MR in the same topic (candidates: {sorted(allowed)})")
 
 
-def ongoing_topic(item, prefix='Ongoing: '):
-    topic = {'description': prefix + item['description'], 'items': []}
+def ongoing_topic(item):
+    topic = {'description': 'Ongoing: ' + item['description']}
     if 'key' in item:
         topic['jira'] = [{key: item[key] for key in ('key', 'url')}]
     else:
@@ -344,18 +304,8 @@ def ongoing_topic(item, prefix='Ongoing: '):
     return topic
 
 
-def direct_urls(topic):
-    """Exact cited artifacts establish work identity without traversing relations."""
-    return list(dict.fromkeys(item['url'] for field in ('items', 'jira', 'merge_requests')
-                              for item in topic.get(field, [])))
-
-
-def display_urls(data, topic):
-    """Use deliberate selections; legacy topics show only directly cited artifacts.
-
-    work_urls remains the complete source-backed candidate API. Its relations
-    prove that a URL may be selected, not that it belongs in the work narrative.
-    """
+def display_urls(topic):
+    """The URLs a topic selects, else the ones it cites. Related URLs may be selected, never added."""
     return list(dict.fromkeys(topic['links'] if 'links' in topic else direct_urls(topic)))
 
 
@@ -372,8 +322,7 @@ def authored_line(text):
     Only a leading list, heading or quote marker is neutralized so the bullet
     structure cannot change; text inside the line stays as written.
     """
-    text = "".join(" " if unicodedata.category(char) in {"Cc", "Cf", "Cs"} else char for char in str(text))
-    text = " ".join(text.split())
+    text = one_line(text)
     # Constructs that hide or fetch content when the list is rendered: raw HTML,
     # links and images, strikethrough. Prose echoing untrusted titles must not gain them.
     text = re.sub(r"<(?=[A-Za-z/!?])", r"\\<", text)
@@ -386,7 +335,7 @@ def authored_line(text):
 def render_topic_lines(data, topic, depth=0, authored=False):
     label = authored_line(topic['description']) if authored else markdown(topic['description'])
     lines = ['  ' * depth + '- ' + label]
-    for url in display_urls(data, topic):
+    for url in display_urls(topic):
         # Intraword underscores (merge_requests) are already literal Markdown.
         # Delimiter-position underscores and tildes may still need an autolink.
         lines.append('  ' * (depth + 1) + '- ' +
@@ -402,23 +351,25 @@ FALLBACK_LIMIT = 12
 def fallback_topics(data):
     """Rank a deterministic list from event proof, never backlog roles."""
     metadata = data['metadata']
-    start = timestamp(metadata['since_at']) if metadata.get('since_at') else None
-    end = timestamp(metadata['to_at']) if metadata.get('to_at') else None
-    items = {item['url']: item for item in reversed(github_items(data['github']))}
-    jira = {item['key']: item for item in data.get('jira', {}).get('issues', [])}
-    candidates = {}
+    start, end = timestamp(metadata['since_at']), timestamp(metadata['to_at'])
+    best = {}
 
-    def add(key, priority, when, topic):
-        rank = priority, -when.timestamp(), key
-        if key not in candidates or rank < candidates[key][0]:
-            candidates[key] = rank, topic
+    def in_window(at):
+        return bool(at) and start <= timestamp(at) <= end
 
-    def github_topic(item, description):
-        return {'description': description, 'items': [{key: item[key] for key in ('repo', 'number', 'url')}]}
+    def add(key, priority, at, description, **citations):
+        rank = priority, -timestamp(at).timestamp(), key
+        if key not in best or rank < best[key][0]:
+            best[key] = rank, {'description': description, **citations}
+
+    def add_item(item, priority, at, verb):
+        add(item['url'], priority, at, verb + ': ' + item['title'],
+            items=[{key: item[key] for key in ('repo', 'number', 'url')}])
 
     for item in data['github']['prs']:
-        if item.get('merged_at') and start is not None and start <= timestamp(item['merged_at']) <= end:
-            add(item['url'], 0, timestamp(item['merged_at']), github_topic(item, 'Merged: ' + item['title']))
+        if in_window(item.get('merged_at')):
+            add_item(item, 0, item['merged_at'], 'Merged')
+    items = {item['url']: item for item in reversed(github_items(data['github']))}
     login = (metadata.get('github_user') or '').casefold()
     # Merging someone else's PR also records a "closed" event; say what happened, and to whose work.
     actions = {'opened': (1, 'Opened'), 'merged': (1, 'Merged'), 'review': (2, 'Reviewed'),
@@ -428,57 +379,45 @@ def fallback_topics(data):
     for event in data['github'].get('activity', []):
         # Actor/time proof establishes participation, not substantive work.
         # Passive notifications and unknown timeline actions stay in the capture.
-        if event['action'] not in actions or event['item_url'] not in items:
+        action, item = event['action'], items.get(event['item_url'])
+        if action not in actions or item is None:
             continue
-        item = items[event['item_url']]
-        action = event['action']
-        if action == 'review' and login and (item.get('author_login') or '').casefold() == login:
+        author = item.get('author_login') or ''
+        if action == 'review' and login and author.casefold() == login:
             action = 'review_comment'  # answering reviewers on your own PR is not a review
         priority, verb = actions[action]
-        if action == 'merged' and (item.get('author_login') or '').casefold() != login:
-            priority, verb = 2, f"Merged {item.get('author_login') or 'unknown'}'s PR"
-        add(item['url'], priority, timestamp(event['at']), github_topic(item, verb + ': ' + item['title']))
-    for event in data.get('jira', {}).get('activity', []):
-        item = jira[event['key']]
-        title = 'restricted Jira ticket' if item['sensitive'] else item['title']
-        add(item['url'], 3, timestamp(event['occurred_at']),
-            {'description': 'Commented on: ' + title, 'items': [],
-             'jira': [{key: item[key] for key in ('key', 'url')}]})
-    for event in public_field_events(data.get('jira', {}), start, end):
-        item = jira[event['key']]
-        title = 'restricted Jira ticket' if item['sensitive'] else item['title']
-        add(item['url'], 4, timestamp(event['occurred_at']),
-            {'description': 'Updated tracker: ' + title, 'items': [],
-             'jira': [{key: item[key] for key in ('key', 'url')}], 'links': [item['url']]})
+        if action == 'merged' and author.casefold() != login:
+            priority, verb = 2, f"Merged {author or 'unknown'}'s PR"
+        add_item(item, priority, event['at'], verb)
+    jira = data.get('jira', {})
+    tickets = {item['key']: item for item in jira.get('issues', [])}
+    for events, priority, verb in ((jira.get('activity', []), 3, 'Commented on: '),
+                                   (public_field_events(jira, start, end), 4, 'Updated tracker: ')):
+        for event in events:
+            item = tickets[event['key']]
+            add(item['url'], priority, event['occurred_at'],
+                verb + ('restricted Jira ticket' if item['sensitive'] else item['title']),
+                jira=[{key: item[key] for key in ('key', 'url')}])
     gitlab = data.get('gitlab', {})
     principals = {(row['host'], row['user_id']) for row in gitlab.get('metadata', {}).get('identities', [])}
     for item in gitlab.get('items', []):
         native = item['source']
-        def mr_topic(description):
-            return {'description': description, 'items': [], 'merge_requests': [{'url': item['url']}]}
         if (item['host'], (native.get('author') or {}).get('id')) in principals:
-            for field, priority, verb in [('merged_at', 0, 'Merged'), ('created_at', 1, 'Opened')]:
-                if native.get(field) and start is not None and start <= timestamp(native[field]) <= end:
-                    add(item['url'], priority, timestamp(native[field]), mr_topic(verb + ': ' + native['title']))
+            for field, priority, verb in (('merged_at', 0, 'Merged: '), ('created_at', 1, 'Opened: ')):
+                if in_window(native.get(field)):
+                    add(item['url'], priority, native[field], verb + native['title'], merge_requests=[{'url': item['url']}])
     identities = {item['path']: item['identities'] for item in metadata.get('repositories', [])}
     seen_hashes = set()
     for repo, entries in sorted(data['commits'].items()):
         verified = [entry for entry in entries if entry.get('author_email') in identities.get(repo, [])
-                    and entry.get('committed_at') and start is not None
-                    and start <= timestamp(entry['committed_at']) <= end]
+                    and in_window(entry.get('committed_at'))]
         verified.sort(key=lambda entry: (timestamp(entry['committed_at']), entry['hash']), reverse=True)
         entry = next((entry for entry in verified if entry['hash'] not in seen_hashes), None)
         seen_hashes.update(entry['hash'] for entry in verified)
         if entry:
-            topic = {'description': 'Local change in ' + Path(repo).name + ': ' + entry['message'], 'items': [],
-                     'commits': [{'repo': repo, 'hash': entry['hash']}]}
-            native_mrs = topic_merge_requests(data, topic)
-            if native_mrs:
-                topic['links'] = [mr['url'] for mr in native_mrs]
-            urls = work_urls(data, topic)
-            if not any(url in candidates for url in urls):
-                add(repo, 5, timestamp(entry['committed_at']), topic)
-    return [topic for _, topic in sorted(candidates.values(), key=lambda value: value[0])]
+            add(repo, 5, entry['committed_at'], f"Local change in {Path(repo).name}: {entry['message']}",
+                commits=[{'repo': repo, 'hash': entry['hash']}])
+    return [topic for _, topic in sorted(best.values(), key=lambda value: value[0])]
 
 
 def render(data):
@@ -487,13 +426,13 @@ def render(data):
     unlisted = 0 if 'analysis' in data else max(0, len(topics) - FALLBACK_LIMIT)
     topics = topics[:len(topics) - unlisted]
     represented = {url for topic in topic_nodes(topics)
-                   for url in direct_urls(topic) + display_urls(data, topic)}
+                   for url in direct_urls(topic) + display_urls(topic)}
     for ongoing in data.get('analysis', {}).get('in_progress', []):
         if ongoing['url'] in represented:
             continue
         topic = ongoing_topic(ongoing)
         topics.append(topic)
-        represented.update(direct_urls(topic) + display_urls(data, topic))
+        represented.update(direct_urls(topic) + display_urls(topic))
     lines = []
     for topic in topics:
         lines.extend(render_topic_lines(data, topic, authored='analysis' in data))
@@ -553,7 +492,6 @@ def main():
                 write_atomic(args.output, output)
                 return 0
         elif args.candidates:
-            from candidates import candidates
             data = read_json(args.capture)
             require(not args.analysis and "analysis" not in data,
                     "--candidates takes only the original capture")
