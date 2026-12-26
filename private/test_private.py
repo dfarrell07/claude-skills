@@ -1045,7 +1045,7 @@ class Lifecycle(unittest.TestCase):
         import private
         from unittest.mock import patch
         out = io.StringIO()
-        with patch.multiple(private, fetch=lambda: None, pushed_recipients=lambda r: None, check_header=lambda *a: None,
+        with patch.multiple(private, pushed_recipients=lambda r: None, check_header=lambda *a: None,
                             archives=lambda: {'demo': 'blob'}, git=lambda *a: subprocess.CompletedProcess(a, 0, b'')), \
                 contextlib.redirect_stdout(out):  # the repository's own list: YubiKeys only
             private.rekey()
