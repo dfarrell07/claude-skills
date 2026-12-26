@@ -514,6 +514,13 @@ def routed(tool, pool, family="gemini"):
     return pool.model is None
 
 
+def shown_pools(target, pools):
+    """The pools a target's views list: the ones it draws on, plus single-model limits. Table, `tokens` and every
+    `--json` list the same, so a figure taken from them (the budget log's lowest pool left) is about its own routes."""
+    t = TARGETS[target]
+    return [p for p in pools if routed(t.tool, p, t.family) or p.model]
+
+
 def kicks(tool, pools, now, shared=False, family="gemini"):
     """agy weekly pools that delegate uses and whose first-use clock hasn't started. Never another person's: when
     their week starts is theirs."""
@@ -1706,7 +1713,7 @@ def print_rows(title, rs, now, routes=None):
         route = (routes or {}).get(x["target"])
         if route and route["state"] != "ok":
             print(f"            delegate: {ROUTE_WORDS[route['state']]}: {route['why']}")
-        for p in sorted([p for p in x["pools"] if routed(t.tool, p, t.family) or p.model],
+        for p in sorted(shown_pools(x["target"], x["pools"]),
                         key=lambda p: p.reset or now + timedelta(days=999)):
             when = f"{p.reset:%Y-%m-%dT%H:%MZ}  {until(p.reset, now)}" if p.reset else "unknown"
             tag = " (model only)" if p.model else " unstarted" if unstarted(p, now) else ""
@@ -1716,7 +1723,7 @@ def print_rows(title, rs, now, routes=None):
 def rows_json(rs):
     return [{**{k: v for k, v in x.items() if k != "pools"}, "family": TARGETS[x["target"]].family,
              "shared": TARGETS[x["target"]].shared, "owner": "other" if TARGETS[x["target"]].other else "user",
-             "pools": to_json(x["pools"])} for x in rs]
+             "pools": to_json(shown_pools(x["target"], x["pools"]))} for x in rs]
 
 
 def with_models(rs):

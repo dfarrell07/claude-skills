@@ -1099,6 +1099,17 @@ class AgyClaude(unittest.TestCase):
         self.assertEqual([p.name for p in (gem, cl) if b.routed("agy", p, "claude")], ["Claude/GPT week"])
         self.assertEqual([p.name for p in (gem, cl) if b.routed("agy", p)], ["Gemini week"])
 
+    def test_every_view_lists_only_the_pools_the_target_routes_on(self):
+        """agy and agy-claude share a login, not pools: the other's pool must not reach a figure taken from `--json`."""
+        gem = b.Pool("Gemini week", 41.0, timedelta(days=7), None)
+        cl = b.Pool("Claude/GPT week", 0.0, timedelta(days=7), None)
+        only = b.Pool("opus 5h", 50.0, timedelta(hours=5), None, "opus")
+        self.assertEqual([p.name for p in b.shown_pools("agy:personal", [gem, cl])], ["Gemini week"])
+        self.assertEqual([p.name for p in b.shown_pools("agy-claude:personal", [gem, cl])], ["Claude/GPT week"])
+        self.assertEqual([p.name for p in b.shown_pools("claude:personal", [only])], ["opus 5h"])
+        row = {"target": "agy:personal", "pools": [gem, cl], "verdict": "ok", "r": 1.0, "why": ""}
+        self.assertEqual([p["name"] for p in b.rows_json([row])[0]["pools"]], ["Gemini week"])
+
     def test_an_unstarted_pool_with_a_zero_reset_survives_the_cache(self):
         now = datetime.now(timezone.utc)
         cl = b.Pool("Claude/GPT week", 100.0, timedelta(days=7), datetime.fromtimestamp(0, timezone.utc))
