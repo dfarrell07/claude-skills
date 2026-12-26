@@ -70,7 +70,7 @@ class Refused(Exception):
 def git(*args, data=None, ok=(0,), cwd=None, env=None):
     result = subprocess.run(['git', '-C', str(cwd or HERE), *args], input=data, capture_output=True, env=env)
     if result.returncode not in ok:
-        command = next(a for i, a in enumerate(args) if a != '-c' and (i == 0 or args[i - 1] != '-c'))
+        command = next(a for i, a in enumerate(args) if a[0] != '-' and (i == 0 or args[i - 1] != '-c'))
         raise Refused(f'git {command}: {result.stderr.decode(errors="replace").strip()[:300]}')
     return result
 
@@ -359,8 +359,9 @@ def selection(folder):
     if odd:
         raise Refused(f'{folder} is a git repository with {" and ".join(odd)}, which would not survive the trip')
     # Case counts even on a Mac, where git init turns that off: the disk and the copies on other computers go by it
-    out = git(*SAFE_GIT, '-c', 'core.ignorecase=false', 'ls-files', '-z', '--cached', '--others',
-              '--exclude-standard', cwd=folder, env={**os.environ, 'LC_ALL': 'C'})
+    # Naming the repository keeps git from falling back to one further up when this .git is empty or broken
+    out = git(*SAFE_GIT, '-c', 'core.ignorecase=false', f'--git-dir={gitdir}', f'--work-tree={folder}', 'ls-files',
+              '-z', '--cached', '--others', '--exclude-standard', cwd=folder, env={**os.environ, 'LC_ALL': 'C'})
     # git only warns about a directory or .gitignore that it cannot read, and goes on without it
     unread = [line for line in out.stderr.decode(errors='replace').splitlines()
               if 'could not open directory' in line or 'unable to access' in line]
@@ -917,6 +918,12 @@ def main(argv=None):
             p.add_argument('-i', '--identity', type=Path, help='age identity file instead of a plugged-in YubiKey')
     a = parser.parse_args(argv)
     try:
+        # What git sets for a hook would point every git command here at the hook's repository, and publish the
+        # author of its commit. GIT_CONFIG_COUNT is a person's own way to configure git
+        inherited = set(git('rev-parse', '--local-env-vars').stdout.decode().split()) - {'GIT_CONFIG_COUNT'}
+        for variable in list(os.environ):
+            if variable in inherited or variable.startswith(('GIT_AUTHOR_', 'GIT_COMMITTER_')):
+                del os.environ[variable]
         if a.cmd == 'sync':
             sync(a.name, a.dir, a.identity)
         elif a.cmd == 'seal':
