@@ -1,20 +1,16 @@
 """Anonymous GitLab MR detail reads for MRs linked from the user's work."""
 
-from http.client import HTTPException
 import re
 import socket
-import ssl
 import threading
-from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, getproxies, proxy_bypass
+from urllib.parse import quote, urlsplit
+from urllib.request import getproxies, proxy_bypass
 
-from evidence import HOST, decode_json, integer, require, timestamp
+from evidence import HOST, integer, require, timestamp
+from public_http import PublicReadError, read_public
 
 SCOPE = 'explicit_public_merge_requests'
-MAX_REDIRECTS, MAX_BYTES = 5, 20 * 1024 * 1024
-ERRORS = (OSError, URLError, HTTPException, ValueError, TypeError, KeyError, AttributeError)
+ERRORS = (PublicReadError, ValueError, TypeError, KeyError, AttributeError)
 PART = re.compile(r'[A-Za-z0-9_.-]+\Z')
 
 
@@ -44,51 +40,6 @@ def mr_route(url):
     return p.hostname, match[1], int(match[2])
 
 
-def safe_api(url, host):
-    p = urlsplit(url)
-    require(p.scheme == 'https' and p.netloc == host and p.hostname == host and p.path.startswith('/api/v4/')
-            and not p.fragment and not any(c in url for c in '\r\n\x00'), 'Unsafe API route')
-    return url
-
-
-class Redirects(HTTPRedirectHandler):
-    def __init__(self, host):
-        super().__init__()
-        self.host, self.rows = host, []
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = safe_api(urljoin(req.full_url, newurl), self.host)
-        require(len(self.rows) < MAX_REDIRECTS, 'Redirect limit reached')
-        self.rows.append({'url': req.full_url, 'status': code, 'location': target})
-        return super().redirect_request(req, fp, code, msg, headers, target)
-
-
-def public_get(url):
-    host = urlsplit(url).hostname
-    safe_api(url, host)
-    redirects = Redirects(host)
-    context = ssl.create_default_context()
-    # Python distributions can use a separate CA store from the operating system.
-    # Add installed public trust bundles; never disable certificate verification.
-    for bundle in ('/etc/pki/tls/certs/ca-bundle.crt', '/etc/ssl/certs/ca-certificates.crt'):
-        if Path(bundle).is_file():
-            context.load_verify_locations(cafile=bundle)
-    opener = build_opener(redirects, HTTPSHandler(context=context))
-    # No cookie jar, auth handler, credential files, CLI or authenticated principal.
-    request = Request(url, headers={'Accept': 'application/json', 'User-Agent': 'work-summary-native-read'})
-    try:
-        response = opener.open(request, timeout=20)
-    except HTTPError as error:
-        response = error
-    with response:
-        raw = response.read(MAX_BYTES + 1)
-        require(len(raw) <= MAX_BYTES, 'Response exceeds read limit')
-        status = response.status
-        value = decode_json(raw.decode('utf-8')) if status == 200 else None
-        return {'url': safe_api(response.url, host), 'status': status, 'source': value,
-                'redirects': redirects.rows}
-
-
 def valid_mr(source):
     require(isinstance(source, dict) and all(integer(source.get(k), 1) for k in ('id', 'iid', 'project_id')),
             'Invalid MR identity')
@@ -107,22 +58,20 @@ def valid_mr(source):
 
 def resolve(host, timeout=5):
     """Name lookup ignores socket timeouts; an internal host off VPN can stall it for minutes."""
-    outcome = []
+    found = []
+
+    def look_up():
+        try:
+            found.append(socket.getaddrinfo(host, 443))
+        except (OSError, UnicodeError):  # UnicodeError: no host can have this name
+            pass
+
     # A daemon thread: a stalled lookup must not hold up the result or interpreter exit.
-    worker = threading.Thread(target=lambda: outcome.append(_lookup(host)), daemon=True)
+    worker = threading.Thread(target=look_up, daemon=True)
     worker.start()
     worker.join(timeout)
-    if not outcome:
-        raise URLError(f'name lookup for {host} timed out')
-    if isinstance(outcome[0], Exception):
-        raise URLError(outcome[0])
-
-
-def _lookup(host):
-    try:
-        return socket.getaddrinfo(host, 443)
-    except (OSError, UnicodeError) as error:  # UnicodeError: no host can have this name
-        return error
+    if not found:
+        raise PublicReadError('name_lookup_failed')
 
 
 class PublicReader:
@@ -131,24 +80,19 @@ class PublicReader:
 
     def get(self, url):
         host = urlsplit(url).hostname
-        safe_api(url, host)
         # A host that cannot be reached (VPN down, firewall) times out on every request;
         # one failure is enough to skip the rest of its reads in this run.
         if host in self.unreachable:
-            raise URLError('host unreachable earlier in this run')
+            raise PublicReadError('host_unreachable_earlier_in_this_run')
         try:
             # A proxy looks the name up itself, and may be the only one that can.
-            if self.read is public_get and (not getproxies().get('https') or proxy_bypass(host)):
+            if self.read is read_public and (not getproxies().get('https') or proxy_bypass(host)):
                 resolve(host)
-            response = self.read(url)
-        except (URLError, OSError) as error:
-            if not isinstance(error, HTTPError):
+            return self.read(url)
+        except PublicReadError as error:
+            if error.status is None:
                 self.unreachable.add(host)
             raise
-        require(isinstance(response, dict) and type(response.get('status')) is int, 'Invalid response')
-        safe_api(response['url'], host)
-        require(response['status'] == 200, 'http_' + str(response['status']))
-        return response
 
 
 def collect_gitlab(urls, warn, *, verified_emails=(), read=None, trusted_hosts=None):
@@ -156,7 +100,7 @@ def collect_gitlab(urls, warn, *, verified_emails=(), read=None, trusted_hosts=N
     aliases = {email.casefold() for email in verified_emails if isinstance(email, str) and email}
     result = {'items': [], 'metadata': {'status': 'not_applicable', 'scope': SCOPE, 'failures': [],
                                         'identities': [], 'verified_aliases': sorted(aliases)}}
-    reader, users_read = PublicReader(read or public_get), set()
+    reader, users_read = PublicReader(read or read_public), set()
     for original in dict.fromkeys(urls):
         try:
             host, repo, number = mr_route(original)
@@ -164,11 +108,10 @@ def collect_gitlab(urls, warn, *, verified_emails=(), read=None, trusted_hosts=N
             # contacting them would disclose the run and let that host claim identities.
             require(trusted_hosts is None or host in trusted_hosts, 'unconfigured_gitlab_host')
             endpoint = f'https://{host}/api/v4/projects/{quote(repo, safe="")}/merge_requests/{number}'
-            response = reader.get(endpoint)
-            source = response['source']
+            source, final = reader.get(endpoint)
             native_host, native_repo, native_number = valid_mr(source)
             require(native_host == host and native_number == number, 'MR response identity mismatch')
-            require(native_repo == repo or response.get('redirects'), 'Unverified MR project rename')
+            require(native_repo == repo or final != endpoint, 'Unverified MR project rename')
             existing = next((item for item in result['items'] if item['url'] == source['web_url']), None)
             if existing:
                 existing['requested_urls'].append(original)
@@ -193,6 +136,8 @@ def collect_gitlab(urls, warn, *, verified_emails=(), read=None, trusted_hosts=N
 
 def failure_reason(error):
     """A short single-line reason; a server's text never reaches the capture unbounded."""
+    if isinstance(error, PublicReadError):
+        return f'http_{error.status}' if error.reason == 'http_error' else error.reason
     if not isinstance(error, ValueError):
         return type(error).__name__
     return ' '.join(str(error).split())[:200]
@@ -205,7 +150,7 @@ def identity(result, reader, host, author, aliases):
         if isinstance(email, str) and email and email.casefold() not in aliases:
             return
         user = author if isinstance(email, str) and email else reader.get(
-            f"https://{host}/api/v4/users/{author['id']}")['source']
+            f"https://{host}/api/v4/users/{author['id']}")[0]
         require(isinstance(user, dict) and user.get('id') == author['id'], 'Public user identity mismatch')
         email = user.get('public_email')
         if isinstance(email, str) and email.casefold() in aliases:

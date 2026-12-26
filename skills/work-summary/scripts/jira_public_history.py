@@ -6,69 +6,19 @@ where the site allows no anonymous reads), which is expected; any other failure 
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPException
-from pathlib import Path
+from functools import partial
 import re
-import ssl
 from threading import Lock
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.parse import urlencode
 
-from evidence import HOST, decode_json, integer, require, timestamp
+from evidence import HOST, integer, require, timestamp
+from public_http import PublicReadError, read_public
 
 
 PAGE_SIZE = 100
 MAX_PAGES = 1000
-MAX_BODY = 16 * 1024 * 1024
 POSITIVE_ID = re.compile(r'[1-9][0-9]*\Z')
 NOT_PUBLIC = {401, 403, 404}  # private ticket, or a site that allows no anonymous reads
-
-
-class PublicReadError(Exception):
-    def __init__(self, reason, status=None):
-        super().__init__(reason)
-        self.reason, self.status = reason, status
-
-
-class SameOriginRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        original, target = urlsplit(req.full_url), urlsplit(newurl)
-        if (target.scheme != 'https' or target.hostname != original.hostname
-                or target.port not in {None, 443} or target.username is not None
-                or target.password is not None or target.fragment):
-            raise PublicReadError('unsafe_redirect')
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def read_json(url):
-    """Anonymous, verified-TLS GET; no cookie jar, netrc, or auth handlers."""
-    request = Request(url, headers={'Accept': 'application/json', 'User-Agent': 'work-summary-history/1'}, method='GET')
-    status = None
-    try:
-        context = ssl.create_default_context()
-        # Some Python distributions use a separate CA store from the host OS.
-        for bundle in ('/etc/pki/tls/certs/ca-bundle.crt', '/etc/ssl/certs/ca-certificates.crt'):
-            if Path(bundle).is_file():
-                context.load_verify_locations(cafile=bundle)
-        opener = build_opener(SameOriginRedirect(), HTTPSHandler(context=context))
-        with opener.open(request, timeout=10) as response:
-            status = response.status
-            raw = response.read(MAX_BODY + 1)
-            if len(raw) > MAX_BODY:
-                raise PublicReadError('response_size_limit', status)
-            body = raw.decode('utf-8')
-    except HTTPError as error:
-        raise PublicReadError('http_error', error.code) from error
-    except (OSError, URLError, HTTPException, UnicodeError, PublicReadError) as error:
-        raise PublicReadError(error.reason if isinstance(error, PublicReadError) else 'transport_error',
-                              status) from error
-    try:
-        value = decode_json(body)
-        require(isinstance(value, dict), 'Invalid public JSON object')
-        return value
-    except (ValueError, TypeError) as error:
-        raise PublicReadError('invalid_json', status) from error
 
 
 def issue_id(issue):
@@ -120,11 +70,11 @@ def public_field_events(jira, start, end):
                        'actor_account_id': principal}
 
 
-def collect_public_history(jira, warn, workers=4, reader=None, reuse=False):
+def collect_public_history(jira, warn, workers=4, reader=None):
     """Attach each ticket's public changelog pages; never replace authenticated evidence."""
     site = jira['metadata'].get('site')
     valid_site = isinstance(site, str) and HOST.fullmatch(site) and site == site.casefold()
-    reader = reader or read_json
+    reader = reader or partial(read_public, timeout=10)
     lock, transport = Lock(), {'failures': 0, 'responses': 0}
 
     def read(url):
@@ -132,7 +82,7 @@ def collect_public_history(jira, warn, workers=4, reader=None, reuse=False):
             if transport['failures'] >= 3 and not transport['responses']:
                 raise PublicReadError('shared_transport_unavailable')
         try:
-            value = reader(url)
+            value, _ = reader(url)
         except PublicReadError as error:
             with lock:
                 if error.reason == 'transport_error':
@@ -177,12 +127,10 @@ def collect_public_history(jira, warn, workers=4, reader=None, reuse=False):
         return record
 
     issues = jira.get('issues', [])
-    pending = [issue for issue in issues if not reuse or issue.get('public_history') is None]
-    with ThreadPoolExecutor(max_workers=max(1, min(4, workers))) as pool:
-        collected = list(pool.map(collect, pending))
-    for issue, record in zip(pending, collected):
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        records = list(pool.map(collect, issues))
+    for issue, record in zip(issues, records):
         issue['public_history'] = record
-    records = [issue['public_history'] for issue in issues]
     complete = sum(record['status'] == 'ok' for record in records)
     status = ('unavailable' if not valid_site else 'ok' if complete == len(issues) else
               'partial' if any(record['pages'] for record in records) else 'unavailable')
