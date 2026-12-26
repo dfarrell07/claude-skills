@@ -11,10 +11,12 @@ import math
 import os
 import time
 import shutil
+import signal
 import subprocess
 import sys
 import atexit
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from datetime import datetime, timedelta, timezone
@@ -2777,7 +2779,6 @@ class Leases(unittest.TestCase):
         self.assertEqual(len(cli.leases_active(t)), 1)
 
     def test_a_read_of_the_leases_waits_for_a_lease_being_taken(self):
-        import threading
         t = "claude:personal2"
         done = threading.Event()
         lock = open(cli.LEASES + ".lock", "a")
@@ -4173,6 +4174,43 @@ class SharedReads(unittest.TestCase):
         self.cache[t] = {"at": NOW.timestamp() - 60, "pools": "error: TimeoutError"}  # read a minute ago: not again yet
         self.first("open")
         self.assertEqual(self.reads, [])
+
+
+class Stop(unittest.TestCase):
+    """What a stopped or killed run does to its tool, on real processes."""
+
+    def child(self, script):
+        """bash in a session of its own, as run_one starts delegate.sh, once it has said it is ready."""
+        p = subprocess.Popen(["bash", "-c", script], stdout=subprocess.PIPE, start_new_session=True)
+
+        def end():
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            p.stdout.close()
+        self.addCleanup(end)
+        self.assertEqual(p.stdout.readline(), b"ready\n")
+        threading.Thread(target=p.wait, daemon=True).start()  # the supervisor's threads wait for their children
+        return p.pid
+
+    def test_a_stop_ends_the_tool_with_what_it_started(self):
+        pid = self.child("sleep 60 & echo ready; wait")
+        self.assertTrue(cli.group_alive(pid))
+        start = time.monotonic()
+        cli.kill_sessions([pid], grace=30)
+        self.assertLess(time.monotonic() - start, 20, "it returns when they are gone, not at the end of the grace")
+        self.assertFalse(cli.group_alive(pid))
+
+    def test_a_stop_waits_for_a_tool_that_is_still_ending_but_not_for_ever(self):
+        slow = self.child("trap 'sleep 0.5; exit' TERM; echo ready; while :; do sleep 0.1; done")
+        cli.kill_sessions([slow], grace=30)
+        self.assertFalse(cli.group_alive(slow))
+        deaf = self.child("trap '' TERM; echo ready; while :; do sleep 0.1; done")
+        start = time.monotonic()
+        cli.kill_sessions([deaf], grace=0.5)
+        waited = time.monotonic() - start
+        self.assertTrue(cli.group_alive(deaf))
+        self.assertTrue(0.5 <= waited < 10, f"it waited the grace out and no longer: {waited:.2f} s")
 
 
 class Sweep(unittest.TestCase):
