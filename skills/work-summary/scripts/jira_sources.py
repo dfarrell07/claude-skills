@@ -7,26 +7,50 @@ All returned evidence is private capture data, including sensitivity markers.
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from functools import partial
 import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 from urllib.parse import quote, urlsplit
 
-sys.dont_write_bytecode = True
-
-from evidence import (  # noqa: E402
-    HOST, command, decode_json, integer, iso, require, timestamp,
-)
+from evidence import HOST, command, decode_json, integer, iso, require, timestamp
 
 
 KEY = re.compile(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*\Z")
 BACKEND = re.compile(r"jira-prod-[a-z0-9]+(?:-[a-z0-9]+)*\.prod\.atl-paas\.net\Z")
 SEARCH_FIELDS = "key,summary,status,assignee,reporter,labels"
-DETAIL_FIELDS = "*all"
 ERRORS = (OSError, ValueError, KeyError, TypeError, OverflowError, subprocess.SubprocessError)
+
+
+def _acli(*args):
+    return command(["acli", "jira", *args], stdin="")
+
+
+def _gap(metadata, warn, message):
+    if metadata["status"] != "unavailable":
+        metadata["status"] = "partial"
+    metadata["warnings"].append(message)
+    warn(f"Jira: {message}")
+
+
+def _read_details(keys):
+    """{key: Jira's answer or the error}. Only these independent reads run in workers."""
+    def read(key):
+        try:
+            return decode_json(_acli("workitem", "view", key, "--fields", "*all", "--json"))
+        except ERRORS as error:
+            return error
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(zip(keys, pool.map(read, keys)))
+
+
+def _in_order(result):
+    result["issues"].sort(key=lambda item: item["key"])
+    result["activity"].sort(key=lambda event: (timestamp(event["occurred_at"]), event["key"], event["comment_id"]))
+    return result
 
 
 def _failure(error):
@@ -86,43 +110,24 @@ def _normalize(row, site):
     return {"key": row["key"], "url": f"https://{site}/browse/{row['key']}",
             "title": fields["summary"], "status": status["name"],
             "status_category": status["statusCategory"]["key"], "roles": [],
-            "sensitive": True, "sensitivity_verified": False, "updated_at": None,
-            "detail_status": "not_selected", "source": row}
+            "sensitive": True, "updated_at": None, "detail_status": "not_selected", "source": row}
 
 
-def _detail_items(result, selected, start, end, warn, preloaded=None):
+def _detail_items(result, selected, start, end, warn, read=None):
+    """Add each selected ticket's details and the user's comments; read holds answers already fetched."""
     metadata = result["metadata"]
     site = metadata["site"]
     account_id = metadata.get("account_id")
     verified = (metadata.get("identity_verified") is True and isinstance(account_id, str)
                 and bool(account_id.strip()))
-
-    def gap(message):
-        metadata["status"] = "partial"
-        metadata["warnings"].append(message)
-        warn(f"Jira: {message}")
-
-    def cli(*args):
-        return command(["acli", "jira", *args], stdin="")
-
-    def read_detail(item):
-        """Only independent CLI reads run in workers; all state updates follow."""
+    gap = partial(_gap, metadata, warn)
+    read = dict(read or {})
+    read.update(_read_details([item["key"] for item in selected if item["key"] not in read]))
+    for item in selected:
+        detail = read[item["key"]]
         try:
-            detail = (preloaded or {}).get(item["key"])
-            if detail is None:
-                detail = decode_json(cli("workitem", "view", item["key"], "--fields", DETAIL_FIELDS, "--json"))
-            return detail, None
-        except ERRORS as error:
-            return None, error
-
-    # executor.map preserves input order. No worker normalizes records, emits
-    # warnings or mutates counters.
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        reads = list(pool.map(read_detail, selected))
-    for item, (detail, read_error) in zip(selected, reads):
-        try:
-            if read_error is not None:
-                raise read_error
+            if isinstance(detail, Exception):
+                raise detail
             normalized = _normalize(detail, site)
             require(normalized["key"] == item["key"], "Jira detail identity mismatch")
             fields = detail["fields"]
@@ -133,7 +138,7 @@ def _detail_items(result, selected, start, end, warn, preloaded=None):
                         status_category=normalized["status_category"], updated_at=iso(updated),
                         sensitive=bool(fields["security"]) or any(
                             "security" in label.casefold() or label.upper().startswith("CVE-") for label in fields["labels"]),
-                        sensitivity_verified=True, detail_status="ok", detail=detail)
+                        detail_status="ok", detail=detail)
             item.pop("detail_error", None)
             metadata["coverage"]["details"]["returned_count"] += 1
         except ERRORS as error:
@@ -190,13 +195,7 @@ def collect_jira(start, end, warn):
                 "identity_verified": False, "coverage": {}, "warnings": []}
     result = {"metadata": metadata, "issues": [], "activity": []}
 
-    def gap(message):
-        metadata["status"] = "partial"
-        metadata["warnings"].append(message)
-        warn(f"Jira: {message}")
-
-    def cli(*args):
-        return command(["acli", "jira", *args], stdin="")
+    gap = partial(_gap, metadata, warn)
 
     if not shutil.which("acli"):
         gap("Atlassian CLI is missing; Jira evidence is unavailable.")
@@ -207,8 +206,7 @@ def collect_jira(start, end, warn):
         gap("Configured GitHub host is invalid; Jira PR links cannot be associated.")
         metadata["github_host"] = ""
     try:
-        auth = cli("auth", "status")
-        metadata["site"], metadata["user"] = _auth_context(auth)
+        metadata["site"], metadata["user"] = _auth_context(_acli("auth", "status"))
     except ERRORS:
         gap("Authentication/site lookup failed; Jira evidence is unavailable.")
         metadata["status"] = "unavailable"
@@ -218,7 +216,7 @@ def collect_jira(start, end, warn):
     try:
         # Text such as SHA-256, UTF-8 or RHSA-2026 looks like an issue key. Knowing the
         # tenant's projects avoids reading and warning about keys that cannot exist.
-        projects = decode_json(cli("project", "list", "--json", "--paginate"))
+        projects = decode_json(_acli("project", "list", "--json", "--paginate"))
         require(isinstance(projects, list) and all(isinstance(row, dict) and isinstance(row.get("key"), str)
                                                    for row in projects), "Malformed project list")
         metadata["project_keys"] = sorted({row["key"] for row in projects})
@@ -228,19 +226,16 @@ def collect_jira(start, end, warn):
     # boundaries; native event timestamps below enforce the exact UTC window.
     since = (start - timedelta(days=1)).date().isoformat()
     until = (end + timedelta(days=1)).date().isoformat()
-    metadata["discovery_dates"] = {"since": since, "until": until}
-    metadata["window"] = {"since_at": iso(start), "to_at": iso(end)}
-    issues, assigned_rows = {}, []
+    issues = {}
 
     def count(query):
-        output = cli("workitem", "search", "--jql", query, "--count")
+        output = _acli("workitem", "search", "--jql", query, "--count")
         match = re.search(r"Number of work items in the search:\s*([0-9]+)\s*$", output)
         require(match is not None, "Unrecognized Jira count output")
         return int(match.group(1))
 
     def search(role, query, checked=True):
-        coverage = {"query": query, "status": "ok", "returned_count": 0,
-                    "pagination": "acli --paginate combined array; native pages not exposed"}
+        coverage = {"query": query, "status": "ok", "returned_count": 0}
         metadata["coverage"][role] = coverage
         before = after = None
         if checked:
@@ -251,7 +246,7 @@ def collect_jira(start, end, warn):
                 gap(f"{role} count lookup failed; some results may be missing.")
         raw, rows = "", []
         try:
-            raw = cli("workitem", "search", "--jql", query, "--fields", SEARCH_FIELDS, "--json", "--paginate")
+            raw = _acli("workitem", "search", "--jql", query, "--fields", SEARCH_FIELDS, "--json", "--paginate")
         except subprocess.CalledProcessError as error:
             raw = error.stdout if isinstance(error.stdout, str) else ""
             coverage["status"] = "partial"
@@ -292,7 +287,7 @@ def collect_jira(start, end, warn):
         coverage["returned_count"] = len(found)
         return found
 
-    assigned_rows = search("assigned", "assignee = currentUser() ORDER BY key", checked=True)
+    assigned_rows = search("assigned", "assignee = currentUser() ORDER BY key")
     # Every row must corroborate the same account and the authenticated email.
     # A foreign reporter in another query cannot become the activity principal.
     identities = set()
@@ -308,36 +303,27 @@ def collect_jira(start, end, warn):
     if identity_valid and len(identities) == 1:
         metadata["account_id"] = next(iter(identities))
         metadata["identity_verified"] = True
-        metadata["identity_basis"] = "complete currentUser assigned native assignees; visible emails matched auth; not /myself"
     else:
         gap("Your Jira account ID could not be confirmed, so your Jira comments and field changes are not credited to you; matching tickets are still listed.")
 
-    queries = [
-        ("updated_by", f"issuekey IN updatedBy({_quoted(user)}, {_quoted(since)}, {_quoted(until)}) ORDER BY key"),
-        ("recent", "(assignee = currentUser() OR reporter = currentUser() OR watcher = currentUser() "
-         f"OR creator = currentUser() OR assignee WAS currentUser()) AND updated >= {_quoted(since)} ORDER BY key"),
-    ]
+    # updatedBy() drives field-update credit; its recount catches silent truncation.
+    search("updated_by", f"issuekey IN updatedBy({_quoted(user)}, {_quoted(since)}, {_quoted(until)}) ORDER BY key")
     # All-time reporter, creator, watcher and former-assignee inventories reached back years
     # (about 2,000 tickets) without contributing activity; tickets in those roles updated in
-    # the window arrive through "recent". Only the identity-bearing assigned search is recounted.
-    for role, query in queries:
-        # updatedBy() drives field-update credit; its recount catches silent truncation.
-        search(role, query, checked=role == "updated_by")
+    # the window arrive here.
+    search("recent", "(assignee = currentUser() OR reporter = currentUser() OR watcher = currentUser() "
+           f"OR creator = currentUser() OR assignee WAS currentUser()) AND updated >= {_quoted(since)} ORDER BY key",
+           checked=False)
     # Read details for recently updated tickets and for unfinished assigned work, whose PR
     # fields can pair with current changes; done assignments stay as role context.
-    owned = {"assigned"}
     selected = [item for item in issues.values()
-                if {"updated_by", "recent"} & set(item["roles"])
-                or (owned & set(item["roles"]) and item.get("status_category") != "done")]
+                if {"updated_by", "recent"} & set(item["roles"]) or item["status_category"] != "done"]
     selected.sort(key=lambda item: ("updated_by" not in item["roles"], item["key"]))
     metadata["coverage"]["details"] = {"requested_count": len(selected), "returned_count": 0,
                                          "status": "ok", "skipped_inactive_count": len(issues) - len(selected)}
     _detail_items(result, selected, start, end, warn)
-    metadata["inventory_count"] = len(assigned_rows)
-    metadata["issue_count"] = len(issues)
-    result["issues"] = sorted(issues.values(), key=lambda item: item["key"])
-    result["activity"].sort(key=lambda event: (timestamp(event["occurred_at"]), event["key"], event["comment_id"], event["kind"]))
-    return result
+    result["issues"] = list(issues.values())
+    return _in_order(result)
 
 
 def add_referenced_jira(result, keys, start, end, warn):
@@ -348,33 +334,19 @@ def add_referenced_jira(result, keys, start, end, warn):
     """
     metadata = result["metadata"]
 
-    def gap(message):
-        metadata["status"] = "partial" if metadata["status"] != "unavailable" else "unavailable"
-        metadata["warnings"].append(message)
-        warn(f"Jira: {message}")
+    gap = partial(_gap, metadata, warn)
 
     coverage = metadata["coverage"].setdefault("referenced_by_github", {
-        "status": "ok", "requested_keys": [], "returned_keys": []})
-    failures = coverage.setdefault("failures", {})
-    requested = set()
-    for key in ([keys] if isinstance(keys, str) else keys):
-        if isinstance(key, str) and KEY.fullmatch(key):
-            requested.add(key)
-        else:
-            coverage["status"] = "partial"
-            gap("One possible key found in your work is not a valid key; it was skipped.")
-    requested = sorted(requested)
-    for key in requested:
-        if key not in coverage["requested_keys"]:
-            coverage["requested_keys"].append(key)
-    if not requested:
-        return result
+        "status": "ok", "requested_keys": [], "returned_keys": [], "failures": {}})
+    failures = coverage["failures"]
+    requested = sorted(set(keys))
+    coverage["requested_keys"] += [key for key in requested if key not in coverage["requested_keys"]]
     if metadata["status"] == "unavailable":
         coverage["status"] = "partial"
         gap("Keys found in your work could not be checked because Jira is unavailable.")
         return result
     try:
-        site, user = _auth_context(command(["acli", "jira", "auth", "status"], stdin=""))
+        site, user = _auth_context(_acli("auth", "status"))
         require(site == metadata["site"] and user.casefold() == metadata["user"].casefold(),
                 "Jira authentication changed between collection stages")
     except ERRORS:
@@ -383,36 +355,21 @@ def add_referenced_jira(result, keys, start, end, warn):
         return result
     by_key = {item["key"]: item for item in result["issues"]}
     key_aliases = result.setdefault('key_aliases', {})
-    selected, preloaded = [], {}
     projects = set(metadata.get("project_keys") or ())
     known = set(by_key) | set(key_aliases)
-    unreadable = 0
-
-    def view(key):
-        try:
-            return decode_json(command(["acli", "jira", "workitem", "view", key,
-                                        "--fields", DETAIL_FIELDS, "--json"], stdin=""))
-        except ERRORS as error:
-            return error
-
-    # Independent reads run together; results are applied in key order below.
-    unread = [key for key in requested if by_key.get(key_aliases.get(key, key)) is None
-              and not (projects and key.split("-")[0] not in projects and key not in known)]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        fetched = dict(zip(unread, pool.map(view, unread)))
+    foreign = {key for key in requested if projects and key.split("-")[0] not in projects and key not in known}
+    read = _read_details([key for key in requested if key not in foreign and key_aliases.get(key, key) not in by_key])
+    selected, unreadable = [], 0
     for key in requested:
-        if key not in coverage["requested_keys"]:
-            coverage["requested_keys"].append(key)
-        if projects and key.split("-")[0] not in projects and key not in known:
+        if key in foreign:
             not_issues = coverage.setdefault("not_a_project", [])
             if key not in not_issues:
                 not_issues.append(key)
             continue
         try:
-            require(isinstance(key, str) and KEY.fullmatch(key), "Invalid referenced issue key")
             item = by_key.get(key_aliases.get(key, key))
             if item is None:
-                raw = fetched[key]
+                raw = read[key]
                 if isinstance(raw, Exception):
                     raise raw
                 item = _normalize(raw, site)
@@ -423,7 +380,7 @@ def add_referenced_jira(result, keys, start, end, warn):
                     result['issues'].append(item)
                 else:
                     item = existing
-                preloaded[canonical_key] = raw
+                read[canonical_key] = raw
                 if canonical_key != key:
                     # Jira answered the old key with the moved ticket: remember the move.
                     key_aliases[key] = canonical_key
@@ -442,8 +399,5 @@ def add_referenced_jira(result, keys, start, end, warn):
         gap(f"{unreadable} referenced ticket(s) could not be read (restricted, deleted or not tickets); "
             "failures are in coverage.referenced_by_github.failures.")
     metadata["coverage"]["details"]["requested_count"] += len(selected)
-    _detail_items(result, selected, start, end, warn, preloaded)
-    metadata["issue_count"] = len(result["issues"])
-    result["issues"].sort(key=lambda item: item["key"])
-    result["activity"].sort(key=lambda event: (timestamp(event["occurred_at"]), event["key"], event["comment_id"], event["kind"]))
-    return result
+    _detail_items(result, selected, start, end, warn, read)
+    return _in_order(result)
