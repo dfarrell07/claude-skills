@@ -414,6 +414,7 @@ class CandidatesTest(unittest.TestCase):
                                           'WEB-3: Address review comments'))],
                 'versions alone': [*zip(repos, ('v0.24.0', '[release-4.20]', 'devel'))],
                 'protocols': [*zip(repos, ('HTTP-1 keepalive', 'HTTP-2 keepalive', 'HTTP-3 keepalive'))],
+                'steps': [*zip(repos, ('phase-1: Enable EVPN', 'Phase-2: Enable EVPN', 'phase-3: Enable EVPN'))],
                 'brackets later on': [*zip(repos, ('Fix [ci] NET-1: retry', 'Fix [ci] NET-2: retry', 'Fix [ci] NET-3: retry'))],
                 'CVEs': [*zip(repos, ('CVE-2026-1001: rebuild', 'CVE-2026-1002: rebuild', 'CVE-2026-1003: rebuild'))]}.items():
             with self.subTest(name):
