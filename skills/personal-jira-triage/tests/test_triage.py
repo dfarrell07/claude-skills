@@ -24,6 +24,9 @@ SPEC.loader.exec_module(triage)
 NOW = "2026-01-02T03:04:05Z"
 KEY = "EXAMPLE-17"
 SITE = "https://jira.example.invalid"
+AUTH = ["acli", "jira", "auth", "status"]
+VIEW = ["acli", "jira", "workitem", "view", KEY, "--fields", "*all", "--json"]
+LIST = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
 
 
 def paragraph(text):
@@ -37,6 +40,14 @@ def document(text):
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+
+def packet_in(directory):
+    return json.loads((directory / "packet.json").read_text())
+
+
+def of_kind(packet, kind):
+    return next(source for source in packet["sources"] if source["kind"] == kind)
 
 
 class PacketCase(unittest.TestCase):
@@ -129,6 +140,9 @@ class PacketCase(unittest.TestCase):
             path.write_text(stub)
             path.chmod(0o700)
 
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
     def import_manifest(self):
         manifest = self.run / "imports.json"
         write_json(manifest, {"schema_version": 1, "sources": self.packet["sources"]})
@@ -140,7 +154,7 @@ class PacketCase(unittest.TestCase):
                              "--run-dir", destination)
         self.assertFalse(self.log.exists(), "Import-only collection called authenticated clients")
         self.assertTrue((destination / "packet.json").exists(), result.stdout + result.stderr)
-        return result, json.loads((destination / "packet.json").read_text())
+        return result, packet_in(destination)
 
     def test_partial_import_pagination_cannot_be_empty_success(self):
         self.source("inventory", "jira_inventory", "assigned", {
@@ -272,7 +286,7 @@ class PacketCase(unittest.TestCase):
         self.source("inventory", "jira_inventory", "assigned", [])
         outside = self.root / "outside.json"
         write_json(outside, self.issue)
-        source = next(item for item in self.packet["sources"] if item["id"] == "issue")
+        source = self.saved("issue")
         source["raw_path"] = "../outside.json"
         source["sha256"] = hashlib.sha256(outside.read_bytes()).hexdigest()
         result, packet = self.offline_collect()
@@ -286,7 +300,7 @@ class PacketCase(unittest.TestCase):
             responses[json.dumps(argv)] = {"stdout": stdout if stdout is not None else json.dumps(data),
                                           "exit": exit_code}
 
-        response(["acli", "jira", "auth", "status"],
+        response(AUTH,
                  stdout="Authenticated\nSite: " + SITE + "\nEmail: synthetic@example.invalid\n")
         search = ["acli", "jira", "workitem", "search", "--jql", "assignee = currentUser() ORDER BY key",
                   "--fields", "key,summary,status,assignee", "--json", "--paginate"]
@@ -316,7 +330,7 @@ class PacketCase(unittest.TestCase):
         destination = destination or self.root / "native-collected"
         result = self.invoke("collect", "--imports", manifest, "--run-dir", destination)
         self.assertTrue((destination / "packet.json").exists(), result.stdout + result.stderr)
-        return result, json.loads((destination / "packet.json").read_text()), destination
+        return result, packet_in(destination), destination
 
     def test_native_inventory_has_no_50_item_or_named_status_cutoff(self):
         issues = []
@@ -333,7 +347,7 @@ class PacketCase(unittest.TestCase):
         self.assertEqual({item["key"] for item in packet["inventory"]}, {issue["key"] for issue in issues})
         self.assertFalse(next(item for item in packet["inventory"] if item["key"] == "EXAMPLE-52")["active"])
         self.assertEqual(sum(source["kind"] == "jira_comments" for source in packet["sources"]), 51)
-        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        calls = self.calls()
         self.assertTrue(all(call[0] in ("acli", "gh") for call in calls))
         self.assertTrue(all("created" not in " ".join(call) for call in calls))
 
@@ -406,44 +420,41 @@ class PacketCase(unittest.TestCase):
         destination = self.root / "refreshed-selected-target"
         result = self.invoke("collect", "--imports", manifest, "--run-dir", destination, "--issue", KEY)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         source = next(source for source in packet["sources"] if source["kind"] == "jira_issue" and source["resource"] == KEY)
         self.assertEqual(json.loads((destination / source["raw_path"]).read_text())["fields"]["summary"],
                          fresh["fields"]["summary"])
         self.assertEqual({path: path.read_bytes() for path in original}, original)
-        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
-        self.assertIn(["acli", "jira", "workitem", "view", KEY, "--fields", "*all", "--json"], calls)
-        self.assertIn(["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"], calls)
+        calls = self.calls()
+        self.assertIn(VIEW, calls)
+        self.assertIn(LIST, calls)
 
     def test_selected_jira_refresh_requires_matching_current_cli_site(self):
         self.complete_discovery_imports()
         self.update_source("inventory", [self.issue])
         manifest = self.import_manifest()
         original = {path: path.read_bytes() for path in self.run.rglob("*.json")}
-        auth = ["acli", "jira", "auth", "status"]
-        view = ["acli", "jira", "workitem", "view", KEY, "--fields", "*all", "--json"]
-        comments = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         for case in ("mismatch", "unknown", "unavailable", "same-site", "same-site-unverified-account"):
             with self.subTest(case=case):
                 responses, _ = self.native_responses([self.issue])
                 if case == "mismatch":
-                    responses[json.dumps(auth)]["stdout"] = "Site: https://other-jira.example.invalid\nEmail: synthetic@example.invalid\n"
+                    responses[json.dumps(AUTH)]["stdout"] = "Site: https://other-jira.example.invalid\nEmail: synthetic@example.invalid\n"
                 elif case == "unknown":
-                    responses[json.dumps(auth)]["stdout"] = "Authenticated\nEmail: synthetic@example.invalid\n"
+                    responses[json.dumps(AUTH)]["stdout"] = "Authenticated\nEmail: synthetic@example.invalid\n"
                 elif case == "unavailable":
-                    responses[json.dumps(auth)]["exit"] = 1
+                    responses[json.dumps(AUTH)]["exit"] = 1
                 elif case == "same-site-unverified-account":
-                    responses[json.dumps(auth)]["stdout"] = "Site: " + SITE + "\n"
+                    responses[json.dumps(AUTH)]["stdout"] = "Site: " + SITE + "\n"
                 self.stub_clients(responses)
                 self.log.unlink(missing_ok=True)
                 destination = self.root / ("jira-site-" + case)
                 result = self.invoke("collect", "--imports", manifest, "--run-dir", destination, "--issue", KEY)
-                packet = json.loads((destination / "packet.json").read_text())
-                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                packet = packet_in(destination)
+                calls = self.calls()
                 captures = [s for s in packet["sources"] if s["kind"] in {"jira_issue", "jira_comments"}]
                 if case.startswith("same-site"):
-                    self.assertIn(view, calls)
-                    self.assertIn(comments, calls)
+                    self.assertIn(VIEW, calls)
+                    self.assertIn(LIST, calls)
                     self.assertEqual(len(captures), 2)
                     self.assertTrue(all(s["site"] == SITE for s in captures))
                     if case == "same-site":
@@ -453,8 +464,8 @@ class PacketCase(unittest.TestCase):
                         self.assertTrue(all(not s.get("identity_ref") for s in captures))
                 else:
                     self.assertEqual(result.returncode, 2)
-                    self.assertNotIn(view, calls)
-                    self.assertNotIn(comments, calls)
+                    self.assertNotIn(VIEW, calls)
+                    self.assertNotIn(LIST, calls)
                     self.assertEqual(captures, [])
                     self.assertTrue(all(any(g["source"] == KEY + ":" + kind for g in packet["gaps"])
                                         for kind in ("jira_issue", "jira_comments")))
@@ -464,22 +475,21 @@ class PacketCase(unittest.TestCase):
         self.complete_discovery_imports()
         self.update_source("inventory", [self.issue])
         self.packet["sources"] = [s for s in self.packet["sources"] if s["kind"] != "jira_identity"]
-        auth = ["acli", "jira", "auth", "status"]
         for case in ("mismatch", "same-site", "ambiguous-sites"):
             with self.subTest(case=case):
                 responses, _ = self.native_responses([self.issue])
                 if case == "mismatch":
-                    responses[json.dumps(auth)]["stdout"] = "Site: https://other-jira.example.invalid\nEmail: synthetic@example.invalid\n"
+                    responses[json.dumps(AUTH)]["stdout"] = "Site: https://other-jira.example.invalid\nEmail: synthetic@example.invalid\n"
                 elif case == "ambiguous-sites":
-                    next(s for s in self.packet["sources"] if s["kind"] == "jira_metadata")["site"] = "https://other-jira.example.invalid"
+                    of_kind(self.packet, "jira_metadata")["site"] = "https://other-jira.example.invalid"
                 self.stub_clients(responses)
                 self.log.unlink(missing_ok=True)
                 destination = self.root / ("jira-no-identity-" + case)
                 result = self.invoke("collect", "--imports", self.import_manifest(), "--run-dir", destination, "--issue", KEY)
                 self.assertEqual(result.returncode, 2, "Native account provenance remains unavailable")
-                packet = json.loads((destination / "packet.json").read_text())
+                packet = packet_in(destination)
                 self.assertEqual(packet["inventory"][0]["site"], SITE)
-                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                calls = self.calls()
                 captures = [s for s in packet["sources"] if s["kind"] in {"jira_issue", "jira_comments"}]
                 if case == "same-site":
                     self.assertEqual(len(captures), 2)
@@ -496,19 +506,18 @@ class PacketCase(unittest.TestCase):
         self.packet["sources"] = [s for s in self.packet["sources"] if s["kind"] in {"jira_issue", "jira_comments"}]
         manifest = self.import_manifest()
         original = {path: path.read_bytes() for path in self.run.rglob("*.json")}
-        auth = ["acli", "jira", "auth", "status"]
         for case in ("mismatch", "same-site"):
             with self.subTest(case=case):
                 responses, _ = self.native_responses([self.issue])
                 if case == "mismatch":
-                    responses[json.dumps(auth)]["stdout"] = "Site: https://other-jira.example.invalid\nEmail: synthetic@example.invalid\n"
+                    responses[json.dumps(AUTH)]["stdout"] = "Site: https://other-jira.example.invalid\nEmail: synthetic@example.invalid\n"
                 self.stub_clients(responses)
                 self.log.unlink(missing_ok=True)
                 destination = self.root / ("jira-skipped-site-" + case)
                 result = self.invoke("collect", "--imports", manifest, "--run-dir", destination, "--issue", KEY)
                 self.assertEqual(result.returncode, 2, "No native Jira account identity was supplied")
-                packet = json.loads((destination / "packet.json").read_text())
-                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                packet = packet_in(destination)
+                calls = self.calls()
                 captures = [s for s in packet["sources"] if s["kind"] in {"jira_issue", "jira_comments"}]
                 if case == "mismatch":
                     self.assertEqual(captures, [])
@@ -525,15 +534,15 @@ class PacketCase(unittest.TestCase):
         self.complete_discovery_imports()
         self.update_source("inventory", [self.issue])
         responses, _ = self.native_responses([self.issue])
-        responses[json.dumps(["acli", "jira", "auth", "status"])]["exit"] = 1
+        responses[json.dumps(AUTH)]["exit"] = 1
         self.stub_clients(responses)
         destination = self.root / "retained-jira-imports"
         result = self.invoke("collect", "--imports", self.import_manifest(), "--run-dir", destination)
         self.assertEqual(result.returncode, 2)
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         self.assertTrue(all(any(s["id"] == sid and s["complete"] for s in packet["sources"])
                             for sid in ("issue", "comments")))
-        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        calls = self.calls()
         self.assertFalse(any(call[:4] == ["acli", "jira", "workitem", "view"] or
                              call[:4] == ["acli", "jira", "workitem", "comment"] for call in calls))
 
@@ -546,15 +555,13 @@ class PacketCase(unittest.TestCase):
     def test_issue_embedded_comments_preserve_bytes_capture_and_reader(self):
         self.issue["fields"]["comment"] = self.embedded_comments()
         responses, _ = self.native_responses([self.issue])
-        view = ["acli", "jira", "workitem", "view", KEY, "--fields", "*all", "--json"]
-        comments = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         raw = "\ufeff  " + json.dumps(self.issue, indent=3) + "\r\n"
-        responses[json.dumps(view)]["stdout"] = raw
-        del responses[json.dumps(comments)]  # No fallback read is needed for a complete native snapshot.
+        responses[json.dumps(VIEW)]["stdout"] = raw
+        del responses[json.dumps(LIST)]  # No fallback read is needed for a complete native snapshot.
         result, packet, destination = self.native_collect(responses)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        issue = next(s for s in packet["sources"] if s["kind"] == "jira_issue")
-        source = next(s for s in packet["sources"] if s["kind"] == "jira_comments")
+        issue = of_kind(packet, "jira_issue")
+        source = of_kind(packet, "jira_comments")
         self.assertEqual(source["schema"], "acli-issue-comments-json-v1")
         self.assertEqual(source["fidelity"], "native")
         self.assertEqual((destination / source["raw_path"]).read_bytes(), raw.encode())
@@ -564,8 +571,8 @@ class PacketCase(unittest.TestCase):
         self.assertEqual(source["identity_ref"], "identity")
         self.assertEqual(triage.read_source(destination / source["raw_path"], source), self.embedded_comments())
         self.assertTrue(triage.check(destination)["valid"])
-        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
-        self.assertNotIn(comments, calls)
+        calls = self.calls()
+        self.assertNotIn(LIST, calls)
 
     def test_unusable_embedded_comments_fall_back_to_paginated_cli(self):
         native = self.embedded_comments()
@@ -579,11 +586,10 @@ class PacketCase(unittest.TestCase):
                 issue = copy.deepcopy(self.issue)
                 issue["fields"]["comment"] = embedded
                 responses, _ = self.native_responses([issue])
-                argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
-                responses[json.dumps(argv)]["stdout"] = json.dumps(native)
+                responses[json.dumps(LIST)]["stdout"] = json.dumps(native)
                 result, packet, destination = self.native_collect(responses, self.root / ("embedded-fallback-" + str(index)))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                source = next(s for s in packet["sources"] if s["kind"] == "jira_comments")
+                source = of_kind(packet, "jira_comments")
                 self.assertEqual(source["schema"], "acli-comments-json-stream-v1")
                 self.assertEqual(triage.read_source(destination / source["raw_path"], source), native)
 
@@ -596,11 +602,10 @@ class PacketCase(unittest.TestCase):
 
     def test_comment_list_shorter_than_the_issue_count_is_a_named_gap(self):
         rows = self.busy_issue_comments()
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         for count in (0, 50, 137):
             with self.subTest(count=count):
                 responses, _ = self.native_responses([self.issue])
-                responses[json.dumps(argv)]["stdout"] = json.dumps(rows[:count])
+                responses[json.dumps(LIST)]["stdout"] = json.dumps(rows[:count])
                 result, packet, _ = self.native_collect(responses, self.root / ("listed-" + str(count)))
                 complete = count == 137
                 self.assertEqual(result.returncode, 0 if complete else 2, result.stdout + result.stderr)
@@ -614,16 +619,15 @@ class PacketCase(unittest.TestCase):
         self.update_source("issue", self.issue)
         manifest = self.run / "imported-issue.json"
         write_json(manifest, {"schema_version": 1, "sources": self.packet["sources"][:2]})
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         for count in (0, 137):
             with self.subTest(count=count):
                 responses, _ = self.native_responses([self.issue])
-                responses[json.dumps(argv)]["stdout"] = json.dumps(rows[:count])
+                responses[json.dumps(LIST)]["stdout"] = json.dumps(rows[:count])
                 self.stub_clients(responses)
                 destination = self.root / ("imported-" + str(count))
                 result = self.invoke("collect", "--imports", manifest, "--run-dir", destination)
                 self.assertEqual(result.returncode, 0 if count == 137 else 2, result.stdout + result.stderr)
-                gaps = json.loads((destination / "packet.json").read_text())["gaps"]
+                gaps = packet_in(destination)["gaps"]
                 self.assertEqual(gaps, [] if count == 137 else [{
                     "source": KEY + ":jira_comments", "reason": "comment list returned 0 of the 137 comments in the issue capture"}])
 
@@ -643,8 +647,8 @@ class PacketCase(unittest.TestCase):
                                           "sources": [identity, comments] + ([issue] if issue_imported else [])})
                     self.invoke("collect", *(["--offline", "--issue", KEY] if offline else []), "--imports", manifest,
                                 "--run-dir", self.root / name)
-                    packet = json.loads((self.root / name / "packet.json").read_text())
-                    source = next(s for s in packet["sources"] if s["kind"] == "jira_comments")
+                    packet = packet_in(self.root / name)
+                    source = of_kind(packet, "jira_comments")
                     self.assertEqual(source["complete"], count == 137)
                     self.assertEqual([g["reason"] for g in packet["gaps"] if g["source"] == "comments"], [] if count == 137 else [
                         f"comment list returned {count} of the 137 comments in the issue capture"])
@@ -656,8 +660,7 @@ class PacketCase(unittest.TestCase):
         self.update_source("issue", self.issue)
         self.update_source("comments", rows[:50])
         responses, _ = self.native_responses([self.issue])
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
-        responses[json.dumps(argv)]["stdout"] = json.dumps(rows)
+        responses[json.dumps(LIST)]["stdout"] = json.dumps(rows)
         self.stub_clients(responses)
         identity, issue, comments = self.packet["sources"][:3]
         # The count may come from an imported issue or from the one this run reads.
@@ -666,9 +669,9 @@ class PacketCase(unittest.TestCase):
                 manifest = self.run / (name + ".json")
                 write_json(manifest, {"schema_version": 1, "sources": sources})
                 result = self.invoke("collect", "--imports", manifest, "--run-dir", self.root / name)
-                packet = json.loads((self.root / name / "packet.json").read_text())
+                packet = packet_in(self.root / name)
                 self.assertEqual((result.returncode, packet["gaps"]), (0, []), result.stdout + result.stderr)
-                source = next(s for s in packet["sources"] if s["kind"] == "jira_comments")
+                source = of_kind(packet, "jira_comments")
                 self.assertTrue(source["complete"])
                 self.assertEqual(len(triage.read_source(self.root / name / source["raw_path"], source)), 137)
 
@@ -676,13 +679,12 @@ class PacketCase(unittest.TestCase):
         rows = self.busy_issue_comments()[2:]  # Two comments were deleted after the issue was read.
         pages = [{"startAt": start, "maxResults": 100, "total": 135, "isLast": start == 100, "comments": rows[start:start + 100]}
                  for start in (0, 100)]
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         for name, reply in (("stream", "\n".join(map(json.dumps, pages))),
                             ("list", json.dumps(pages)),
                             ("object", json.dumps({"startAt": 0, "maxResults": 200, "total": 135, "comments": rows}))):
             with self.subTest(name):
                 responses, _ = self.native_responses([self.issue])
-                responses[json.dumps(argv)]["stdout"] = reply
+                responses[json.dumps(LIST)]["stdout"] = reply
                 result, packet, _ = self.native_collect(responses, self.root / ("paged-" + name))
                 self.assertEqual((result.returncode, packet["gaps"]), (0, []), result.stdout + result.stderr)
                 self.assertTrue(any(s["kind"] == "jira_comments" and s["complete"] for s in packet["sources"]))
@@ -690,8 +692,7 @@ class PacketCase(unittest.TestCase):
     def test_partial_embedded_comments_and_failed_fallback_remain_missing(self):
         self.issue["fields"]["comment"] = {**self.embedded_comments(), "total": 2}
         responses, _ = self.native_responses([self.issue])
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
-        responses[json.dumps(argv)].update(exit=1, stdout="")
+        responses[json.dumps(LIST)].update(exit=1, stdout="")
         result, packet, _ = self.native_collect(responses)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(s["kind"] == "jira_comments" for s in packet["sources"]))
@@ -755,7 +756,7 @@ class PacketCase(unittest.TestCase):
         self.assertFalse(self.log.exists(), "Import-only collection called authenticated clients")
         report = triage.check(destination)
         self.assertTrue(report["valid"], report["errors"])
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         gaps = {g["source"] for g in packet["gaps"]} & {KEY + ":jira_issue", KEY + ":jira_comments"}
         return destination, [s for s in packet["sources"] if s["kind"] == "jira_comments"], gaps
 
@@ -806,7 +807,7 @@ class PacketCase(unittest.TestCase):
         destination, (source,), _ = self.offline_issue_import("incomplete-comments", sources)
         self.assertFalse(source["complete"])
         self.assertEqual(triage.read_source(destination / source["raw_path"], source), [later])
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         self.assertIn({"source": "comments", "reason": "source capture explicitly incomplete"}, packet["gaps"])
 
     def test_offline_same_key_on_two_sites_keeps_each_sites_comments_apart(self):
@@ -844,19 +845,16 @@ class PacketCase(unittest.TestCase):
     def test_complete_empty_embedded_comments_need_no_fallback(self):
         self.issue["fields"]["comment"] = {"startAt": 0, "maxResults": 20, "total": 0, "comments": []}
         responses, _ = self.native_responses([self.issue])
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
-        del responses[json.dumps(argv)]
+        del responses[json.dumps(LIST)]
         result, packet, destination = self.native_collect(responses)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        source = next(s for s in packet["sources"] if s["kind"] == "jira_comments")
+        source = of_kind(packet, "jira_comments")
         self.assertEqual(triage.rows(triage.read_source(destination / source["raw_path"], source), "jira_comments"), [])
 
     def test_failed_issue_capture_does_not_prevent_honest_comment_fallback(self):
         responses, _ = self.native_responses([self.issue])
-        view = ["acli", "jira", "workitem", "view", KEY, "--fields", "*all", "--json"]
-        comments = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
-        responses[json.dumps(view)].update(exit=1, stdout="")
-        responses[json.dumps(comments)]["stdout"] = json.dumps(self.embedded_comments())
+        responses[json.dumps(VIEW)].update(exit=1, stdout="")
+        responses[json.dumps(LIST)]["stdout"] = json.dumps(self.embedded_comments())
         result, packet, _ = self.native_collect(responses)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(s["kind"] == "jira_issue" for s in packet["sources"]))
@@ -865,31 +863,29 @@ class PacketCase(unittest.TestCase):
 
     def test_comment_last_page_is_retained(self):
         responses, _ = self.native_responses([self.issue])
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         owner_report = {"id": "900", "body": document("Owner confirms unmet acceptance."),
                         "author": {"accountId": "synthetic-owner"}}
-        responses[json.dumps(argv)]["stdout"] = json.dumps([[{"id": "1", "body": document("Early note."),
+        responses[json.dumps(LIST)]["stdout"] = json.dumps([[{"id": "1", "body": document("Early note."),
                                                             "author": {"accountId": "synthetic-user"}}], [owner_report]])
         result, packet, destination = self.native_collect(responses)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        source = next(source for source in packet["sources"] if source["kind"] == "jira_comments")
+        source = of_kind(packet, "jira_comments")
         raw = json.loads((destination / source["raw_path"]).read_text())
         self.assertIn(owner_report, triage.rows(raw, "jira_comments"))
 
     def test_concatenated_native_comment_objects_require_real_terminal_page(self):
         responses, _ = self.native_responses([self.issue])
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         report = {"id": "900", "body": document("Owner confirms outstanding acceptance."),
                   "author": {"accountId": "synthetic-owner"}}
         pages = [{"comments": [report], "startAt": 0, "maxResults": 50, "total": 1, "isLast": False},
                  {"comments": [], "startAt": 50, "maxResults": 50, "total": 1, "isLast": True}]
-        responses[json.dumps(argv)]["stdout"] = "\r\n".join(json.dumps(page) for page in pages) + "\r\n"
+        responses[json.dumps(LIST)]["stdout"] = "\r\n".join(json.dumps(page) for page in pages) + "\r\n"
         result, packet, destination = self.native_collect(responses)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        source = next(source for source in packet["sources"] if source["kind"] == "jira_comments")
+        source = of_kind(packet, "jira_comments")
         self.assertTrue(source["complete"])
         self.assertTrue(source["pagination"]["terminated"])
-        self.assertEqual((destination / source["raw_path"]).read_bytes(), responses[json.dumps(argv)]["stdout"].encode())
+        self.assertEqual((destination / source["raw_path"]).read_bytes(), responses[json.dumps(LIST)]["stdout"].encode())
         self.assertIn(report, triage.rows(pages, "jira_comments"))
 
     def test_concatenated_comment_objects_reject_offsets_missing_end_and_bad_counts(self):
@@ -901,11 +897,10 @@ class PacketCase(unittest.TestCase):
                  [first, {**final, "isLast": False}], [first],
                  [{**first, "total": 2}, {**final, "total": 2}],
                  [{**first, "total": 2}, {**final, "total": 2, "comments": [report]}])
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         for index, pages in enumerate(cases):
             with self.subTest(pages=pages):
                 responses, _ = self.native_responses([self.issue])
-                responses[json.dumps(argv)]["stdout"] = "\n".join(json.dumps(page) for page in pages)
+                responses[json.dumps(LIST)]["stdout"] = "\n".join(json.dumps(page) for page in pages)
                 result, packet, _ = self.native_collect(responses, self.root / ("bad-pages-" + str(index)))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertTrue(any("jira_comments" in gap["source"] for gap in packet["gaps"]))
@@ -920,7 +915,7 @@ class PacketCase(unittest.TestCase):
             with self.subTest(comment=comment):
                 self.comments["comments"] = [comment]
                 self.comments["total"] = 1
-                next(source for source in self.packet["sources"] if source["id"] == "comments")["fidelity"] = "native"
+                self.saved("comments")["fidelity"] = "native"
                 self.update_source("comments", self.comments)
                 self.review_and_refresh()
                 self.assertIn("audited operation requires complete native comment ADF/authors/visibility, not rendered CLI projection",
@@ -928,17 +923,16 @@ class PacketCase(unittest.TestCase):
 
     def test_rendered_cli_comment_stream_is_retained_as_provisional_evidence(self):
         responses, _ = self.native_responses([self.issue])
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         pages = [{"comments": [{"id": "900", "author": "synthetic-owner", "body": "Useful rendered owner report."}],
                   "startAt": 0, "maxResults": 50, "total": 1, "isLast": False},
                  {"comments": [], "startAt": 50, "maxResults": 50, "total": 1, "isLast": True}]
-        responses[json.dumps(argv)]["stdout"] = "\n".join(json.dumps(page) for page in pages)
+        responses[json.dumps(LIST)]["stdout"] = "\n".join(json.dumps(page) for page in pages)
         result, packet, destination = self.native_collect(responses)
         self.assertNotEqual(result.returncode, 0, "Rendered evidence must not be labeled native-ready")
-        source = next(source for source in packet["sources"] if source["kind"] == "jira_comments")
+        source = of_kind(packet, "jira_comments")
         self.assertTrue(source["complete"], "Native pagination can be complete while ADF fidelity is unavailable")
         self.assertEqual(source["fidelity"], "rendered")
-        self.assertEqual((destination / source["raw_path"]).read_text(), responses[json.dumps(argv)]["stdout"])
+        self.assertEqual((destination / source["raw_path"]).read_text(), responses[json.dumps(LIST)]["stdout"])
         self.assertTrue(any(gap["source"] == source["id"] for gap in packet["gaps"]))
 
     def test_malformed_query_output_is_saved_as_incomplete_coverage(self):
@@ -959,8 +953,7 @@ class PacketCase(unittest.TestCase):
 
     def test_cli_and_connector_account_mismatch_stays_provisional(self):
         responses, _ = self.native_responses([])
-        auth = ["acli", "jira", "auth", "status"]
-        responses[json.dumps(auth)]["stdout"] = "Authenticated\nSite: " + SITE + "\nEmail: someoneelse@example.invalid\n"
+        responses[json.dumps(AUTH)]["stdout"] = "Authenticated\nSite: " + SITE + "\nEmail: someoneelse@example.invalid\n"
         result, packet, _ = self.native_collect(responses)
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(packet["gaps"])
@@ -989,7 +982,7 @@ class PacketCase(unittest.TestCase):
         result = self.invoke("collect", "--imports", self.import_manifest(), "--issue", KEY,
                              "--run-dir", destination)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         self.assertEqual(packet["identities"]["jira"]["account_id"], "synthetic-user")
         captures = [s for s in packet["sources"] if s["kind"] in
                     {"jira_inventory", "jira_context", "jira_issue", "jira_comments"}]
@@ -1021,14 +1014,14 @@ class PacketCase(unittest.TestCase):
         result = self.invoke("collect", "--offline", "--imports", manifest, "--run-dir", destination,
                              "--root", checkout)
         self.assertTrue((destination / "packet.json").exists(), result.stdout + result.stderr)
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         self.assertEqual([entry["path"] for entry in packet["local"] if "path" in entry], [str(checkout)])
         saved_remote = next(entry["remotes"] for entry in packet["local"] if "path" in entry)
         self.assertIn("ssh://example.invalid:2222/example/demo.git", saved_remote)
         self.assertNotIn("fake-secret", saved_remote)
         self.assertNotIn("fake-token", saved_remote)
         self.assertEqual((gitfile.read_bytes(), dirty.read_bytes()), original)
-        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        calls = self.calls()
         self.assertEqual(len(calls), 4)
         self.assertTrue(all(call[:3] == ["git", "-C", str(checkout)] for call in calls))
 
@@ -1062,7 +1055,7 @@ class PacketCase(unittest.TestCase):
             destination = self.root / ("offline-pr-" + case)
             result = self.invoke("collect", "--offline", "--imports", self.import_manifest(),
                                  "--run-dir", destination, "--pr", requested)
-            packet = json.loads((destination / "packet.json").read_text())
+            packet = packet_in(destination)
             self.assertEqual(result.returncode, 0 if case == "complete" else 2, result.stdout + result.stderr)
             self.assertEqual(bool(packet["gaps"]), case != "complete")
         self.assertFalse(self.log.exists())
@@ -1093,15 +1086,15 @@ class PacketCase(unittest.TestCase):
         destination = self.root / "native-fallback"
         result = self.invoke("collect", "--imports", manifest, "--run-dir", destination)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         self.assertEqual([i["key"] for i in packet["inventory"]], [KEY])
         self.assertFalse(packet["gaps"])
         for identifier in ("inventory", "jira-reporter", "issue", "comments"):
             self.assertTrue(next(s for s in packet["sources"] if s["id"] == identifier)["complete"])
         self.assertEqual({path: path.read_bytes() for path in original}, original)
-        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        calls = self.calls()
         self.assertIn(search, calls)
-        self.assertIn(["acli", "jira", "workitem", "view", KEY, "--fields", "*all", "--json"], calls)
+        self.assertIn(VIEW, calls)
 
     def test_failed_native_fallback_retains_incomplete_import(self):
         self.source("inventory", "jira_inventory", "assigned", [self.issue])
@@ -1114,7 +1107,7 @@ class PacketCase(unittest.TestCase):
         destination = self.root / "failed-native-fallback"
         result = self.invoke("collect", "--imports", self.import_manifest(), "--run-dir", destination)
         self.assertEqual(result.returncode, 2)
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         saved = next(s for s in packet["sources"] if s["id"] == "inventory")
         self.assertFalse(saved["complete"])
         self.assertEqual((destination / saved["raw_path"]).read_bytes(), original)
@@ -1123,7 +1116,7 @@ class PacketCase(unittest.TestCase):
 
     def test_native_git_fills_incomplete_role_and_keeps_complete_imported_roles(self):
         self.complete_discovery_imports()
-        next(s for s in self.packet["sources"] if s["id"] == "git-author").update(
+        self.saved("git-author").update(
             complete=False, pagination={"terminated": False})
         responses, _ = self.native_responses([])
         author_query = ["gh", "api", "--hostname", "github.com", "--method", "GET", "search/issues", "-f",
@@ -1134,16 +1127,16 @@ class PacketCase(unittest.TestCase):
         destination = self.root / "native-git-fallback"
         result = self.invoke("collect", "--imports", self.import_manifest(), "--run-dir", destination)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         author = next(s for s in packet["sources"] if s["id"] == "git-author")
         self.assertTrue(author["complete"])
         self.assertEqual(json.loads((destination / author["raw_path"]).read_text())[0]["id"], 42)
-        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        calls = self.calls()
         self.assertEqual([c for c in calls if "search/issues" in c], [author_query])
 
     def test_duplicate_incomplete_resource_alias_is_a_named_gap(self):
         self.complete_discovery_imports()
-        inventory = next(s for s in self.packet["sources"] if s["id"] == "inventory")
+        inventory = self.saved("inventory")
         inventory.update(complete=False, pagination={"terminated": False})
         alias = copy.deepcopy(inventory)
         alias["id"] = "inventory-alias"
@@ -1176,7 +1169,7 @@ class PacketCase(unittest.TestCase):
                 destination = self.root / ("pr-refresh-" + case)
                 result = self.invoke("collect", "--imports", manifest, "--run-dir", destination, "--pr", url)
                 self.assertEqual(result.returncode, 2, "PR enrichment remains an explicit gap")
-                packet = json.loads((destination / "packet.json").read_text())
+                packet = packet_in(destination)
                 selected = [s for s in packet["sources"] if s["kind"] == "git_pr" and s["resource"] == "example/demo#42"]
                 if case == "changed-head":
                     self.assertEqual(len(selected), 1)
@@ -1191,7 +1184,7 @@ class PacketCase(unittest.TestCase):
                 retained = next(s for s in packet["sources"] if s["id"] == "other-pr")
                 self.assertEqual((destination / retained["raw_path"]).read_bytes(), original[self.run / "raw/other-pr.json"])
                 self.assertEqual(retained["captured_at"], NOW)
-                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                calls = self.calls()
                 self.assertIn(native_pr, calls)
                 self.assertFalse(any("repos/example/demo/pulls/43" in call for call in calls))
         self.assertEqual({path: path.read_bytes() for path in original}, original)
@@ -1214,8 +1207,8 @@ class PacketCase(unittest.TestCase):
             destination = self.root / ("native-pr-identity-" + case)
             result = self.invoke("collect", "--imports", self.import_manifest(), "--run-dir", destination, "--pr", url)
             self.assertEqual(result.returncode, 2, "PR enrichment is intentionally incomplete")
-            packet = json.loads((destination / "packet.json").read_text())
-            pr = next(s for s in packet["sources"] if s["kind"] == "git_pr")
+            packet = packet_in(destination)
+            pr = of_kind(packet, "git_pr")
             self.assertTrue(pr["complete"])
             self.assertEqual(pr.get("identity_ref"), "git-identity" if case == "same-account" else None)
             if case != "same-account":
@@ -1248,7 +1241,7 @@ class PacketCase(unittest.TestCase):
         result = self.invoke("collect", "--offline", "--imports", self.import_manifest(), "--run-dir", destination,
                              "--root", main, "--root", linked, "--root", self.root / "missing-root")
         self.assertEqual(result.returncode, 2)
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         self.assertEqual([s["path"] for s in packet["local"] if "path" in s], [str(main), str(linked)])
         self.assertEqual(packet["leads"][0]["candidate_keys"], ["EXAMPLE-42"])
         self.assertTrue(any(g["source"] == "local:" + str(missing) for g in packet["gaps"]))
@@ -1256,15 +1249,7 @@ class PacketCase(unittest.TestCase):
         self.assertFalse(any("bare-repository" in g["source"] for g in packet["gaps"]))
 
     def test_separate_collectors_do_not_share_files_or_receipts(self):
-        self.source("inventory", "jira_inventory", "assigned", [])
-        for role in ("reporter", "watcher", "former-assignee"):
-            self.source("jira-" + role, "jira_context", role, [])
-        self.source("git-identity", "git_identity", "user", {"id": 77, "login": "synthetic-user"})
-        git_identity = self.packet["sources"][-1]
-        git_identity.update(service="git", site="github.com", identity_ref="git-identity")
-        for role in ("author", "assignee", "review-requested", "involves"):
-            self.source("git-" + role, "git_search", role, [])
-            self.packet["sources"][-1].update(service="git", site="github.com", identity_ref="git-identity")
+        self.complete_discovery_imports()
         manifest = self.import_manifest()
         destinations = [self.root / "concurrent one", self.root / "concurrent two"]
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -1272,7 +1257,7 @@ class PacketCase(unittest.TestCase):
                                                             "--run-dir", dest), destinations))
         for destination, result in zip(destinations, results):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            packet = json.loads((destination / "packet.json").read_text())
+            packet = packet_in(destination)
             self.assertEqual(packet["inventory"], [])
             self.assertEqual(packet["gaps"], [])
             self.assertTrue(all((destination / source["raw_path"]).is_file() for source in packet["sources"]))
@@ -1294,8 +1279,11 @@ class PacketCase(unittest.TestCase):
         self.packet["sources"].append(item)
         return payload
 
+    def saved(self, identifier):
+        return next(source for source in self.packet["sources"] if source["id"] == identifier)
+
     def update_source(self, identifier, payload):
-        item = next(source for source in self.packet["sources"] if source["id"] == identifier)
+        item = self.saved(identifier)
         write_json(self.run / item["raw_path"], payload)
         item["sha256"] = hashlib.sha256((self.run / item["raw_path"]).read_bytes()).hexdigest()
         item["fingerprint"] = triage.source_fingerprint(payload, item)
@@ -1328,11 +1316,15 @@ class PacketCase(unittest.TestCase):
                  "decision_inputs": ["identity", "issue", "comments", "metadata"],
                  "preserved_fields": ["description", "customfield_keep"], "ready": ready,
                  "scope_hash": triage.canonical_hash(self.packet["scope"])}
-        draft["hash"] = triage.canonical_hash(draft)
         self.drafts = [draft]
         self.decisions[0].update(disposition="candidate", draft_ids=[draft["id"]])
-        self.review_and_refresh()
+        self.sign(draft)
         return draft
+
+    def sign(self, draft):
+        """Hash the draft as it now reads, and have it reviewed and refreshed again."""
+        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
+        self.review_and_refresh()
 
     def review_and_refresh(self):
         fingerprints = {source["id"]: source["fingerprint"] for source in self.packet["sources"]}
@@ -1369,8 +1361,7 @@ class PacketCase(unittest.TestCase):
         extra = ["artifact"] if anonymous else ["artifact-reader", "artifact"]
         draft["evidence"].extend(extra)
         draft["decision_inputs"].extend(extra)
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         return source, artifact
 
     def test_authenticated_artifact_reader_is_bound_to_supporting_evidence(self):
@@ -1379,19 +1370,15 @@ class PacketCase(unittest.TestCase):
 
     def test_artifact_import_preserves_native_payload_and_reader_capture(self):
         _, artifact = self.artifact_candidate()
-        self.source("inventory", "jira_inventory", "assigned", [self.issue])
-        for role in ("reporter", "watcher", "former-assignee"):
-            self.source("jira-" + role, "jira_context", role, [])
-        self.source("git-identity", "git_identity", "user", {"id": 77, "login": "synthetic-user"})
-        for role in ("author", "assignee", "review-requested", "involves"):
-            self.source("git-" + role, "git_search", role, [])
+        self.complete_discovery_imports()
+        self.update_source("inventory", [self.issue])
         result, packet = self.offline_collect()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for identifier, expected in (("artifact", artifact), ("artifact-reader", "system:serviceaccount:synthetic:read-only")):
             source = next(source for source in packet["sources"] if source["id"] == identifier)
             actual = json.loads((self.root / "collected" / source["raw_path"]).read_text())
             self.assertEqual(actual, expected)
-            original = next(source for source in self.packet["sources"] if source["id"] == identifier)
+            original = self.saved(identifier)
             self.assertEqual((self.root / "collected" / source["raw_path"]).read_bytes(),
                              (self.run / original["raw_path"]).read_bytes())
 
@@ -1437,7 +1424,7 @@ class PacketCase(unittest.TestCase):
         result = self.invoke("collect", "--offline", "--imports", self.import_manifest(),
                              "--run-dir", destination, "--issue", KEY, "--issue", KEY)
         self.assertEqual(result.returncode, 2)  # Missing global discovery remains a named gap.
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         self.assertEqual(packet["scope"]["triage_keys"], [KEY])
         self.assertEqual(packet["scope"]["selected_context_keys"], [])
         self.assertEqual([row["key"] for row in packet["inventory"]], [KEY])
@@ -1515,8 +1502,7 @@ class PacketCase(unittest.TestCase):
         self.packet["refresh"]["fingerprints"].pop("child", None)
         self.assertIn("candidate decision evidence missing from decision inputs", self.check(False)["errors"])
         draft["decision_inputs"].append("child")
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.assertEqual(self.check()["audited_drafts"], ["draft-1"])
         child["fields"]["status"] = {"id": "3", "statusCategory": {"key": "indeterminate"}}
         self.update_source("child", child)
@@ -1711,7 +1697,7 @@ class PacketCase(unittest.TestCase):
 
     def test_incomplete_comments_cannot_support_an_audited_operation(self):
         self.candidate()
-        next(source for source in self.packet["sources"] if source["id"] == "comments")["complete"] = False
+        self.saved("comments")["complete"] = False
         self.check(False)
 
     def test_missing_edit_metadata_allows_only_provisional_draft(self):
@@ -1755,12 +1741,10 @@ class PacketCase(unittest.TestCase):
         draft["adf_changes"] = {"description": [{"op": "replace", "path": ["content", 0, "content", 0, "text"],
                                                  "old": "Keep this supported scope.",
                                                  "value": "Keep the corrected supported scope."}]}
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.check()
         edited["content"][1]["content"][0]["attrs"]["url"] = "https://wrong.invalid/a"
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.check(False)
 
     def test_declared_text_change_cannot_also_change_unrelated_text_or_opaque_attrs(self):
@@ -1774,16 +1758,14 @@ class PacketCase(unittest.TestCase):
         draft["preserved_fields"] = ["customfield_keep"]
         draft["adf_changes"] = {"description": [{"op": "replace", "path": ["content", 0, "content", 0, "text"],
                                                  "old": "Keep this supported scope.", "value": "Corrected scope."}]}
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.check()
         for index, change in ((1, paragraph("Removed the unrelated commitment.")),
                               (2, {"type": "futureNode", "attrs": {"opaque": "changed"}})):
             with self.subTest(node=index):
                 original = edited["content"][index]
                 edited["content"][index] = change
-                draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-                self.review_and_refresh()
+                self.sign(draft)
                 self.check(False)
                 edited["content"][index] = original
 
@@ -1814,8 +1796,7 @@ class PacketCase(unittest.TestCase):
                     draft = self.candidate(request={"fields": {"description": edited}})
                     draft["preserved_fields"] = ["customfield_keep"]
                     draft["adf_changes"] = {"description": [patch]}
-                    draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-                    self.review_and_refresh()
+                    self.sign(draft)
                     result = self.check(False)
                     self.assertIn("ADF patch path must traverse only content children with nonnegative integer indices",
                                   result["errors"])
@@ -1833,8 +1814,7 @@ class PacketCase(unittest.TestCase):
                 draft["adf_changes"] = {"description": [{"op": "replace",
                     "path": ["content", index, "content", 0, "text"],
                     "old": "Second paragraph.", "value": "Corrected paragraph."}]}
-                draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-                self.review_and_refresh()
+                self.sign(draft)
                 self.check(False)
 
     def test_nested_adf_append_preserves_unknown_nodes_and_attributes(self):
@@ -1849,8 +1829,7 @@ class PacketCase(unittest.TestCase):
         draft["preserved_fields"] = ["customfield_keep"]
         draft["adf_changes"] = {"description": [{"op": "append", "path": ["content", 1, "content"],
                                                  "value": added}]}
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.check()
 
     def test_private_comment_visibility_requires_native_policy(self):
@@ -1903,8 +1882,7 @@ class PacketCase(unittest.TestCase):
         draft = self.candidate("comment", {"body": body})
         self.check()
         body["content"].append("not-an-ADF-node")
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.check(False)
 
     def test_a_draft_without_edit_metadata_stays_provisional(self):
@@ -1943,8 +1921,7 @@ class PacketCase(unittest.TestCase):
                 new = {"version": 1, "type": "doc", "content": [node]}
                 draft = self.candidate(request={"fields": {field: new}})
                 draft["adf_changes"] = {field: [{"op": "append", "path": ["content"], "value": node}]}
-                draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-                self.review_and_refresh()
+                self.sign(draft)
                 self.check()
 
     def test_existing_pr_link_is_not_appended_again_to_custom_field(self):
@@ -1961,8 +1938,7 @@ class PacketCase(unittest.TestCase):
         new = {"version": 1, "type": "doc", "content": [node, copy.deepcopy(node)]}
         draft = self.candidate(request={"fields": {field: new}})
         draft["adf_changes"] = {field: [{"op": "append", "path": ["content"], "value": node}]}
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.check(False)
 
     def test_description_link_append_requires_a_missing_link(self):
@@ -1979,8 +1955,7 @@ class PacketCase(unittest.TestCase):
                 draft = self.candidate(request={"fields": {"description": new}})
                 draft["preserved_fields"] = ["customfield_keep"]
                 draft["adf_changes"] = {"description": [{"op": "append", "path": ["content"], "value": node}]}
-                draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-                self.review_and_refresh()
+                self.sign(draft)
                 result = self.check(valid)
                 if not valid:
                     self.assertIn("existing content link appended again", result["errors"])
@@ -1994,8 +1969,7 @@ class PacketCase(unittest.TestCase):
         node = paragraph("A number field is not a native PR link document.")
         draft = self.candidate(request={"fields": {field: {"version": 1, "type": "doc", "content": [node]}}})
         draft["adf_changes"] = {field: [{"op": "append", "path": ["content"], "value": node}]}
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.check(False)
 
     def test_bogus_writer_command_never_falls_through_to_service(self):
@@ -2022,8 +1996,7 @@ class PacketCase(unittest.TestCase):
         draft = self.candidate()
         draft["evidence"].append("pr")
         draft["decision_inputs"].extend(["git-identity", "pr"])
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.check()
         pr.update(number=43, html_url="https://github.com/elsewhere/other/pull/43")
         self.update_source("pr", pr)
@@ -2039,7 +2012,7 @@ class PacketCase(unittest.TestCase):
         self.stub_clients(responses)
         destination = self.root / "pr-case"
         self.invoke("collect", "--pr", "https://github.com/Example/Demo/pull/42", "--run-dir", destination)
-        packet = json.loads((destination / "packet.json").read_text())
+        packet = packet_in(destination)
         self.assertEqual([s["resource"] for s in packet["sources"] if s["kind"] == "git_pr"], ["example/demo#42"])
         self.assertTrue(triage.check(destination)["valid"])
 
@@ -2067,14 +2040,14 @@ class PacketCase(unittest.TestCase):
                 self.invoke("collect", "--imports", self.import_manifest(), "--run-dir", destination,
                             "--pr", url, "--pr", url.lower())
                 self.log.unlink()
-                packet = json.loads((destination / "packet.json").read_text())
+                packet = packet_in(destination)
                 (selected,) = [s for s in packet["sources"] if s["kind"] == "git_pr"]
                 self.assertEqual(selected["resource"], "example/demo#42")
                 self.assertEqual(json.loads((destination / selected["raw_path"]).read_text())["head"]["sha"], "fresh-head")
                 self.assertTrue(triage.check(destination)["valid"])
 
     def test_packet_raw_path_must_stay_inside_packet(self):
-        source = next(item for item in self.packet["sources"] if item["id"] == "issue")
+        source = self.saved("issue")
         outside = self.root / "outside.json"
         write_json(outside, self.issue)
         source["raw_path"] = "../outside.json"
@@ -2099,8 +2072,7 @@ class PacketCase(unittest.TestCase):
         draft = self.candidate()
         draft["decision_inputs"] = ["issue"]
         draft["evidence"] = ["issue"]
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.check(False)
 
     def test_readiness_change_after_review_invalidates_hash(self):
@@ -2114,7 +2086,7 @@ class PacketCase(unittest.TestCase):
 
     def test_same_key_from_another_site_cannot_supply_baseline(self):
         self.candidate()
-        next(source for source in self.packet["sources"] if source["id"] == "issue")["site"] = "https://other.invalid"
+        self.saved("issue")["site"] = "https://other.invalid"
         self.check(False)
 
     def test_audited_jira_sources_require_one_canonical_https_host(self):
@@ -2136,7 +2108,7 @@ class PacketCase(unittest.TestCase):
         self.candidate()
         for identifier in ("comments", "metadata"):
             with self.subTest(source=identifier):
-                source = next(item for item in self.packet["sources"] if item["id"] == identifier)
+                source = self.saved(identifier)
                 source["resource"] = "EXAMPLE-99"
                 self.check(False)
                 source["resource"] = KEY
@@ -2148,8 +2120,7 @@ class PacketCase(unittest.TestCase):
         pages = [{"comments": comments[:1], "startAt": 0, "maxResults": 2, "total": 3, "isLast": False},
                  {"comments": comments[1:], "startAt": 2, "maxResults": 2, "total": 3, "isLast": True}]
         responses, _ = self.native_responses([self.issue])
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
-        responses[json.dumps(argv)]["stdout"] = "\n".join(json.dumps(page) for page in pages)
+        responses[json.dumps(LIST)]["stdout"] = "\n".join(json.dumps(page) for page in pages)
         result, packet, _ = self.native_collect(responses)
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(any("jira_comments" in gap["source"] for gap in packet["gaps"]))
@@ -2159,11 +2130,10 @@ class PacketCase(unittest.TestCase):
         cases = ({"comments": [comment], "startAt": 0, "maxResults": 50, "isLast": True},
                  {"comments": [comment], "startAt": 50, "maxResults": 50, "isLast": True},
                  {"comments": [comment], "total": 1, "startAt": 50, "maxResults": 50, "isLast": True})
-        argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         for index, page in enumerate(cases):
             with self.subTest(page=page):
                 responses, _ = self.native_responses([self.issue])
-                responses[json.dumps(argv)]["stdout"] = json.dumps(page)
+                responses[json.dumps(LIST)]["stdout"] = json.dumps(page)
                 result, packet, _ = self.native_collect(responses, self.root / ("bad-singleton-" + str(index)))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertTrue(any("jira_comments" in gap["source"] for gap in packet["gaps"]))
@@ -2195,7 +2165,7 @@ class PacketCase(unittest.TestCase):
         self.check()
         transport = copy.deepcopy(self.issue)
         transport.update(self="https://new-gateway.invalid/issue/101", lastViewed="later transport metadata")
-        source = next(source for source in self.packet["sources"] if source["id"] == "issue")
+        source = self.saved("issue")
         raw = self.run / source["raw_path"]
         raw.write_text(json.dumps(transport, indent=4) + "\n", encoding="utf-8")
         source["sha256"] = hashlib.sha256(raw.read_bytes()).hexdigest()
@@ -2216,8 +2186,7 @@ class PacketCase(unittest.TestCase):
         draft = self.candidate()
         self.check()
         draft["decision_inputs"].remove("identity")
-        draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
-        self.review_and_refresh()
+        self.sign(draft)
         self.check(False)
 
     def test_reader_principal_change_invalidates_old_reviews_for_selected_context(self):
@@ -2232,7 +2201,7 @@ class PacketCase(unittest.TestCase):
     def test_changed_coverage_proof_invalidates_review_even_when_raw_content_matches(self):
         self.candidate()
         self.check()
-        source = next(source for source in self.packet["sources"] if source["id"] == "comments")
+        source = self.saved("comments")
         source["pagination"]["capture_method"] = "new-complete-native-capture"
         self.update_source("comments", self.comments)
         self.check(False)
@@ -2241,7 +2210,7 @@ class PacketCase(unittest.TestCase):
         self.packet["schema_version"] = True
         self.check(False)
         self.packet["schema_version"] = 1
-        source = next(source for source in self.packet["sources"] if source["id"] == "issue")
+        source = self.saved("issue")
         source["complete"] = "true"
         self.update_source("issue", self.issue)
         self.check(False)
