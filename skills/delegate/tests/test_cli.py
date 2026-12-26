@@ -51,6 +51,9 @@ _open_work_pool()
 NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
 b.USED_FILE = os.devnull  # never the owner's recorded figures
 b.RUNS_DIR = os.devnull  # nor this machine's run history
+_leases = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, _leases, True)
+cli.LEASES = os.path.join(_leases, "leases.json")  # nor the leases a session here holds right now
 b.unmade = lambda t: t == "codex:personal2"  # which optional homes exist is the machine's: here only claude's does
 cli.box_usable = lambda: True  # bubblewrap works here, whatever this machine has
 
