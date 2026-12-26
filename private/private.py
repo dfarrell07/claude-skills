@@ -361,15 +361,20 @@ def selection(folder):
     # Case counts even on a Mac, where git init turns that off: the disk and the copies on other computers go by it
     # Naming the repository keeps git from falling back to one further up when this .git is empty or broken
     out = git(*SAFE_GIT, '-c', 'core.ignorecase=false', f'--git-dir={gitdir}', f'--work-tree={folder}', 'ls-files',
-              '-z', '--cached', '--others', '--exclude-standard', cwd=folder, env={**os.environ, 'LC_ALL': 'C'})
+              '-z', '--stage', '--others', '--exclude-standard', cwd=folder, env={**os.environ, 'LC_ALL': 'C'})
     # git only warns about a directory or .gitignore that it cannot read, and goes on without it
     unread = [line for line in out.stderr.decode(errors='replace').splitlines()
               if 'could not open directory' in line or 'unable to access' in line]
     if unread:
         raise Refused(f'{folder}: git cannot list all of it: {describe(unread, 3)}')
     keep = set()
-    for path in os.fsdecode(out.stdout).split('\0')[:-1]:
+    for entry in os.fsdecode(out.stdout).split('\0')[:-1]:
+        mode, path = re.fullmatch(r'(?:(\d{6}) [0-9a-f]{40} \d\t)?(.*)', entry, re.DOTALL).groups()
         path = composed(path.rstrip('/'))
+        inner = folder / path
+        if mode == '160000' and inner.is_dir() and not is_empty(inner) and not (inner / '.git').exists():
+            raise Refused(f'git has {inner} down as a submodule and does not list its files, so they would not be '
+                          f'sealed: run {shlex.join(["git", "-C", str(folder), "rm", "-f", "--cached", path])}')
         while path and path not in keep:
             keep.add(path)
             path = path.rpartition('/')[0]

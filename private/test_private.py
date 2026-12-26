@@ -718,6 +718,23 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
         self.assertEqual((self.store['b'] / 'scan.pdf').read_text(), 'scan\n')
 
+    def test_files_where_git_recorded_a_submodule_are_never_left_behind(self):
+        store, inner = self.store['a'], self.store['a'] / 'my proj'
+        git('init', '-q', cwd=store)
+        git('init', '-q', str(inner), cwd=store)
+        (inner / 'plan.md').write_text('plan\n')
+        git('add', '-A', cwd=inner)
+        git('commit', '-qm', 'plan', cwd=inner)
+        git('add', '-A', cwd=store)
+        self.assertIn('is a nested git repository', self.refused('a', 'sync', 'demo'))
+        shutil.rmtree(inner / '.git')  # git still has the folder down as a submodule, and lists nothing in it
+        message = self.refused('a', 'sync', 'demo')
+        self.assertIn(f"git has {inner} down as a submodule", message)
+        self.assertEqual(run('sh', '-c', message.partition('sealed: run ')[2]).returncode, 0)
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        self.assertEqual((self.store['b'] / 'my proj' / 'plan.md').read_text(), 'plan\n')
+
     def test_another_repositorys_rules_never_decide_what_is_sealed(self):
         # An empty .git (say a git init that was stopped) in a home directory kept in git, which ignores the data
         home, store = self.home['a'], self.store['a']
