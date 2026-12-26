@@ -69,7 +69,7 @@ Gather domain evidence only when the original task requires it; do not rerun eng
 
 Draft only a useful missing delta or correction. Check descriptions and link scope even when the open status is accurate.
 An automation placeholder alone does not establish ownership of unrelated scope text or justify deferring a known contradiction.
-Preserve existing acceptance checklists; reporter identity or old activity alone cannot justify a closure choice.
+Preserve existing acceptance checklists, even templated ones; reporter identity or old activity alone cannot justify a closure choice.
 Preserve native ADF, existing links, unknown nodes, marks and attributes; edit only
 existing text leaves or append native content nodes; hold unsupported structural rewrites. Recognize card links before calling a PR
 field empty. Write drafts in [the draft format](references/evidence.md#packet-and-authored-records). Use current native metadata for exact
