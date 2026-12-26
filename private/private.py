@@ -322,9 +322,14 @@ def selection(folder):
     if (gitdir / 'config').is_file():
         extensions = git('config', '--file', str(gitdir / 'config'), '--get-regexp', r'^extensions\.(objectformat|'
                          r'refstorage)$', ok=(0, 1)).stdout.decode().lower()
+    # A split index names the sharedindex file it needs; git keeps unused ones too. The last 20 bytes, its checksum,
+    # can equal an unused one's name
+    index = (gitdir / 'index').read_bytes()[:-20].hex() if (gitdir / 'index').is_file() else ''
     odd = [what for what, found in (
         ('reftable refs', (gitdir / 'reftable').exists() or 'reftable' in extensions),
         ('SHA-256 objects', 'sha256' in extensions),
+        ('a split index (undo it with git update-index --no-split-index)',
+         any(shared.name.partition('.')[2] in index for shared in gitdir.glob('sharedindex.*'))),
         ('a shallow history', (gitdir / 'shallow').exists()),
         ('borrowed objects (alternates)', (gitdir / 'objects' / 'info' / 'alternates').exists())) if found]
     if odd:
@@ -625,6 +630,10 @@ def _seal(name, folder=None, force=False, identity=None):
     if current is not None and not force:
         check_header(name, current, recipients)
     data, manifest = pack(folder)
+    try:
+        verify_tar(data)
+    except Refused as error:
+        raise Refused(f'{folder} cannot be sealed, as no computer could open it: {error}. Rename or move it out')
     cipher = encrypt(data, recipients)
     blob = git('hash-object', '--stdin', data=cipher).stdout.decode().strip()
     save_state(name, sha256(cipher), folder, manifest, pushing=blob)
