@@ -990,7 +990,7 @@ def collect(target, now):
 # Org-billed accounts report no usage, so the owner records it (`delegate used`): percent of the month's budget (or the
 # week's allowance) used.
 RECORDED_FRESH_H = knob("RECORDED_FRESH_H", 36, 1, 168,
-    "a recorded weekly figure this young, if it shows the week under-used, makes the account ok to spend")
+    "a recorded figure this young that shows the week or month under-used makes the account ok to spend")
 RUN_COST_USD = knob("RUN_COST_USD", 0.75, 0.01, 50.0,
     "dollars a delegated work run counts against the shared budget until a new figure includes it")
 USED_FILE = ".local/state/delegate/used.json"

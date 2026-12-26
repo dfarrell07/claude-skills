@@ -1142,8 +1142,9 @@ def behind_note(now, group=None, floor=None, alone=True):
 
 
 def own_spare(now, group=None):
-    """A note for a panel when the calling Claude session's own pool is well ahead of pace: a built-in subagent on the
-    other Claude model then adds a reviewer from a pool that would otherwise lapse. None otherwise (and never for
+    """A note for a panel when a work account is behind pace (behind_note), or the calling Claude session's own pool has
+    spare (pace at or above SPARE_PACE, quota that would lapse unused): a built-in subagent on the other Claude model
+    then adds a reviewer from a pool that would otherwise lapse. None otherwise (and never for non-open content,
     another person's account or a stale reading)."""
     got = own_reading(now)
     if not got or group not in (None, "open"):
