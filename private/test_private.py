@@ -718,6 +718,36 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
         self.assertEqual((self.store['b'] / 'scan.pdf').read_text(), 'scan\n')
 
+    def test_another_repositorys_rules_never_decide_what_is_sealed(self):
+        # An empty .git (say a git init that was stopped) in a home directory kept in git, which ignores the data
+        home, store = self.home['a'], self.store['a']
+        git('init', '-q', cwd=home)
+        (home / '.gitignore').write_text('*\n')
+        self.ok('a', 'sync', 'demo')
+        (store / '.git').mkdir()
+        self.assertIn(f"git ls-files: fatal: not a git repository: '{store}/.git'", self.refused('a', 'sync', 'demo'))
+        shutil.rmtree(store / '.git')
+        # Run from a git hook of some repository, which sets these: that one is empty, the data's own tracks a.md
+        git('init', '-q', cwd=store)
+        (store / '.gitignore').write_text('a.md\n')
+        git('add', '-f', 'a.md', cwd=store)
+        for variable, value in (('GIT_DIR', home / '.git'), ('GIT_INDEX_FILE', home / '.git' / 'index')):
+            with self.subTest(variable=variable):
+                (store / 'edit.md').write_text(variable)
+                self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo', extra_env={variable: str(value)}))
+                self.ok('b', 'sync', 'demo')
+                self.assertTrue((self.store['b'] / 'a.md').exists())
+
+    def test_a_hooks_author_is_never_published(self):
+        # git sets these for a hook: the private repository's own identity, say a work address
+        mine = {f'GIT_{who}_{what}': 'private@example.test' for who in ('AUTHOR', 'COMMITTER')
+                for what in ('NAME', 'EMAIL')}
+        self.ok('a', 'sync', 'demo', extra_env={**mine, 'GIT_AUTHOR_DATE': '1000000000 +0900',
+                                                'GIT_CONFIG_PARAMETERS': "'user.email=private@example.test'"})
+        commit = git('--git-dir', str(self.tmp / 'remote.git'), 'cat-file', '-p', 'private-data', cwd=self.tmp)
+        self.assertEqual(commit.count('Test <test@example.test>'), 3, commit)
+        self.assertNotIn('+0900', commit)
+
     def test_only_what_git_cannot_read_stops_a_seal(self):
         git('init', '-q', cwd=self.store['a'])
         for n, (warning, stops) in enumerate((('some option is deprecated', False),
