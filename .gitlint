@@ -15,12 +15,6 @@ regex-style-search=true
 regex=^Signed-off-by: dependabot\[bot\](.*)
 ignore=all
 
-[ignore-by-author-name]
-# Ignore commits from automated Red Hat Konflux bot
-# These automated commits may not follow standard conventions
-regex=red-hat-konflux
-ignore=all
-
 [ignore-body-lines]
 # Allow long URLs in commit message bodies
 # URLs can't be line-wrapped and often exceed line limits

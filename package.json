@@ -3,9 +3,6 @@
   "version": "1.0.0",
   "description": "Claude Code marketplace with productivity skills",
   "private": true,
-  "scripts": {
-    "lint:markdown": "markdownlint-cli2 '**/*.md' '#node_modules'"
-  },
   "repository": {
     "type": "git",
     "url": "https://github.com/dfarrell07/claude-skills.git"
