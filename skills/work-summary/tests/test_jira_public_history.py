@@ -2,16 +2,10 @@
 
 import copy
 from datetime import datetime, timezone
-from email.message import Message
-from http.client import HTTPResponse
-import io
 from pathlib import Path
-import ssl
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
-from urllib.request import Request
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -60,7 +54,7 @@ class JiraPublicHistoryTest(unittest.TestCase):
             value = next(position)
             if isinstance(value, Exception):
                 raise value
-            return copy.deepcopy(value)
+            return copy.deepcopy(value), url
 
         jira['metadata']['public_history'] = ph.collect_public_history(jira, self.warnings.append, workers=1, reader=read)
         return jira
@@ -93,21 +87,6 @@ class JiraPublicHistoryTest(unittest.TestCase):
                 summary = ph.collect_public_history({'metadata': {'site': SITE}, 'issues': [ticket]}, self.warnings.append,
                                                     reader=lambda url: self.fail('no ID, no request'))
                 self.assertEqual(summary['status'], 'unavailable')
-
-    def test_reuse_keeps_records_reads_only_new_issues_and_rebuilds_totals(self):
-        jira = self.collect()
-        first = copy.deepcopy(jira['issues'][0]['public_history'])
-        jira['issues'].append(issue(2))
-        calls = []
-
-        def read(url):
-            calls.append(url)
-            return page([history(2)])
-
-        summary = ph.collect_public_history(jira, self.warnings.append, workers=1, reader=read, reuse=True)
-        self.assertEqual(calls, [changelog_url(2)])
-        self.assertEqual(jira['issues'][0]['public_history'], first)
-        self.assertEqual((summary['issues_attempted'], summary['issues_complete'], summary['history_rows']), (2, 2, 2))
 
     def test_pages_follow_offsets_until_the_last_page(self):
         jira = self.collect([page([history(1), history(2)], last=False, capacity=3),
@@ -180,7 +159,7 @@ class JiraPublicHistoryTest(unittest.TestCase):
                 value = answers[url]
                 if isinstance(value, Exception):
                     raise value
-                return value
+                return value, url
             jira = {'metadata': {'site': SITE}, 'issues': [issue(1), issue(2)]}
             return ph.collect_public_history(jira, self.warnings.append, workers=1, reader=read)
 
@@ -199,7 +178,7 @@ class JiraPublicHistoryTest(unittest.TestCase):
         for site in (None, 'Tenant.atlassian.net', 'not a host'):
             with self.subTest(site=site):
                 jira = {'metadata': {'site': site}, 'issues': [issue()]}
-                with patch.object(ph, 'read_json') as read:
+                with patch.object(ph, 'read_public') as read:
                     summary = ph.collect_public_history(jira, self.warnings.append)
                 read.assert_not_called()
                 self.assertEqual(summary['status'], 'unavailable')
@@ -216,9 +195,9 @@ class JiraPublicHistoryTest(unittest.TestCase):
 
     def test_shared_unreachable_transport_does_not_spend_one_timeout_per_issue(self):
         jira = {'metadata': {'site': SITE}, 'issues': [issue(number) for number in range(1, 11)]}
-        with patch.object(ph, 'read_json', side_effect=ph.PublicReadError('transport_error')) as read:
+        with patch.object(ph, 'read_public', side_effect=ph.PublicReadError('transport_error')) as read:
             summary = ph.collect_public_history(jira, self.warnings.append, workers=1)
-        self.assertEqual(read.call_count, 3)
+        self.assertEqual([call.kwargs for call in read.call_args_list], [{'timeout': 10}] * 3)
         self.assertEqual(summary['status'], 'unavailable')
         self.assertTrue(all(record['public_history']['status'] == 'failed' for record in jira['issues']))
         self.assertEqual(len(self.warnings), 1)
@@ -234,7 +213,7 @@ class JiraPublicHistoryTest(unittest.TestCase):
                     value = answers[len(calls) - 1]
                     if isinstance(value, Exception):
                         raise value
-                    return value
+                    return value, url
                 jira = {'metadata': {'site': SITE}, 'issues': [issue(number) for number in range(1, 6)]}
                 ph.collect_public_history(jira, self.warnings.append, workers=1, reader=read)
                 self.assertEqual(len(calls), 5)
@@ -283,83 +262,6 @@ class JiraPublicHistoryTest(unittest.TestCase):
         for value in jira['issues'][0]['public_history']['pages'][0]['values'][:2]:
             value['items'][0]['field'] = None
         self.assertEqual(self.events(jira), [])
-
-    def test_unsafe_redirects_never_change_origin_or_scheme(self):
-        handler = ph.SameOriginRedirect()
-        request = Request(BASE + '/rest/api/3/issue/1')
-        for target in ('http://' + SITE + '/x', 'https://foreign.test/x', 'https://user:secret@' + SITE + '/x',
-                       'https://user@' + SITE + '/x', 'https://:secret@' + SITE + '/x', BASE + '/x#part',
-                       BASE + ':8443/x'):
-            with self.subTest(target=target):
-                with self.assertRaises(ph.PublicReadError):
-                    handler.redirect_request(request, None, 302, '', {}, target)
-        for target in (BASE + '/x', BASE + ':443/x'):
-            with self.subTest(target=target):
-                self.assertEqual(handler.redirect_request(request, None, 302, '', {}, target).full_url, target)
-
-    def test_reader_is_anonymous_verified_tls_and_rejects_non_json(self):
-        class Response:
-            status = 200
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return None
-
-            def read(self, maximum):
-                return b'not json'
-
-        with patch.object(ph, 'build_opener') as build:
-            build.return_value.open.return_value = Response()
-            with self.assertRaises(ph.PublicReadError) as caught:
-                ph.read_json(changelog_url(1))
-            request = build.return_value.open.call_args.args[0]
-            self.assertEqual(request.get_method(), 'GET')
-            self.assertNotIn('Authorization', dict(request.header_items()))
-            self.assertNotIn('Cookie', dict(request.header_items()))
-            self.assertIsInstance(build.call_args.args[0], ph.SameOriginRedirect)
-            self.assertEqual(build.return_value.open.call_args.kwargs, {'timeout': 10})
-            context = build.call_args.args[1]._context
-            self.assertTrue(context.check_hostname)
-            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-        self.assertEqual((caught.exception.reason, caught.exception.status), ('invalid_json', 200))
-        for body, reason in ((b'[1]', 'invalid_json'), (b'{"a": "' + b'x' * 64 + b'"}', 'response_size_limit')):
-            with self.subTest(reason=reason), patch.object(ph, 'MAX_BODY', 32), \
-                    patch.object(ph, 'build_opener') as build:
-                Response.read = lambda self, maximum, body=body: body[:maximum]
-                build.return_value.open.return_value = Response()
-                with self.assertRaises(ph.PublicReadError) as caught:
-                    ph.read_json(changelog_url(1))
-                self.assertEqual(caught.exception.reason, reason)
-        with patch.object(ph, 'build_opener') as build:
-            build.return_value.open.side_effect = OSError('unreachable')
-            with self.assertRaises(ph.PublicReadError) as caught:
-                ph.read_json(changelog_url(1))
-        self.assertEqual((caught.exception.reason, caught.exception.status), ('transport_error', None))
-
-    def test_a_response_cut_short_is_one_failed_ticket(self):
-        class Connection:
-            def makefile(self, *args):
-                return io.BytesIO(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n{"startAt": 0')
-
-        cut = HTTPResponse(Connection())
-        cut.begin()
-        with patch.object(ph, 'build_opener') as build:
-            build.return_value.open.return_value = cut
-            with self.assertRaises(ph.PublicReadError) as caught:
-                ph.read_json(changelog_url(1))
-        self.assertEqual((caught.exception.reason, caught.exception.status), ('transport_error', 200))
-
-    def test_reader_http_error_keeps_status(self):
-        headers = Message()
-        headers['Content-Type'] = 'application/json'
-        error = HTTPError(changelog_url(1), 404, 'Missing', headers, io.BytesIO(b'{"error":"private"}'))
-        with patch.object(ph, 'build_opener') as build:
-            build.return_value.open.side_effect = error
-            with self.assertRaises(ph.PublicReadError) as caught:
-                ph.read_json(error.url)
-        self.assertEqual((caught.exception.reason, caught.exception.status), ('http_error', 404))
 
 
 if __name__ == '__main__':

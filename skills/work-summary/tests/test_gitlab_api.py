@@ -2,18 +2,17 @@
 
 from contextlib import redirect_stderr
 import copy
-from http.client import IncompleteRead
 import io
 from pathlib import Path
 import sys
 import time
 import unittest
 from unittest.mock import patch
-from urllib.error import URLError
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import gitlab_api as api  # noqa: E402
+from public_http import PublicReadError  # noqa: E402
 
 HOST = 'gitlab.example.test'
 WEB = 'https://' + HOST + '/group/project/-/merge_requests/7'
@@ -28,8 +27,8 @@ def mr(number=7, repo='group/project', user=41, email='own@example.test'):
             'author': {'id': user, 'username': 'someone', 'public_email': email}}
 
 
-def response(url, source, status=200, redirects=None):
-    return {'url': url, 'source': copy.deepcopy(source), 'status': status, 'redirects': redirects or []}
+def response(url, source, answered_by=None):
+    return copy.deepcopy(source), answered_by or url
 
 
 class GitLabApiTest(unittest.TestCase):
@@ -76,14 +75,14 @@ class GitLabApiTest(unittest.TestCase):
     def test_a_failed_identity_lookup_makes_the_read_partial(self):
         def read(url):
             if url.endswith('/users/41'):
-                raise URLError('timed out')
+                raise PublicReadError('transport_error')
             return response(url, mr(email=None))
         result, calls, warnings = self.collect(read)
         self.assertEqual(calls, [DETAIL, f'https://{HOST}/api/v4/users/41'])
         self.assertEqual([item['url'] for item in result['items']], [WEB])
         self.assertEqual(result['metadata']['identities'], [])
         self.assertEqual(result['metadata']['failures'],
-                         [{'url': f'https://{HOST}/api/v4/users/41', 'reason': 'URLError'}])
+                         [{'url': f'https://{HOST}/api/v4/users/41', 'reason': 'transport_error'}])
         self.assertEqual(result['metadata']['status'], 'partial')
         self.assertTrue(warnings)
 
@@ -111,7 +110,7 @@ class GitLabApiTest(unittest.TestCase):
 
     def test_unreachable_host_is_read_once(self):
         def unreachable(url):
-            raise URLError('timed out')
+            raise PublicReadError('transport_error')
         other = 'https://' + HOST + '/group/project/-/merge_requests/8'
         result, calls, warnings = self.collect(unreachable, urls=(WEB, other))
         self.assertEqual(len(calls), 1)
@@ -127,20 +126,20 @@ class GitLabApiTest(unittest.TestCase):
                     patch.object(api, 'getproxies', return_value=proxies), \
                     patch.object(api, 'proxy_bypass', return_value=bypassed), \
                     patch.object(api, 'resolve') as resolve, \
-                    patch.object(api, 'public_get', side_effect=lambda url: response(url, mr())):
+                    patch.object(api, 'read_public', side_effect=lambda url: response(url, mr())):
                 result = api.collect_gitlab([WEB], self.fail)
                 self.assertEqual(resolve.call_count, looked_up)
                 self.assertEqual([item['url'] for item in result['items']], [WEB])
 
     def test_a_name_no_host_can_have_fails_quietly(self):
-        with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(URLError):
+        with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(PublicReadError):
             api.resolve('a' * 64 + '.example.test')
         self.assertEqual(stderr.getvalue(), '')
 
     def test_stalled_name_lookup_is_bounded(self):
         started = time.monotonic()
         with patch.object(api.socket, 'getaddrinfo', side_effect=lambda *args: time.sleep(3)):
-            with self.assertRaises(URLError):
+            with self.assertRaises(PublicReadError):
                 api.resolve(HOST, timeout=0.2)
         self.assertLess(time.monotonic() - started, 2)
 
@@ -148,7 +147,9 @@ class GitLabApiTest(unittest.TestCase):
         other = 'https://' + HOST + '/group/project/-/merge_requests/8'
 
         def read(url):
-            return response(url, None, status=404) if url == DETAIL else response(url, mr(8))
+            if url == DETAIL:
+                raise PublicReadError('http_error', 404)
+            return response(url, mr(8))
         result, _, _ = self.collect(read, urls=(WEB, other))
         self.assertEqual([item['number'] for item in result['items']], [8])
         self.assertEqual(result['metadata']['failures'][0]['reason'], 'http_404')
@@ -158,18 +159,18 @@ class GitLabApiTest(unittest.TestCase):
 
         def read(url):
             if url == DETAIL:
-                raise IncompleteRead(b'{"id"')
+                raise PublicReadError('transport_error', 200)
             return response(url, mr(8))
         result, _, _ = self.collect(read, urls=(WEB, other))
         self.assertEqual([item['number'] for item in result['items']], [8])
-        self.assertEqual(result['metadata']['failures'], [{'url': WEB, 'reason': 'IncompleteRead'}])
+        self.assertEqual(result['metadata']['failures'], [{'url': WEB, 'reason': 'transport_error'}])
         self.assertEqual(result['metadata']['status'], 'partial')
 
     def test_project_rename_needs_a_redirect_and_identity_must_match(self):
         renamed = mr(repo='group/renamed')
         result, _, _ = self.collect(lambda url: response(url, renamed))
         self.assertEqual(result['items'], [])
-        result, _, _ = self.collect(lambda url: response(url, renamed, redirects=[{'url': DETAIL}]))
+        result, _, _ = self.collect(lambda url: response(url, renamed, answered_by=DETAIL.replace('project', 'renamed')))
         self.assertEqual(result['items'][0]['repo'], 'group/renamed')
         result, _, _ = self.collect(lambda url: response(url, mr(number=9)))
         self.assertEqual(result['items'], [])

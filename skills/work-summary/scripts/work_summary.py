@@ -109,19 +109,15 @@ def collect(days_text, roots, now=None, *, since=None, until=None):
                           'issues': [], 'activity': []})
 
     progress(f"Jira: {len(jira.get('issues', []))} tickets; following links between tickets, PRs and MRs")
-    history_warnings = set()
 
     def read_history(tickets):
-        def once(message):
+        def gap(message):
             if jira['metadata']['status'] == 'ok':
                 jira['metadata']['status'] = 'partial'
-            if message not in history_warnings:
-                history_warnings.add(message)
-                warn(message)
+            warn(message)
         # Only active tickets: all-time role inventories are context, and private tickets
         # are never publicly readable.
-        jira['metadata']['public_history'] = collect_public_history(
-            {'metadata': jira['metadata'], 'issues': tickets}, once, reuse=True)
+        jira['metadata']['public_history'] = collect_public_history({'metadata': jira['metadata'], 'issues': tickets}, gap)
 
     def no_references():
         # Expansion only adds counterparts and history; drop its partial results.

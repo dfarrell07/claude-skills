@@ -11,7 +11,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.error import URLError
 
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
@@ -20,7 +19,8 @@ import gitlab_api  # noqa: E402
 import work_summary as ws  # noqa: E402
 from work_links import associate_work  # noqa: E402
 from capabilities import empty_local  # noqa: E402
-from jira_public_history import PublicReadError, collect_public_history  # noqa: E402
+from jira_public_history import collect_public_history  # noqa: E402
+from public_http import PublicReadError  # noqa: E402
 
 
 class ConciseReportTest(unittest.TestCase):
@@ -41,7 +41,7 @@ class ConciseReportTest(unittest.TestCase):
             return {'startAt': 0, 'maxResults': 100, 'isLast': True, 'total': 1, 'values': [{
                         'id': '77', 'created': '2026-01-12T12:00:00Z',
                         'author': {'accountId': 'native-person'},
-                        'items': [{'field': 'status', 'fromString': 'New', 'toString': 'Active'}]}]}
+                        'items': [{'field': 'status', 'fromString': 'New', 'toString': 'Active'}]}]}, url
         jira['metadata']['public_history'] = ws.collect_public_history(jira, self.fail, reader=read)
         data['jira'] = jira
         ws.validate(data)
@@ -60,7 +60,7 @@ class ConciseReportTest(unittest.TestCase):
                   'author': {'id': 7, 'public_email': 'own@example.test', 'username': 'different-provider-name'},
                   'assignees': [], 'reviewers': []}
         def read(request):
-            return {'url': request, 'status': 200, 'source': copy.deepcopy(native), 'redirects': []}
+            return copy.deepcopy(native), request
         data['gitlab'] = ws.collect_gitlab([url], self.fail, verified_emails=['own@example.test'], read=read)
         ws.validate(data)
         self.assertIn('- Opened: Prepare catalog pipeline\n  - ' + url, ws.render(data))
@@ -604,10 +604,10 @@ class ConciseReportTest(unittest.TestCase):
                     'activity':[],'issues':[{'key':'ACM-1','url':'https://jira.example.test/browse/ACM-1','title':'T',
                                              'sensitive':False,'roles':['updated_by'],'source':{'key':'ACM-1','id':'1'}}]}
         for code,status in ((429,'partial'),(503,'partial'),(404,'ok')):
-            def read(tickets,warn,reuse,code=code):
+            def read(tickets,warn,code=code):
                 def reader(url):
                     raise PublicReadError('http_error',code)
-                return collect_public_history(tickets,warn,reader=reader,reuse=reuse)
+                return collect_public_history(tickets,warn,reader=reader)
             with self.subTest(code=code), patch.dict(os.environ,{'GH_HOST':'invalid@host'}), \
                  patch.object(ws,'collect_local_safely',return_value=(empty_local(),'ok',{'status':'ok'})), \
                  patch.object(ws,'collect_jira',return_value=jira()), \
@@ -625,7 +625,7 @@ class ConciseReportTest(unittest.TestCase):
              patch.object(ws,'collect_local_safely',return_value=(empty_local(),'ok',{'status':'ok'})), \
              patch.object(ws,'collect_jira',return_value=jira), \
              patch.object(gitlab_api,'getproxies',return_value={}), \
-             patch.object(gitlab_api,'resolve',side_effect=URLError('name lookup timed out')) as resolve, \
+             patch.object(gitlab_api,'resolve',side_effect=PublicReadError('name_lookup_failed')) as resolve, \
              patch('urllib.request.OpenerDirector.open',side_effect=AssertionError('unbounded read')):
             source=ws.collect('7',[])
         resolve.assert_called_once_with('gitlab.off.test')
