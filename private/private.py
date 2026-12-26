@@ -160,11 +160,14 @@ def head():
 
 def fetch():
     SEEN.clear()
-    git('fetch', '--quiet', '--no-tags', REMOTE, f'+refs/heads/{MAIN}:refs/remotes/{REMOTE}/{MAIN}')
     if git('ls-remote', '--exit-code', REMOTE, f'refs/heads/{BRANCH}', ok=(0, 2)).returncode == 2:
         git('update-ref', '-d', DATA)
-        return
-    git('fetch', '--quiet', '--no-tags', REMOTE, f'+refs/heads/{BRANCH}:{DATA}')
+    else:
+        git('fetch', '--quiet', '--no-tags', REMOTE, f'+refs/heads/{BRANCH}:{DATA}')
+    # The commit to build on is read before main is fetched, so it is never newer than the key list that is checked:
+    # a rekey it holds comes with that rekey's list, and one pushed or fetched later makes the push fail
+    head()
+    git('fetch', '--quiet', '--no-tags', REMOTE, f'+refs/heads/{MAIN}:refs/remotes/{REMOTE}/{MAIN}')
 
 
 def in_history(blob):

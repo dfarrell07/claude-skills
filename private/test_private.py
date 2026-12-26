@@ -697,6 +697,55 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('cannot decrypt', self.refused('a', 'verify', 'demo', key=1))
         self.assertIn('demo: up to date', self.ok('a', 'status'))
 
+    def test_a_rekey_during_a_fetch_never_leaves_the_dropped_key_in_use(self):
+        # b drops key 1 and rekeys between a's two fetches: a must not seal that new archive to its old list.
+        self.ok('a', 'sync', 'demo')
+        self.write_recipients(self.tmp / 'b', [self.keys[0], self.keys[2]])
+        git('commit', '-qam', 'swap', cwd=self.tmp / 'b')
+        (self.store['a'] / 'a.md').write_text('edited\n')
+        shim, real = self.tmp / 'shim', shutil.which('git')
+        shim.mkdir()
+        (shim / 'git').write_text(
+            f'#!/bin/sh\n{real} "$@"; status=$?\n'
+            f'case " $* " in *" fetch "*) if mkdir {self.tmp}/raced 2>/dev/null; then\n'
+            f'PATH={os.environ["PATH"]}; {real} -C {self.tmp}/b push -q origin HEAD:main\n'
+            f'{sys.executable} -I {self.tmp}/b/private/private.py rekey -i {self.keys[0]} >{self.tmp}/raced/log 2>&1\n'
+            'fi;; esac\nexit $status\n')
+        os.chmod(shim / 'git', 0o755)
+        result = self.tool('a', 'sync', 'demo', extra_env={'PATH': f'{shim}:{os.environ["PATH"]}'})
+        self.assertIn('resealed to 2 keys', (self.tmp / 'raced' / 'log').read_text())
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('differs from origin/main', result.stderr)
+        self.assertIn('cannot decrypt', self.refused('b', 'verify', 'demo', key=1))
+        git('pull', '-q', '--ff-only', 'origin', 'main', cwd=self.tmp / 'a')
+        self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo'))
+        self.assertIn('verified demo', self.ok('b', 'verify', 'demo', key=2))
+
+    def test_a_rekey_while_your_key_is_checked_never_leaves_the_dropped_key_in_use(self):
+        # b drops key 1 and rekeys, and something runs "git fetch" in a's clone, after a compared its key list with
+        # main's. Neither a new name nor --force looks at the pushed archive's own keys.
+        self.ok('a', 'sync', 'demo')
+        other = self.home['a'] / 'other'
+        other.mkdir()
+        (other / 'o.md').write_text('other\n')
+        shim = self.tmp / 'shim'
+        shim.mkdir()
+        for replacement, command in ((2, ('seal', 'other')), (1, ('seal', 'demo', '--force'))):
+            with self.subTest(command=command):
+                self.write_recipients(self.tmp / 'b', [self.keys[0], self.keys[replacement]])
+                git('commit', '-qam', 'swap', cwd=self.tmp / 'b')
+                (shim / 'age-keygen').write_text(
+                    f'#!/bin/sh\n(PATH={os.environ["PATH"]}; git -C {self.tmp}/b push -q origin HEAD:main; '
+                    f'{sys.executable} -I {self.tmp}/b/private/private.py rekey -i {self.keys[0]}; '
+                    f'git -C {self.tmp}/a fetch -q) >{self.tmp}/raced 2>&1\nexec {shutil.which("age-keygen")} "$@"\n')
+                os.chmod(shim / 'age-keygen', 0o755)
+                result = self.tool('a', *command, extra_env={'PATH': f'{shim}:{os.environ["PATH"]}'})
+                self.assertIn('demo: resealed to 2 keys', (self.tmp / 'raced').read_text())
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn('nothing changed; another computer may have pushed', result.stderr)
+                self.assertEqual(self.branch_files(), ['demo.tar.gz.age'])
+                git('pull', '-q', '--ff-only', 'origin', 'main', cwd=self.tmp / 'a')
+
     def test_rekey_leaves_archives_sealed_to_the_same_yubikeys(self):
         sys.path.insert(0, str(HERE))
         import contextlib
