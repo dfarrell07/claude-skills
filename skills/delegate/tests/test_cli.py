@@ -2688,7 +2688,8 @@ class Leases(unittest.TestCase):
     def setUp(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
-        for name, val in (("LEASES", os.path.join(d, "leases.json")), ("slot_held", lambda t, k=0: False),
+        for name, val in (("LEASES", os.path.join(d, "leases.json")), ("RUNS", os.path.join(d, "runs")),  # not the real pick lock
+                          ("slot_held", lambda t, k=0: False),
                           ("shared_ok", lambda t, now, *a, **k: (False, "shared: owner active"))):
             patcher = unittest.mock.patch.object(cli, name, val)
             patcher.start()
@@ -2724,6 +2725,23 @@ class Leases(unittest.TestCase):
                 unittest.mock.patch.object(cli, "slot_held", side_effect=lambda tt, k=0: k == 0):
             self.assertEqual(self.lease("acquire", t, "--ttl", "10")[0], 1)
         self.assertEqual(cli.leases_active(t), [], "the refused lease is not left behind")
+
+    def test_a_lease_waits_for_a_run_that_is_choosing_and_is_refused_when_the_choice_never_ends(self):
+        import threading
+        t = "claude:personal2"
+        choosing = cli.take_pool_lock()  # a `run` between its choice and its plan.json
+        done, got = threading.Event(), []
+        thread = threading.Thread(target=lambda: (got.append(self.lease("acquire", t, "--ttl", "5")), done.set()))
+        thread.start()
+        self.assertFalse(done.wait(0.4), "the lease must not count the account before that run has announced itself")
+        self.assertEqual(cli.leases_active(t), [])
+        choosing.close()
+        thread.join(5)
+        self.assertEqual(got[0][0], 0)
+        self.assertEqual(len(cli.leases_active(t)), 1)
+        with unittest.mock.patch.object(cli, "take_pool_lock", return_value=None):
+            self.assertEqual(self.lease("acquire", t, "--ttl", "5")[0], 1, "no lock: busy, never a lease taken blind")
+        self.assertEqual(len(cli.leases_active(t)), 1)
 
     def test_a_read_of_the_leases_waits_for_a_lease_being_taken(self):
         import threading

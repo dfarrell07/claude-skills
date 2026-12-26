@@ -2735,6 +2735,16 @@ def cmd_lease(argv):
         die(f"--ttl is 1 to {LEASE_MAX_MIN} minutes")
     if not b.available(target):
         die(f"{target}: not available on this machine")
+    pick = take_pool_lock()  # a `run` holds it from its choice to its plan.json: without it the lease can count that run too early
+    if pick is None:
+        print(f"busy: {target}: another choice of an account has held the pick lock too long", file=sys.stderr)
+        return 1
+    with pick:
+        return lease_acquire(target, ttl)
+
+
+def lease_acquire(target, ttl):
+    """Take one lease on `target` for `ttl` minutes if a slot is free (the caller holds the pick lock). -> exit code."""
     now = datetime.now(timezone.utc)
     allowed = 1  # more only in a lapse, while other holds are already there to be counted against its 5h room
     if holding(target):
