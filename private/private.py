@@ -933,11 +933,14 @@ def rekey(identity=None):
 
 def squash():
     fetch()
-    if not head():
+    old = head()
+    if not old:
         raise Refused(f'no {BRANCH} branch on {REMOTE}')
-    publish({}, f'private: squash to {", ".join(sorted(archives()))}', squash=True)
+    new = publish({}, f'private: squash to {", ".join(sorted(archives()))}', squash=True)
     print(f'{BRANCH} is now one commit, so new clones get no old versions. GitHub keeps unreachable objects '
-          f'until it collects them (GitHub Support can purge them), and existing clones and forks keep them.')
+          f'until it collects them (GitHub Support can purge them), and existing clones and forks keep them.\n'
+          f'This clone keeps them for about 30 days. To undo the squash until then:\n'
+          f'git -C {shlex.quote(str(HERE))} push --force-with-lease={BRANCH}:{new} {REMOTE} {old}:refs/heads/{BRANCH}')
 
 
 def check():

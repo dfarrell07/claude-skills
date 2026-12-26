@@ -135,6 +135,24 @@ things:
 It also prints the list's fingerprint, which is computed as in the Health
 repository. The note kept with the spare keys should match it.
 
+## Getting an older version back
+
+The data branch keeps every version of an archive until a `squash`. To look at
+one, run these from the top of this repository, with your own values for
+`NAME`, `COMMIT` and `OLD`, a new directory outside any git repository:
+
+```sh
+make private-status  # fetches the branch
+git log --date=iso origin/private-data -- NAME.tar.gz.age
+mkdir -m 700 OLD
+age-plugin-yubikey --identity >OLD/key.txt
+git show COMMIT:NAME.tar.gz.age >OLD/version.age
+age --decrypt -i OLD/key.txt OLD/version.age | tar -xzf - -C OLD
+```
+
+`OLD/data` then holds that version. Copy what you need into your data
+directory, delete `OLD` and `sync`.
+
 ## Keys
 
 In a fork, `recipients` still lists the upstream owner's keys, and an archive
@@ -168,7 +186,8 @@ and `rekey` refuse a `recipients` that differs from `origin/main`'s.
 If a key is lost or stolen, treat everything ever sealed to it as exposed if
 the key can be used: a touch-only key has no PIN, and a thief may know the
 PIN. Drop the key and rekey, then run `make private-squash`. Squash replaces
-the branch's history with one commit, so new clones get no old versions.
+the branch's history with one commit, so new clones get no old versions. It
+prints the command that undoes it, which works for about 30 days in that clone.
 GitHub keeps unreachable objects until it collects them (GitHub Support can
 purge them), and existing clones, forks and mirrors keep them for good.
 
