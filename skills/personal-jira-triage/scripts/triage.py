@@ -739,12 +739,7 @@ class Collector:
                     if (site, kind, key) not in held:
                         self.gap(key + ':' + kind, 'selected issue capture unavailable in offline imports')
 
-    def pr(self, url, host):
-        try:
-            resource = pr_resource(url, host)
-        except ValueError as e:
-            self.gap(url, e)
-            return
+    def pr(self, resource, host):
         repository, number = resource.split('#')
         try:
             data, raw = self.github(host, 'repos/' + repository + '/pulls/' + number)
@@ -1168,15 +1163,16 @@ def main(argv=None):
             print(json.dumps(report, indent=2))
             return 0 if report['valid'] else 2
         collector = Collector(args.run_dir, args.timeout)
+        prs = {}  # By case-folded name: GitHub ignores case.
+        for url in args.pr:
+            try:
+                resource = pr_resource(url, args.github_host)
+                prs.setdefault((args.github_host, resource.casefold()), resource)
+            except ValueError as e:
+                collector.gap(url, e)
         if args.imports:
-            fresh_pr_resources = set()
-            if not args.offline:
-                for url in args.pr:
-                    try:
-                        fresh_pr_resources.add((args.github_host, pr_resource(url, args.github_host).casefold()))
-                    except ValueError:
-                        pass  # pr() records the invalid explicit URL without discarding imports.
-            collector.imports(args.imports, args.issue if not args.offline else (), fresh_pr_resources)
+            fresh_issues, fresh_prs = ((), ()) if args.offline else (args.issue, prs)
+            collector.imports(args.imports, fresh_issues, fresh_prs)
         if not args.offline:
             collector.native_jira()
             collector.native_git(args.github_host)
@@ -1193,18 +1189,12 @@ def main(argv=None):
                 known.add(key)
         selected = explicit_keys or [i['key'] for i in collector.packet['inventory'] if i.get('active') and i.get('role') in {'assigned', 'specialist'}]
         collector.enrich(selected, args.offline)
-        if not args.offline:
-            for url in args.pr:
-                collector.pr(url, args.github_host)
-        else:
-            for url in args.pr:
-                try:
-                    resource = pr_resource(url, args.github_host)
-                    if not any(s['kind'] == 'git_pr' and s['site'] == args.github_host and s['resource'].casefold() == resource.casefold() and s['complete']
-                               for s in collector.packet['sources']):
-                        collector.gap(resource, 'selected PR complete capture unavailable in offline imports')
-                except ValueError as e:
-                    collector.gap(url, e)
+        imported = {(s['site'], s['resource'].casefold()) for s in collector.packet['sources'] if s['kind'] == 'git_pr' and s['complete']}
+        for name, resource in prs.items():
+            if not args.offline:
+                collector.pr(resource, args.github_host)
+            elif name not in imported:
+                collector.gap(resource, 'selected PR complete capture unavailable in offline imports')
         collector.local(args.root or [str(Path.cwd())], args.plan_root)
         if not collector.captured('jira_inventory'):
             collector.gap('jira_inventory', 'complete assigned inventory unavailable')
