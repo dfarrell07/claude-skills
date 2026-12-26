@@ -61,7 +61,7 @@ AGY_CLAUDE_TIER = {"top": "opus", "balanced": "sonnet", "cheap": "haiku"}
 CODEX_NAME = {"balanced": "sol", "cheap": "luna"}  # tier names; the top is the provider's own flagship
 def lapsing(target):
     """delegate-cli sets this only for a shared account whose week lapses (budget.shared_assess): no cap on its tier."""
-    return target in ("claude:personal2", "codex:personal2") and os.environ.get("DELEGATE_SHARED_LAPSE") == "1"
+    return os.environ.get("DELEGATE_SHARED_LAPSE") == "1" and budget.TARGETS[target].shared
 
 
 def cap_of(target):
