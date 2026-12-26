@@ -83,12 +83,15 @@ def parse_recipients(text, where):
     found = [l.strip() for l in text.splitlines()]
     found = [l for l in found if l and not l.startswith('#')]
     for r in found:
-        if not re.fullmatch(r'age1(yubikey1)?[' + BECH32 + r']{20,200}', r):
+        if not re.fullmatch(r'age1(yubikey1|pq1)?[' + BECH32 + r']{20,2000}', r):
             raise Refused(f'{where}: not an age recipient line: {r[:16]}...')
     if len(set(found)) != len(found):
         raise Refused(f'{where}: a recipient is listed twice')
     if len(found) < 2:
         raise Refused(f'{where}: list at least two keys, so losing one does not lose the data')
+    if len({r.startswith('age1pq1') for r in found}) == 2:
+        raise Refused(f'{where}: age never seals to post-quantum keys (age1pq1...) and others, such as YubiKeys, at '
+                      f'once: make a plain key with age-keygen -pq=false, or list only post-quantum keys')
     return found
 
 

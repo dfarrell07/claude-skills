@@ -54,7 +54,8 @@ class Lifecycle(unittest.TestCase):
 
     def keygen(self, name):
         key = self.tmp / name
-        run('age-keygen', '-o', str(key))
+        if run('age-keygen', '-pq=false', '-o', str(key)).returncode:  # age before 1.3 makes only plain keys
+            run('age-keygen', '-o', str(key))
         return key
 
     def pub(self, key):
@@ -761,6 +762,23 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('opened demo', self.ok('a', 'sync', 'demo', key=1))
         self.assertIn('kept at', self.ok('b', 'open', 'demo', '--force', key=1))
         self.assertIn('up to date', self.ok('b', 'sync', 'demo', key=None))  # no key needed when nothing changed
+
+    def test_post_quantum_keys_work_but_never_beside_others(self):
+        # What age-keygen makes by default since age 1.4
+        quantum = [self.tmp / f'quantum{n}' for n in range(2)]
+        if run('age-keygen', '-pq', '-o', str(quantum[0])).returncode:
+            self.skipTest('this age knows no post-quantum keys')
+        run('age-keygen', '-pq', '-o', str(quantum[1]))
+        self.ok('a', 'sync', 'demo')
+        self.push_recipients('a', [self.keys[0], quantum[0]])
+        self.assertIn('make a plain key with age-keygen -pq=false', self.refused('a', 'check'))
+        self.push_recipients('a', quantum)
+        self.assertIn('resealed to 2 keys', self.ok('a', 'rekey'))
+        self.keys += quantum
+        self.assertIn('verified demo', self.ok('a', 'verify', 'demo', key=4))
+        self.assertIn('cannot decrypt', self.refused('a', 'verify', 'demo', key=0))
+        self.store['a'].joinpath('a.md').write_text('newer\n')
+        self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo', key=3))
 
     def test_rekey_after_swapping_one_age_key_for_another(self):
         # Same number of keys, and a header does not name plain age keys: only resealing shuts the old one out.
