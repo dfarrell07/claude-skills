@@ -1498,14 +1498,14 @@ class Scenes(World):
 
     def waiting(self, secs, sleep=None, **kw):
         """`run --wait` with every sleep handed to `sleep` -> (exit code, targets, everything printed, seconds slept)."""
-        slept, clock, real = [], [0.0], time.monotonic
+        slept, clock, start = [], [0.0], time.monotonic()  # the fake clock moves only by what is slept
 
         def nap(s):
             slept.append(s)
             clock[0] += s
             if sleep:
                 sleep(len(slept))
-        with um.patch.object(cli.time, "sleep", nap), um.patch.object(cli.time, "monotonic", lambda: real() + clock[0]), self.machine():
+        with um.patch.object(cli.time, "sleep", nap), um.patch.object(cli.time, "monotonic", lambda: start + clock[0]), self.machine():
             code, targets, text, _ = self.run_it(wait=secs, **kw)
         return code, targets, text, slept
 
