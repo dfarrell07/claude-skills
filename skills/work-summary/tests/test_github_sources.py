@@ -24,6 +24,9 @@ def rest(number=1, repo='org/repo'):
             'pull_request': {'merged_at': None}, 'user': {'login': 'other'}}
 
 
+ITEM = rest_item(rest(), 'prs', 'github.com')
+
+
 class GithubSourcesTest(unittest.TestCase):
     def client(self, handler):
         calls, warnings = [], []
@@ -57,7 +60,7 @@ class GithubSourcesTest(unittest.TestCase):
         self.assertEqual(client.warnings, [])
 
     def test_forbidden_later_actor_page_preserves_verified_events_and_other_endpoints(self):
-        item = rest_item(rest(), 'prs', 'github.com')
+        item = ITEM
         def api(args):
             if args[2].endswith('/issues/1/comments'):
                 if 'page=2' in args:
@@ -188,12 +191,12 @@ class GithubSourcesTest(unittest.TestCase):
                  'html_url': 'https://github.com/org/repo/pull/1#discussion_r51'}
         client = self.client(lambda args: [event] if args[2] == 'repos/org/repo/pulls/1/comments' else [])
         data = {'activity': []}
-        client._inspect_activity(data, [{'repo': 'org/repo', 'number': 1, 'url': 'https://github.com/org/repo/pull/1'}])
+        client._inspect_activity(data, [ITEM])
         self.assertEqual([x['action'] for x in data['activity']], ['review_comment'])
         self.assertEqual(client.warnings, [])
 
     def test_all_native_comment_references_survive_without_becoming_user_activity(self):
-        item = {'repo': 'org/repo', 'number': 1, 'url': 'https://github.com/org/repo/pull/1'}
+        item = ITEM
         comments = [{'id': 30, 'node_id': 'native-comment', 'html_url': item['url'] + '#issuecomment-30',
                      'body': 'Native TEST-88 https://jira.example.test/browse/TEST-88',
                      'user': {'login': 'other'}, 'created_at': '2020-01-01T00:00:00Z',
@@ -214,17 +217,17 @@ class GithubSourcesTest(unittest.TestCase):
         self.assertEqual(first['body'], comments[0]['body'])
         self.assertEqual(first['author_login'], 'other')
         self.assertEqual(first['item_url'], item['url'])
-        self.assertEqual(first['kind'], 'issue_comment')
-        self.assertEqual(second['kind'], 'review_comment')
+        self.assertEqual([row['url'] for row in (first, second)],
+                         [item['url'] + '#issuecomment-30', item['url'] + '#discussion_r31'])
         self.assertIsNone(second['author_login'])
         self.assertEqual(client.warnings, [])
 
     def test_invalid_comment_reference_does_not_erase_valid_sibling(self):
-        item = {'repo': 'org/repo', 'number': 1, 'url': 'https://github.com/org/repo/pull/1'}
+        item = ITEM
         comment = {'id': 30, 'html_url': item['url'] + '#issuecomment-30', 'body': 'Native TEST-88',
                    'user': {'login': 'other'}, 'created_at': '2020-01-01T00:00:00Z', 'updated_at': '2020-01-01T00:00:00Z'}
-        for change in ({'id': None}, {'body': {}}, {'html_url': item['url'] + '2#issuecomment-30'},
-                       {'created_at': 'invalid'}, {'updated_at': '2019-01-01T00:00:00Z'}):
+        for change in ({'id': None}, {'id': '30'}, {'body': {}}, {'user': 'other'}, {'html_url': None},
+                       {'html_url': item['url'] + '2#issuecomment-30'}, {'html_url': item['url'] + '#discussion_r30'}):
             with self.subTest(change=change):
                 def api(args):
                     return [{**comment, **change}, comment] if args[2] == 'repos/org/repo/issues/1/comments' else []
@@ -235,32 +238,41 @@ class GithubSourcesTest(unittest.TestCase):
                 self.assertEqual(client.coverage['activity:org/repo#1:issue_comment']['status'], 'partial')
 
     def test_items_untouched_since_before_window_need_no_activity_reads(self):
-        stale = {'repo': 'org/repo', 'number': 2, 'url': 'https://github.com/org/repo/issues/2',
-                 'updated_at': '2025-01-01T00:00:00Z'}
+        stale = {**ITEM, 'updated_at': '2025-01-01T00:00:00Z'}
         client = self.client(lambda args: [])
         data = {'activity': []}
         client._inspect_activity(data, [stale])
         self.assertEqual(client.calls, [])
         self.assertEqual(client.coverage['activity_skipped_inactive']['count'], 1)
 
-    def test_native_context_author_node_is_retained_and_malformed_identity_rejected(self):
-        item = {'repo': 'org/repo', 'number': 1, 'url': 'https://github.com/org/repo/pull/1'}
-        event = {'id': 30, 'node_id': 'comment-id', 'html_url': item['url'] + '#issuecomment-30',
-                 'body': 'Native TEST-88', 'user': {'login': 'helper[bot]', 'node_id': 'bot-id'},
-                 'created_at': '2020-01-01T00:00:00Z', 'updated_at': '2020-01-01T00:00:00Z'}
-        client = self.client(lambda args: [])
-        data = {}
-        client._retain_comment(data, item, event, 'issue_comment', 'context')
-        self.assertEqual(data['reference_comments'][0]['author_node_id'], 'bot-id')
-        self.assertEqual(data['reference_comments'][0]['author_login'], 'helper[bot]')
-        event['id'] = 31
-        event['html_url'] = item['url'] + '#issuecomment-31'
-        event['user']['node_id'] = 42
-        client._retain_comment(data, item, event, 'issue_comment', 'context')
-        self.assertEqual(len(data['reference_comments']), 1)
-        self.assertEqual(client.coverage['context']['status'], 'partial')
+    def test_native_urls_in_another_letter_case_still_name_the_item(self):
+        event = {'id': 30, 'html_url': 'https://github.com/Org/Repo/pull/1#issuecomment-30', 'body': 'Native TEST-88',
+                 'user': {'login': 'me'}, 'created_at': '2026-10-12T00:00:00Z'}
+        client = self.client(lambda args: [event] if args[2].endswith('/issues/1/comments') else [])
+        data = {'activity': []}
+        client._inspect_activity(data, [ITEM])
+        self.assertEqual([row['url'] for row in data['activity']], [event['html_url']])
+        self.assertEqual([row['url'] for row in data['reference_comments']], [event['html_url']])
+        self.assertEqual(client.warnings, [])
 
-    def test_native_cross_reference_without_event_id_preserves_source_and_distinct_events(self):
+    def test_a_search_row_that_contradicts_itself_is_refused(self):
+        merged = {'state': 'closed', 'closed_at': '2026-10-12T00:00:00Z', 'pull_request': {'merged_at': '2026-10-12T00:00:00Z'}}
+        self.assertEqual(rest_item({**rest(), **merged}, 'prs', 'github.com')['state'], 'merged')
+        for change in ({'html_url': 'https://github.com/org/repo/pull/2'}, {'html_url': 'https://other.test/org/repo/pull/1'},
+                       {'html_url': 'https://github.com/org/repo/issues/1'}, {'html_url': 'https://github.com/org/../pull/1'},
+                       {'html_url': 'https://github.com/org/repo/pull/1#x'}, {'number': True}, {'title': None}, {'body': 5},
+                       {'draft': 'no'}, {'user': {'login': ''}}, {'user': {'login': 5}},
+                       {'number': '1'}, {**merged, 'state': 'unknown', 'pull_request': {'merged_at': None}},
+                       {**merged, 'state': 'merged', 'pull_request': {'merged_at': None}},
+                       {'state': 'closed'}, {'closed_at': '2026-10-12T00:00:00Z'}, {**merged, 'state': 'open', 'closed_at': None},
+                       {'created_at': None}, {'updated_at': None}, {'created_at': '2026-10-17T00:00:00Z'},
+                       {**merged, 'updated_at': '2026-10-11T00:00:00Z'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                rest_item({**rest(), **change}, 'prs', 'github.com')
+        with self.assertRaises(ValueError):
+            rest_item(rest(), 'issues', 'github.com')
+
+    def test_cross_references_without_event_ids_are_told_apart_by_source(self):
         first = {'actor': {'login': 'Me'}, 'event': 'cross-referenced',
                  'created_at': '2026-10-12T23:32:33Z', 'updated_at': '2026-10-12T23:32:33Z',
                  'source': {'type': 'issue', 'issue': {'id': 123, 'number': 2,
@@ -274,9 +286,8 @@ class GithubSourcesTest(unittest.TestCase):
         client = self.client(lambda args: [first, second, copy.deepcopy(first), old, foreign]
                              if args[2].endswith('/timeline') else [])
         data = {'activity': []}
-        client._inspect_activity(data, [rest_item(rest(), 'prs', 'github.com')])
+        client._inspect_activity(data, [ITEM])
         self.assertEqual(len(data['activity']), 2)
-        self.assertEqual([event['source'] for event in data['activity']], [first['source'], second['source']])
         self.assertTrue(all(event['id'] is None and event['url'] == 'https://github.com/org/repo/pull/1'
                             and event['action'] == 'cross-referenced' for event in data['activity']))
         self.assertEqual(client.warnings, [])
@@ -286,18 +297,15 @@ class GithubSourcesTest(unittest.TestCase):
                   'source': {'type': 'issue', 'issue': {'id': 123, 'number': 2,
                              'html_url': 'https://github.com/other/source/pull/2'}}}
         invalid = [dict(native, event='closed'), dict(native, source=None)]
-        for field, value in [('id', None), ('id', True), ('number', 3),
-                             ('html_url', 'https://other.test/other/source/pull/2'),
-                             ('html_url', 'https://github.com/other/source/pull/2#comment'),
-                             ('html_url', 'https://github.com/other/source/pull/2?x=y')]:
+        for value in (None, True, 'x'):
             row = copy.deepcopy(native)
-            row['source']['issue'][field] = value
+            row['source']['issue']['id'] = value
             invalid.append(row)
         for row in invalid:
             with self.subTest(row=row):
                 client = self.client(lambda args: [row] if args[2].endswith('/timeline') else [])
                 data = {'activity': []}
-                client._inspect_activity(data, [rest_item(rest(), 'prs', 'github.com')])
+                client._inspect_activity(data, [ITEM])
                 self.assertEqual(data['activity'], [])
                 self.assertEqual(client.coverage['activity:org/repo#1:timeline']['status'], 'partial')
 
@@ -334,51 +342,37 @@ class GithubSourcesTest(unittest.TestCase):
 
     def test_creation_in_window_survives_later_item_update(self):
         client = self.client(lambda args: [])
-        item = {'repo': 'org/repo', 'number': 1, 'url': 'https://github.com/org/repo/pull/1', 'author_login': 'me',
-                'created_at': '2026-10-12T00:00:00Z', 'updated_at': '2026-10-20T00:00:00Z'}
+        item = {**ITEM, 'author_login': 'me', 'created_at': '2026-10-12T00:00:00Z', 'updated_at': '2026-10-20T00:00:00Z'}
         data = {'activity': []}
-        client._inspect_activity(data, [item])
+        client._inspect_activity(data, [item, {**item, 'author_login': 'other'}])
         self.assertEqual([(x['action'], x['at']) for x in data['activity']], [('opened', '2026-10-12T00:00:00Z')])
 
+    def test_timeline_copies_of_comments_and_events_of_another_item_are_not_credited(self):
+        mine = {'id': 9, 'actor': {'login': 'me'}, 'created_at': '2026-10-12T00:00:00Z'}
+        rows = [{**mine, 'event': 'commented'}, {**mine, 'event': 'committed'}, {**mine, 'event': 'closed', 'id': 10},
+                {**mine, 'event': 'closed', 'id': 11, 'html_url': 'https://github.com/org/other/pull/1#event-11'}]
+        client = self.client(lambda args: rows if args[2].endswith('/timeline') else [])
+        data = {'activity': []}
+        client._inspect_activity(data, [ITEM])
+        self.assertEqual([(row['id'], row['action'], row['url']) for row in data['activity']], [(10, 'closed', ITEM['url'])])
+        self.assertEqual(client.coverage['activity:org/repo#1:timeline']['status'], 'partial')
 
-class ReviewContextTest(unittest.TestCase):
-    client = GithubSourcesTest.client
-
-    @staticmethod
-    def native_review(body='Review context', identity=7):
-        return {'id': identity, 'node_id': 'REVIEW' + str(identity), 'user': {'login': 'other', 'id': 123},
-                'html_url': 'https://github.com/org/repo/pull/1#pullrequestreview-' + str(identity), 'body': body,
-                'state': 'COMMENTED', 'submitted_at': '2025-01-01T00:00:00Z',
-                'pull_request_url': 'https://api.github.com/repos/org/repo/pulls/1'}
-
-    def test_ordinary_timeline_retains_distinct_review_snapshot_without_actor_credit(self):
-        from work_links import github_reference_comments
+    def test_every_distinct_review_text_is_kept_without_crediting_its_author(self):
         from references import referenced_keys
-        listing = self.native_review('Current review body')
-        timeline = self.native_review('https://jira.example/browse/CORE-321')
-        timeline.update(event='reviewed', state='commented', updated_at='2026-10-12T00:00:00Z')
-        item = rest_item(rest(), 'prs', 'github.com')
 
-        def handler(args):
-            if args[2].endswith('/timeline'):
-                return [timeline, copy.deepcopy(timeline)]
-            if args[2].endswith('/reviews'):
-                return [listing]
-            return []
-
-        client = self.client(handler)
-        data = {'prs': [item], 'issues': [], 'activity': []}
-        client._inspect_activity(data, [item])
-        self.assertEqual([row['source'] for row in data['reference_reviews']], [timeline, listing])
-        self.assertEqual([row['body'] for row in github_reference_comments(data)],
-                         [timeline['body'], listing['body']])
+        def review(body, **extra):
+            return {'id': 7, 'user': {'login': 'other'}, 'html_url': ITEM['url'] + '#pullrequestreview-7', 'body': body,
+                    'state': 'COMMENTED', 'submitted_at': '2025-01-01T00:00:00Z', **extra}
+        listing = review('Current review body')
+        timeline = review('https://jira.example/browse/CORE-321', event='reviewed', state='commented')
+        answers = {'/timeline': [timeline, copy.deepcopy(timeline)], '/reviews': [listing]}
+        client = self.client(lambda args: next((rows for end, rows in answers.items() if args[2].endswith(end)), []))
+        data = {'prs': [ITEM], 'issues': [], 'activity': []}
+        client._inspect_activity(data, [ITEM])
+        self.assertEqual([row['body'] for row in data['reference_comments']], [timeline['body'], listing['body']])
         self.assertEqual(referenced_keys(data, 'jira.example'), ['CORE-321'])
         self.assertEqual(data['activity'], [])
         self.assertEqual(client.warnings, [])
-
-
-class CommentEditTest(unittest.TestCase):
-    client = GithubSourcesTest.client
 
     def test_comment_edits_are_not_credited_and_need_no_history_reads(self):
         event = {'id': 51, 'node_id': 'native51', 'user': {'login': 'me'}, 'body': 'Edited later',
@@ -386,7 +380,7 @@ class CommentEditTest(unittest.TestCase):
                  'created_at': '2026-10-01T00:00:00Z', 'updated_at': '2026-10-12T00:00:00Z'}
         client = self.client(lambda args: [event] if args[2] == 'repos/org/repo/issues/1/comments' else [])
         data = {'activity': []}
-        client._inspect_activity(data, [{'url': 'https://github.com/org/repo/pull/1', 'repo': 'org/repo', 'number': 1}])
+        client._inspect_activity(data, [ITEM])
         self.assertEqual(data['activity'], [])
         self.assertEqual(len(client.calls), 4)
         self.assertEqual(client.warnings, [])

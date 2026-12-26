@@ -1,4 +1,4 @@
-"""Role-aware GitHub discovery, actor evidence, and batched ref-to-PR association."""
+"""The user's GitHub items, found by role, and their own events on them."""
 
 from collections import deque
 from datetime import datetime, timedelta
@@ -7,131 +7,45 @@ import json
 import subprocess
 from urllib.parse import urlsplit
 
-from evidence import (HOST, LIMIT, PAGE_SIZE, REPO, UTC, decode_json, integer, is_pr_url, iso, require, timestamp,
-                      valid_item)
+from evidence import LIMIT, PAGE_SIZE, REPO, UTC, integer, is_pr_url, iso, require, timestamp
 
 
 ERRORS = (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError, AttributeError)
 MAX_LIST_PAGES = 100
 ACTIVITY_WORKERS = 4
 MAX_SEARCH_REQUESTS = 128
+# How the page URL of a comment or review ends, before its ID.
+FRAGMENTS = {'issue_comment': '#issuecomment-', 'review_comment': '#discussion_r', 'review': '#pullrequestreview-'}
 
 
-def same_github_item_url(left, right):
-    """GitHub owner/repo casing is equivalent; native route/fragment stay exact."""
-    if (not isinstance(left, str) or not isinstance(right, str)
-            or any(ord(char) < 32 or ord(char) == 127 for char in left + right)):
-        return False
-    try:
-        first, second = urlsplit(left), urlsplit(right)
-    except ValueError:
-        return False
-    a, b = first.path.split('/'), second.path.split('/')
-    return (first.scheme == second.scheme == 'https'
-            and HOST.fullmatch(first.netloc) is not None
-            and first.netloc.casefold() == second.netloc.casefold()
-            and len(a) == len(b) == 5 and a[0] == b[0] == ''
-            and REPO.fullmatch('/'.join(a[1:3])) is not None
-            and [part.casefold() for part in a[1:3]] == [part.casefold() for part in b[1:3]]
-            and a[3:] == b[3:] and a[3] in {'pull', 'issues'}
-            and first.query == second.query and first.fragment == second.fragment)
-
-
-def same_github_api_repo_url(left, right):
-    """Bind an API repository route while retaining exact event/path identity."""
-    if (not isinstance(left, str) or not isinstance(right, str)
-            or any(ord(char) < 32 or ord(char) == 127 for char in left + right)):
-        return False
-    try:
-        first, second = urlsplit(left), urlsplit(right)
-    except ValueError:
-        return False
-    a, b = first.path.split('/'), second.path.split('/')
-    if b[:2] == ['', 'repos']:
-        position = 2
-    elif b[:4] == ['', 'api', 'v3', 'repos']:
-        position = 4
-    else:
-        return False
-    return (first.scheme == second.scheme == 'https'
-            and HOST.fullmatch(first.netloc) is not None
-            and first.netloc.casefold() == second.netloc.casefold()
-            and len(a) == len(b) and len(a) > position + 2
-            and a[:position] == b[:position] and a[position + 2:] == b[position + 2:]
-            and REPO.fullmatch('/'.join(a[position:position + 2])) is not None
-            and [part.casefold() for part in a[position:position + 2]]
-            == [part.casefold() for part in b[position:position + 2]]
-            and first.query == second.query and first.fragment == second.fragment)
-
-
-def validate_review_context(source, item, host='github.com'):
-    """A review's submitted time is native context, not a text-revision timestamp."""
-    require(isinstance(source, dict) and is_pr_url(item['url']) and integer(source.get('id'), 1),
-            'Invalid native review identity')
-    require(same_github_item_url(source.get('html_url'), item['url'] + '#pullrequestreview-' + str(source['id'])),
-            'Native review target mismatch')
-    require('body' in source and (source['body'] is None or isinstance(source['body'], str)),
-            'Invalid native review body')
-    require('user' in source and (source['user'] is None or isinstance(source['user'], dict)
-            and isinstance(source['user'].get('login'), str) and bool(source['user']['login'])),
-            'Invalid native review author')
-    author = source['user']
-    if author is not None:
-        require('id' not in author or integer(author['id'], 1), 'Invalid native review author ID')
-        require(author.get('node_id') is None or isinstance(author['node_id'], str) and bool(author['node_id']),
-                'Invalid native review author node ID')
-    require(source.get('node_id') is None or isinstance(source['node_id'], str) and bool(source['node_id']),
-            'Invalid native review node ID')
-    require(isinstance(source.get('state'), str)
-            and source['state'].upper() in {'APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'},
-            'Invalid native review state')
-    require('submitted_at' in source, 'Missing native review submission observation')
-    if source['submitted_at'] is not None:
-        timestamp(source['submitted_at'])
-    if source.get('updated_at') is not None:
-        timestamp(source['updated_at'])
-    if 'pull_request_url' in source:
-        api = 'https://api.github.com' if host.casefold() == 'github.com' else f'https://{host}/api/v3'
-        require(same_github_api_repo_url(source['pull_request_url'], f"{api}/repos/{item['repo']}/pulls/{item['number']}"),
-                'Native review API route mismatch')
+def same_url(left, right):
+    """GitHub answers with one owner/repository in different letter case."""
+    return isinstance(left, str) and left.casefold() == right.casefold()
 
 
 def rest_item(row, kind, host):
-    body = row.get('body')
-    require(body is None or isinstance(body, str), 'Invalid GitHub body')
-    url = row['html_url']
-    parts = urlsplit(url).path.strip('/').split('/')
-    require(len(parts) == 4, 'Malformed GitHub item URL')
+    """One search row as the capture keeps it; a row that contradicts itself is refused."""
     is_pr = 'pull_request' in row
     require(is_pr == (kind == 'prs'), 'Wrong GitHub item kind')
+    url, number, author = row['html_url'], row['number'], (row.get('user') or {}).get('login')
+    repo = '/'.join(urlsplit(url).path.split('/')[1:3])
+    require(REPO.fullmatch(repo) and not {'.', '..'} & set(repo.split('/')), 'Invalid GitHub repository')
+    require(integer(number, 1) and url == f"https://{host}/{repo}/{'pull' if is_pr else 'issues'}/{number}",
+            'GitHub citation does not match repository, number, and host')
     merged = row['pull_request']['merged_at'] if is_pr else None
-    item = {'repo': '/'.join(parts[:2]), 'number': row['number'], 'title': row['title'],
-            'state': 'merged' if merged else row['state'], 'url': url, 'body': '' if body is None else body,
-            'created_at': row['created_at'],
+    item = {'repo': repo, 'number': number, 'title': row['title'], 'state': 'merged' if merged else row['state'],
+            'url': url, 'body': '' if row.get('body') is None else row['body'], 'created_at': row['created_at'],
             'updated_at': row['updated_at'], 'closed_at': row['closed_at'], 'merged_at': merged,
-            'draft': row.get('draft', False), 'author_login': (row.get('user') or {}).get('login')}
-    valid_item(item, kind, host)
-    require(item['author_login'] is None or isinstance(item['author_login'], str), 'Invalid GitHub author login')
-    require(type(item['draft']) is bool, 'Invalid GitHub draft flag')
+            'draft': row.get('draft', False), 'author_login': author}
+    require(isinstance(item['title'], str) and isinstance(item['body'], str) and type(item['draft']) is bool
+            and (author is None or isinstance(author, str) and author), 'Invalid GitHub item fields')
+    require(item['state'] in {'open', 'closed', 'merged'} and bool(merged) == (item['state'] == 'merged')
+            and bool(item['closed_at']) == (item['state'] != 'open'), 'GitHub state and timestamps disagree')
+    updated = timestamp(item['updated_at'])
+    require(timestamp(item['created_at']) <= updated
+            and all(item[field] is None or timestamp(item[field]) <= updated for field in ('closed_at', 'merged_at')),
+            'Inconsistent GitHub timestamps')
     return item
-
-
-def cross_reference_source(event, host):
-    """Retain native source identity for timeline events that have no event ID."""
-    source = event['source']
-    require(source['type'] == 'issue', 'Invalid cross-reference source type')
-    issue = source['issue']
-    require(integer(issue.get('id'), 1) and integer(issue.get('number'), 1),
-            'Missing cross-reference source identity')
-    parsed = urlsplit(issue['html_url'])
-    parts = parsed.path.strip('/').split('/')
-    require(len(parts) == 4 and REPO.fullmatch('/'.join(parts[:2]))
-            and all(part not in ('.', '..') for part in parts[:2])
-            and parts[2] in {'pull', 'issues'} and parts[3] == str(issue['number'])
-            and parsed.netloc.casefold() == host.casefold()
-            and issue['html_url'] == f'https://{parsed.netloc}/{"/".join(parts)}',
-            'Invalid cross-reference source URL')
-    return {'type': 'issue', 'issue': {field: issue[field] for field in ('id', 'number', 'html_url')}}
 
 
 class Github:
@@ -142,25 +56,6 @@ class Github:
         # they cannot hold activity inside it, and on old windows they dominate.
         self.created_until = end.replace(microsecond=0) if bound_creation else None
         self.coverage = {}
-        self.cache = {}
-        self._activity_items = set()
-        self._activity_seen = set()
-        self._comment_seen = set()
-        self._review_seen = set()
-
-    def graphql(self, *args):
-        # gh exits nonzero for GraphQL errors even when stdout retains successful
-        # sibling aliases. Recover that structured evidence instead of discarding it.
-        try:
-            return self.api(*args)
-        except subprocess.CalledProcessError as error:
-            if not error.stdout:
-                raise
-            response = decode_json(error.stdout)
-            require(isinstance(response, dict) and isinstance(response.get('data'), dict), 'No partial GraphQL data')
-            if not response.get('errors'):
-                response['errors'] = [{'message': 'GraphQL command failed with partial data'}]
-            return response
 
     def problem(self, key, message):
         info = self.coverage.setdefault(key, {'status': 'ok', 'pages': 0, 'count': 0})
@@ -184,7 +79,7 @@ class Github:
                 if len(rows) < PAGE_SIZE:
                     break
                 page += 1
-            except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError):
+            except ERRORS:
                 (report or self.problem)(key, 'read failed or paging did not terminate; retained earlier pages')
                 break
         else:
@@ -257,7 +152,7 @@ class Github:
                             if identity not in seen:
                                 seen.add(identity)
                                 found.append(item)
-                        except (ValueError, KeyError, TypeError, AttributeError):
+                        except ERRORS:
                             record['status'] = 'partial'
                             self.problem(key, 'an invalid/duplicate item was skipped')
                     record['count'] = len(local_seen)
@@ -278,7 +173,7 @@ class Github:
                             record['status'] = 'partial'
                             self.problem(key, 'search count disagrees with retained rows')
                         break
-                except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError):
+                except ERRORS:
                     record['status'] = 'partial'
                     self.problem(key, 'search failed; retained earlier pages')
                     break
@@ -314,11 +209,8 @@ class Github:
         return (item.get('author_login') or '').casefold() == self.login.casefold()
 
     def touched(self, item):
-        try:
-            return any(item.get(field) and self.start <= timestamp(item[field]) <= self.end
-                       for field in ('created_at', 'updated_at', 'merged_at', 'closed_at'))
-        except ERRORS:
-            return False
+        return any(item[field] and self.start <= timestamp(item[field]) <= self.end
+                   for field in ('created_at', 'updated_at', 'merged_at', 'closed_at'))
 
     def discover(self, github):
         """Search the user's PRs, reviews, comments and open work, then read their activity.
@@ -362,71 +254,20 @@ class Github:
                                         if not is_pr_url(item['url']) or worked & set(item['roles'])])
         return items
 
-    def _retain_comment(self, github, item, event, category, key):
-        """Retain native discussion references independently of actor attribution."""
-        try:
-            require(integer(event.get('id'), 1), 'Missing comment identity')
-            url, body = event.get('html_url'), event.get('body')
-            fragment = 'issuecomment-' if category == 'issue_comment' else 'discussion_r'
-            require(same_github_item_url(url, item['url'] + '#' + fragment + str(event['id'])),
-                    'Comment URL does not identify this item')
-            require(body is None or isinstance(body, str), 'Invalid comment body')
-            created, updated = event['created_at'], event['updated_at']
-            require(timestamp(created) <= timestamp(updated), 'Invalid comment dates')
-            author = (event.get('user') or {}).get('login')
-            author_node_id = (event.get('user') or {}).get('node_id')
-            node_id = event.get('node_id')
-            require(author is None or isinstance(author, str) and author, 'Invalid comment author')
-            require(node_id is None or isinstance(node_id, str) and node_id, 'Invalid comment node ID')
-            require(author_node_id is None or isinstance(author_node_id, str) and author_node_id,
-                    'Invalid native comment author ID')
-            identity = item['url'], category, event['id']
-            if identity in self._comment_seen:
-                return
-            self._comment_seen.add(identity)
-            github.setdefault('reference_comments', []).append({
-                'item_url': item['url'], 'repo': item['repo'], 'number': item['number'], 'kind': category,
-                'id': event['id'], 'node_id': node_id, 'url': url, 'body': '' if body is None else body,
-                'author_login': author, 'author_node_id': author_node_id, 'created_at': created, 'updated_at': updated})
-        except ERRORS:
-            self.problem(key, 'a comment GitHub returned was malformed and skipped; discussion coverage is incomplete')
-
-    def _retain_review(self, github, item, source, key):
-        """Preserve all readable review bodies before any personal-actor filtering."""
-        try:
-            validate_review_context(source, item, self.host)
-            identity = item['url'], json.dumps(source, sort_keys=True)
-            if identity not in self._review_seen:
-                self._review_seen.add(identity)
-                github.setdefault('reference_reviews', []).append({
-                    'item_url': item['url'], 'repo': item['repo'], 'number': item['number'], 'source': source})
-        except ERRORS:
-            self.problem(key, 'a review GitHub returned was malformed and skipped; discussion coverage is incomplete')
-
     def _inspect_activity(self, github, items):
-        seen, jobs = self._activity_seen, []
+        """Credit the user's own events in the window, and keep every comment's text to read ticket keys from."""
+        jobs = []
         for item in items:
-            if item['url'].casefold() in self._activity_items:
-                continue
-            self._activity_items.add(item['url'].casefold())
-            try:
-                # New comments, reviews and timeline events all advance updated_at, so an
-                # item last updated before the window has no in-window activity to read.
-                inactive = timestamp(item['updated_at']) < self.start
-            except ERRORS:
-                inactive = False
-            if inactive:
+            # New comments, reviews and timeline events all advance updated_at, so an
+            # item last updated before the window has no in-window activity to read.
+            if timestamp(item['updated_at']) < self.start:
                 self.coverage.setdefault('activity_skipped_inactive', {'status': 'ok', 'pages': 0, 'count': 0})['count'] += 1
                 continue
-            if (item.get('author_login') or '').casefold() == self.login.casefold() and item.get('created_at'):
-                try:
-                    created = timestamp(item['created_at'])
-                    if self.start <= created <= self.end:
-                        github['activity'].append({'item_url': item['url'], 'repo': item['repo'], 'number': item['number'],
-                                                   'actor': item['author_login'], 'action': 'opened', 'at': iso(created),
-                                                   'url': item['url'], 'id': item['number'], 'body': ''})
-                except ERRORS:
-                    self.problem('activity:' + item['url'], 'item creation evidence is invalid')
+            created = timestamp(item['created_at'])
+            if self.own(item) and self.start <= created <= self.end:
+                github['activity'].append({'item_url': item['url'], 'repo': item['repo'], 'number': item['number'],
+                                           'actor': item['author_login'], 'action': 'opened', 'at': iso(created),
+                                           'url': item['url'], 'id': item['number'], 'body': ''})
             route = f"repos/{item['repo']}/issues/{item['number']}"
             endpoints = [('issue_comment', route + '/comments'), ('timeline', route + '/timeline')]
             if is_pr_url(item['url']):
@@ -434,6 +275,7 @@ class Github:
                                   ('review_comment', f"repos/{item['repo']}/pulls/{item['number']}/comments")])
             jobs.extend((item, category, endpoint, f"activity:{item['repo']}#{item['number']}:{category}")
                         for category, endpoint in endpoints)
+
         # Reads are independent and dominated by latency; process results in order afterwards.
         def read(job):
             problems = []
@@ -441,61 +283,63 @@ class Github:
 
         with ThreadPoolExecutor(max_workers=ACTIVITY_WORKERS) as pool:
             listings = list(pool.map(read, jobs))
-        for (item, category, endpoint, key), (events, problems) in zip(jobs, listings):
-            for problem_key, message in problems:
-                self.problem(problem_key, message)
+        texts, credited = {}, {}
+        for (item, category, _, key), (events, problems) in zip(jobs, listings):
+            for problem in problems:
+                self.problem(*problem)
             for event in events:
                 if not isinstance(event, dict):
                     self.problem(key, 'an invalid actor event was skipped')
                     continue
-                if category in {'issue_comment', 'review_comment'}:
-                    self._retain_comment(github, item, event, category, key)
-                elif category == 'review' or category == 'timeline' and event.get('event') == 'reviewed':
-                    self._retain_review(github, item, event, key)
+                kind = 'review' if category == 'timeline' and event.get('event') == 'reviewed' else category
+                if kind in FRAGMENTS:
+                    try:
+                        text = self._comment_text(item, event, kind)
+                        texts.setdefault((text['url'], text['body']), text)
+                    except ERRORS:
+                        self.problem(key, f"a {'review' if kind == 'review' else 'comment'} GitHub returned was malformed "
+                                          'and skipped; discussion coverage is incomplete')
                 try:
-                    actor = (event.get('actor') or event.get('user') or {}).get('login', '')
-                    is_author = actor.casefold() == self.login.casefold()
-                    if not is_author and category not in {'issue_comment', 'review_comment'}:
-                        continue
-                    if category == 'timeline' and event.get('event') in {'commented', 'reviewed', 'committed'}:
-                        continue
-                    verb = event.get('event', category)
-                    # Comment edits are not credited: who edited, and when, needs a revision
-                    # history read per comment, and an edit is rarely work worth reporting.
-                    dates = [('submitted_at' if category == 'review' else 'created_at', verb, actor)] if is_author else []
-                    for field, action, event_actor in dates:
-                        if event.get(field) is None:
-                            continue
-                        when = timestamp(event[field])
-                        if not self.start <= when <= self.end:
-                            continue
-                        url = event.get('html_url') or item['url']
-                        require(isinstance(url, str) and same_github_item_url(url.partition('#')[0], item['url']),
-                                'Invalid event URL')
-                        require(isinstance(action, str) and action, 'Invalid actor action')
-                        source = None
-                        event_identity = event.get('id')
-                        if category == 'timeline' and action == 'cross-referenced' and event_identity is None:
-                            # REST cross-reference rows have no event ID or permalink.
-                            # Keep their native source identity, cite the target timeline,
-                            # and never manufacture a GitHub event ID.
-                            source = cross_reference_source(event, self.host)
-                            event_identity = ('source_issue', source['issue']['id'])
-                        else:
-                            require(integer(event_identity, 1), 'Missing actor event identity')
-                        require(event.get('body') is None or isinstance(event['body'], str), 'Invalid event body')
-                        identity = (item['url'], category, event_identity, action, iso(when))
-                        if identity in seen:
-                            continue
-                        seen.add(identity)
-                        github['activity'].append({'item_url': item['url'], 'repo': item['repo'], 'number': item['number'],
-                                                   'actor': event_actor, 'action': action, 'at': iso(when), 'url': url,
-                                                   'id': event.get('id'), 'body': event.get('body') or '',
-                                                   **({'source': source} if source is not None else {}),
-                                                   **({'body_source': 'rest_current_observation'}
-                                                      if category in {'issue_comment', 'review_comment'} else {}),
-                                                   **({'review_state': event.get('state')} if category == 'review' else {})})
-                except (ValueError, TypeError, KeyError, AttributeError):
+                    credit = self._own_event(item, event, category)
+                    if credit:
+                        credited.setdefault(credit[0], credit[1])
+                except ERRORS:
                     self.problem(key, 'an invalid actor event was skipped')
+        github['activity'].extend(credited.values())
+        github['reference_comments'] = list(texts.values())
 
+    def _comment_text(self, item, event, kind):
+        """A comment or review body, whoever wrote it: it can name the ticket its item is for."""
+        url, body = event.get('html_url'), event.get('body')
+        require(integer(event.get('id'), 1) and same_url(url, item['url'] + FRAGMENTS[kind] + str(event['id'])),
+                'Comment URL does not identify this item')
+        require(body is None or isinstance(body, str), 'Invalid comment body')
+        return {'item_url': item['url'], 'url': url, 'body': body or '',
+                'author_login': (event.get('user') or {}).get('login')}
 
+    def _own_event(self, item, event, category):
+        """(identity, activity row) for the user's own event in the window, else None.
+
+        Comment edits are not credited: who edited, and when, needs a revision history
+        read per comment, and an edit is rarely work worth reporting.
+        """
+        actor = (event.get('actor') or event.get('user') or {}).get('login', '')
+        action = event.get('event', category)
+        at = event.get('submitted_at' if category == 'review' else 'created_at')
+        if (actor.casefold() != self.login.casefold() or at is None
+                or category == 'timeline' and action in {'commented', 'reviewed', 'committed'}):
+            return None
+        when = timestamp(at)
+        if not self.start <= when <= self.end:
+            return None
+        url, event_id = event.get('html_url') or item['url'], event.get('id')
+        require(isinstance(url, str) and same_url(url.partition('#')[0], item['url']), 'Invalid event URL')
+        require(isinstance(action, str) and action, 'Invalid actor action')
+        require(event.get('body') is None or isinstance(event['body'], str), 'Invalid event body')
+        # A cross-reference has no ID of its own; the item it came from tells two apart.
+        identity = (event['source']['issue']['id'] if event_id is None and action == 'cross-referenced' else event_id)
+        require(integer(identity, 1), 'Missing actor event identity')
+        return ((item['url'], category, identity, action, when),
+                {'item_url': item['url'], 'repo': item['repo'], 'number': item['number'], 'actor': actor,
+                 'action': action, 'at': iso(when), 'url': url, 'id': event_id, 'body': event.get('body') or '',
+                 **({'review_state': event.get('state')} if category == 'review' else {})})

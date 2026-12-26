@@ -162,38 +162,3 @@ def command(args, timeout=120, env=None, stdin=None):
 def git(repo, *args, stdin=None):
     return command(["git", "--no-optional-locks", "-C", str(repo), *args], env=GIT_ENV, stdin=stdin)
 
-
-def valid_item(item, kind, host):
-    require(isinstance(item, dict), "GitHub item must be an object")
-    repo = item.get("repo")
-    require(isinstance(repo, str) and REPO.fullmatch(repo)
-            and all(part not in (".", "..") for part in repo.split("/")), "Invalid GitHub repository")
-    require(integer(item.get("number"), 1), "Invalid GitHub item number")
-    require(isinstance(item.get("title"), str), "Missing GitHub item title")
-    if "body" in item:
-        require(isinstance(item["body"], str), "Invalid GitHub body")
-    if "draft" in item:
-        require(type(item["draft"]) is bool, "Invalid GitHub draft state")
-    if "author_login" in item:
-        require(item["author_login"] is None or isinstance(item["author_login"], str) and bool(item["author_login"]),
-                "Invalid GitHub native author")
-    require(item.get("state") in ({"open", "closed", "merged"} if kind == "prs" else {"open", "closed"}),
-            "Invalid GitHub state")
-    route = "pull" if kind == "prs" else "issues"
-    expected = f"https://{host}/{repo}/{route}/{item['number']}"
-    require(item.get("url") == expected, "GitHub citation does not match repository, number, and host")
-    for field in ("created_at", "updated_at"):
-        if field in item:
-            require(item[field] is not None, f"Missing {field}")
-    for field in ("created_at", "updated_at", "closed_at", "merged_at"):
-        if item.get(field) is not None:
-            timestamp(item[field])
-    if "merged_at" in item:
-        require(bool(item["merged_at"]) == (item["state"] == "merged"), "Merge state and timestamp disagree")
-    if "closed_at" in item:
-        require(bool(item["closed_at"]) == (item["state"] != "open"), "Closed state and timestamp disagree")
-    if item.get("updated_at"):
-        for field in ("created_at", "closed_at", "merged_at"):
-            if item.get(field):
-                require(timestamp(item[field]) <= timestamp(item["updated_at"]), "Inconsistent GitHub timestamps")
-
