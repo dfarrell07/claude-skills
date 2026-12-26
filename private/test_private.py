@@ -217,6 +217,18 @@ class Lifecycle(unittest.TestCase):
         self.refused('c', 'seal', 'demo', '--force')
         self.assertIn('sealed and pushed', self.ok('c', 'seal', 'demo', '--force'))  # said once, then your call
 
+    def test_what_was_opened_elsewhere_is_forgotten_after_a_sync(self):
+        for computer in 'ab':
+            self.ok(computer, 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('v2\n')
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'open', 'demo', str(self.tmp / 'look'))
+        self.ok('b', 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('v3\n')
+        self.ok('a', 'sync', 'demo')
+        (self.store['b'] / 'a.md').write_text('b wins\n')
+        self.assertIn('sealed and pushed', self.ok('b', 'seal', 'demo', '--force'))
+
     def on_push(self, script):
         """An environment where git push runs, then a shell script decides how it ends."""
         return self.shim('git', f'case " $* " in *" push "*) $REAL "$@"; {script};; esac')
@@ -238,13 +250,21 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('newer archive pushed elsewhere', self.ok('a', 'status'))
         self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
         (self.store['a'] / 'a.md').write_text('v5\n')
-        recorded = Path(git('rev-parse', '--absolute-git-dir', cwd=self.tmp / 'a').strip()) / 'private' / 'demo.json'
-        older = recorded.read_text()
         dropped = self.on_push('echo "the remote end hung up unexpectedly" >&2; exit 128')
         self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo', extra_env=dropped))
         self.assertIn('demo: up to date', self.ok('a', 'status'))
-        recorded.with_suffix('.pushing').write_text(older)  # a note that outlived a later seal or open
-        os.utime(recorded.with_suffix('.pushing'), (1, 1))
+
+    def test_a_push_older_than_what_was_opened_since_never_counts(self):
+        for computer in 'ab':
+            self.ok(computer, 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('v2\n')
+        self.assertEqual(self.tool('a', 'sync', 'demo', extra_env=self.on_push('kill -9 $PPID')).returncode, -9)
+        self.ok('b', 'sync', 'demo')
+        (self.store['b'] / 'a.md').write_text('v3\n')
+        self.ok('b', 'sync', 'demo')
+        undo = self.ok('b', 'squash').splitlines()[-1]
+        self.ok('a', 'open', 'demo', '--force')
+        self.assertEqual(run('sh', '-c', undo).returncode, 0)  # v2 is on the branch again, below v3
         self.assertIn('demo: up to date', self.ok('a', 'status'))
 
     def test_a_full_disk_stops_without_changing_anything(self):
@@ -276,6 +296,9 @@ class Lifecycle(unittest.TestCase):
                       self.tool('a', 'sync', 'demo', extra_env=lost).stderr)
         Path(f'{remote}.gone').rename(remote)
         self.assertIn('nothing changed', self.refused('a', 'sync', 'demo'))
+        shutil.copytree(self.store['a'], self.home['a'] / 'other')
+        self.refused('a', 'sync', 'other')
+        self.assertNotIn('other', self.ok('a', 'status'))  # never pushed, so nothing to say about it
         (remote / 'hooks' / 'pre-receive').unlink()
         self.assertIn('demo: local changes', self.ok('a', 'status'))
         (self.store['a'] / 'a.md').write_text('alpha\n')  # undone: nothing left to seal
@@ -444,6 +467,15 @@ class Lifecycle(unittest.TestCase):
         self.ok('a', 'sync', 'demo')
         self.store['b'].mkdir(parents=True)
         self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
+
+    def test_a_directory_of_empty_folders_is_data(self):
+        shutil.rmtree(self.store['a'])
+        (self.store['a'] / 'inbox').mkdir(parents=True)
+        self.ok('a', 'sync', 'demo')
+        self.assertIn('resealed', self.ok('a', 'rekey'))
+        self.assertIn('demo: up to date', self.ok('a', 'status'))
+        self.ok('b', 'sync', 'demo')
+        self.assertTrue((self.store['b'] / 'inbox').is_dir())
 
     def test_status_of_a_missing_directory_is_not_up_to_date(self):
         self.ok('a', 'sync', 'demo')
