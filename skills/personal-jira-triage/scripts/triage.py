@@ -20,6 +20,8 @@ MUTABLE = KINDS - {'jira_identity', 'git_identity'}
 JIRA_ROLES = {'reporter': 'reporter = currentUser()', 'watcher': 'watcher = currentUser()',
               'former-assignee': 'assignee WAS currentUser()'}
 GIT_ROLES = ['author', 'assignee', 'review-requested', 'involves']
+ROWS = {'jira_inventory': 'issues', 'jira_context': 'issues', 'jira_comments': 'comments',
+        'jira_history': 'values', 'git_search': 'items'}  # The paginated kinds, and where a native page keeps its rows.
 KEY = re.compile(r'^[A-Z][A-Z0-9_]*-[1-9][0-9]*$')
 
 
@@ -144,8 +146,7 @@ def contained_file(root, relative):
 
 def rows(value, kind):
     """Explicit supported native CLI and REST pagination shapes."""
-    field = {'jira_inventory': 'issues', 'jira_context': 'issues', 'jira_comments': 'comments',
-             'jira_history': 'values', 'git_search': 'items'}[kind]
+    field = ROWS[kind]
     if isinstance(value, list):
         if kind == 'jira_comments' and value and all(isinstance(x, dict) and isinstance(x.get('comments'), list) for x in value):
             collected, expected_start, total = [], 0, None
@@ -188,7 +189,7 @@ def rows(value, kind):
 def validate_shape(kind, data):
     if kind not in KINDS:
         raise ValueError('unsupported resource kind: ' + str(kind))
-    if kind in {'jira_inventory', 'jira_context', 'jira_comments', 'jira_history', 'git_search'}:
+    if kind in ROWS:
         values = rows(data, kind)
         if not all(isinstance(v, dict) for v in values):
             raise ValueError('native resource rows must be objects')
@@ -287,6 +288,25 @@ def resource_identity(kind, resource, site, data):
         parsed = urllib.parse.urlsplit(data['html_url'])
         if data['number'] != int(match.group(3)) or data['base']['repo']['full_name'].casefold() != repository.casefold() or parsed.scheme != 'https' or parsed.hostname != site or parsed.path.casefold() != ('/' + repository + '/pull/' + match.group(3)).casefold():
             raise ValueError('native PR/resource repository/number/host mismatch')
+
+
+def source_errors(source, value):
+    """Why a record cannot vouch for its (well-shaped) value: collect refuses the source, check reports each reason."""
+    timestamp(source['captured_at'])
+    resource_identity(source['kind'], source['resource'], source['site'], value)
+    artifact, public = source['kind'] == 'artifact', source.get('access') == 'anonymous_public'
+    rules = [(type(source.get('complete')) is bool, 'source complete must be boolean'),
+             (valid_service(source['service'], source['kind']), 'resource service/kind mismatch'),
+             (source['service'] == 'git' or jira_site(source['site']) == source['site'], 'source site must identify canonical HTTPS host'),
+             (source['kind'] not in ROWS or not source.get('complete') or source.get('pagination', {}).get('terminated') is True,
+              'complete source lacks pagination proof'),
+             (not artifact or public or source.get('access') == 'authenticated', 'artifact capture must explicitly declare reader access'),
+             (not artifact or not public or not source.get('identity_ref'), 'anonymous public capture must not invent an authenticated principal')]
+    return [reason for holds, reason in rules if not holds]
+
+
+def status_category(issue):
+    return ((issue.get('fields', {}).get('status') or {}).get('statusCategory') or {}).get('key')
 
 
 def adf_links(value):
@@ -404,39 +424,31 @@ class Collector:
             captured_at=None, identity_ref=None, ident=None, pagination=None, raw_bytes=None, access=None,
             replace_incomplete=False):
         validate_shape(kind, data)
-        if type(complete) is not bool:
-            raise ValueError('source complete must be boolean')
-        if not valid_service(service, kind):
-            raise ValueError('resource service/kind mismatch')
-        timestamp(captured_at or now())
-        if service == 'jira' or kind in {'artifact', 'artifact_identity'}:
-            site = jira_site(site)
-        resource_identity(kind, resource, site, data)
+        record = {'service': service, 'site': site if service == 'git' else jira_site(site), 'kind': kind, 'resource': resource,
+                  'schema': schema, 'captured_at': captured_at or now(), 'complete': complete,
+                  'pagination': pagination or {'terminated': bool(complete)}}
+        if identity_ref is not None:
+            if not isinstance(identity_ref, str) or not identity_ref.strip():
+                raise ValueError('source identity reference must be a nonempty string')
+            record['identity_ref'] = identity_ref
+        if kind == 'artifact':
+            record['access'] = access
+        errors = source_errors(record, data)
+        if errors:
+            raise ValueError('; '.join(errors))
         if kind == 'git_pr':  # GitHub ignores case: one PR has one name however the URL or import spelled it.
-            resource = data['base']['repo']['full_name'] + '#' + str(data['number'])
+            record['resource'] = data['base']['repo']['full_name'] + '#' + str(data['number'])
+        service, site, resource = (record[k] for k in ['service', 'site', 'resource'])
         ident = ident or source_id(service, site, kind, resource)
         if not isinstance(ident, str) or not ident.strip():
             raise ValueError('source id must be a nonempty string')
-        if identity_ref is not None and (not isinstance(identity_ref, str) or not identity_ref.strip()):
-            raise ValueError('source identity reference must be a nonempty string')
         logical_prior = next((s for s in self.packet['sources']
                               if (s['service'], s['site'], s['kind'], s['resource']) == (service, site, kind, resource)), None)
         replacing = logical_prior and replace_incomplete and complete and not logical_prior['complete']
         if replacing:
             ident = logical_prior['id']  # Keep imported references valid in this new packet.
         path = 'raw/' + canonical_hash(ident)[:24] + '.json'
-        record = {'id': ident, 'service': service, 'site': site, 'kind': kind,
-                  'resource': resource, 'schema': schema, 'captured_at': captured_at or now(),
-                  'raw_path': path, 'complete': complete,
-                  'pagination': pagination or {'terminated': bool(complete)}}
-        if identity_ref:
-            record['identity_ref'] = identity_ref
-        if kind == 'artifact':
-            if access not in {'authenticated', 'anonymous_public'}:
-                raise ValueError('artifact capture must explicitly declare reader access')
-            if access == 'anonymous_public' and identity_ref:
-                raise ValueError('anonymous public capture must not invent an authenticated principal')
-            record['access'] = access
+        record = {'id': ident, **record, 'raw_path': path}
         if kind == 'jira_comments':
             record['fidelity'] = comment_fidelity(data)
             pages = [data] if isinstance(data, dict) else data
@@ -491,8 +503,7 @@ class Collector:
                     raise ValueError('missing source provenance')
                 if type(s.get('complete')) is not bool:
                     raise ValueError('source complete must be boolean')
-                paginated = s['kind'] in {'jira_inventory', 'jira_context', 'jira_comments', 'jira_history', 'git_search'}
-                complete = s.get('complete') is True and (not paginated or s.get('pagination', {}).get('terminated') is True)
+                complete = s['complete'] and (s['kind'] not in ROWS or s.get('pagination', {}).get('terminated') is True)
                 self.add(s['service'], s['site'], s['kind'], s['resource'], read_source(raw, s), complete,
                          s['schema'], s['captured_at'], s.get('identity_ref'), s.get('id'), s.get('pagination'), raw.read_bytes(), s.get('access'))
             except (ValueError, KeyError, OSError, TypeError, AttributeError, IndexError) as e:
@@ -643,35 +654,20 @@ class Collector:
 
     def inventory(self):
         found = {}
-        for s in self.packet['sources']:
-            if s['kind'] != 'jira_inventory':
-                continue
-            for item in rows(self.data[s['id']], 'jira_inventory'):
-                key = item.get('key', '')
-                if not KEY.fullmatch(key):
-                    raise ValueError('invalid inventory Jira key')
-                fields = item.get('fields', {})
-                category = ((fields.get('status') or {}).get('statusCategory') or {}).get('key')
+        for s in [s for s in self.packet['sources'] if s['kind'] == 'jira_inventory']:
+            for item in rows(self.data[s['id']], s['kind']):
+                category = status_category(item)
                 if category not in {'new', 'indeterminate', 'done'}:
-                    self.gap(key, 'native status category missing; active membership provisional')
-                value = {'key': key, 'site': s['site'], 'issue_id': item.get('id'),
-                         'role': 'assigned', 'active': category != 'done'}
-                if key in found and found[key] != value:
+                    self.gap(item['key'], 'native status category missing; active membership provisional')
+                value = {'key': item['key'], 'site': s['site'], 'issue_id': item.get('id'), 'role': 'assigned', 'active': category != 'done'}
+                if found.setdefault(item['key'], value) != value:
                     raise ValueError('contradictory inventory membership')
-                found[key] = value
+        for s in [s for s in self.packet['sources'] if s['kind'] == 'jira_context']:
+            for item in rows(self.data[s['id']], s['kind']):
+                member = found.setdefault(item['key'], {'key': item['key'], 'site': s['site'], 'issue_id': item.get('id'), 'role': 'context',
+                                                        'active': status_category(item) != 'done'})
+                member.setdefault('context_roles', []).append(s['resource'])
         self.packet['inventory'] = list(found.values())
-        for s in self.packet['sources']:
-            if s['kind'] != 'jira_context':
-                continue
-            for item in rows(self.data[s['id']], 'jira_context'):
-                key = item.get('key', '')
-                if not KEY.fullmatch(key):
-                    raise ValueError('invalid contextual Jira key')
-                if key not in found:
-                    category = ((item.get('fields', {}).get('status') or {}).get('statusCategory') or {}).get('key')
-                    found[key] = {'key': key, 'site': s['site'], 'issue_id': item.get('id'), 'role': 'context', 'active': category != 'done', 'context_roles': []}
-                    self.packet['inventory'].append(found[key])
-                found[key].setdefault('context_roles', []).append(s['resource'])
 
     def enrich(self, keys, offline):
         """Capture each issue, then its comments: from an issue capture that embeds them all, else from the comment list."""
@@ -873,24 +869,12 @@ def check(directory):
             require(hashlib.sha256(path.read_bytes()).hexdigest() == s['sha256'], 'raw evidence hash mismatch: ' + s['id'])
             value = read_source(path, s)
             validate_shape(s['kind'], value)
-            require(type(s.get('complete')) is bool, 'source complete must be boolean')
-            resource_identity(s['kind'], s['resource'], s['site'], value)
+            errors.extend(source_errors(s, value))
             require(all(s.get(k) for k in ['service', 'site', 'resource', 'schema', 'captured_at']), 'missing native source provenance')
-            timestamp(s['captured_at'])
-            if s['kind'] == 'jira_issue':
-                require(value['key'] == s['resource'], 'native issue/resource identity mismatch')
-            if s['kind'] in {'jira_inventory', 'jira_context', 'jira_comments', 'jira_history', 'git_search'} and s.get('complete'):
-                require(s.get('pagination', {}).get('terminated') is True, 'complete source lacks pagination proof')
             require(source_fingerprint(value, s) == s['fingerprint'], 'source fingerprint mismatch: ' + s['id'])
             resource_key = (s['service'], s['site'], s['kind'], s['resource'])
             require(resource_key not in resources or resources[resource_key] == s['fingerprint'], 'contradictory duplicate native resource')
             resources[resource_key] = s['fingerprint']
-            require(valid_service(s['service'], s['kind']), 'resource service/kind mismatch')
-            if s['service'] == 'jira' or s['kind'] in {'artifact', 'artifact_identity'}:
-                require(jira_site(s['site']) == s['site'], 'source site must identify canonical HTTPS host')
-            if s['kind'] == 'artifact':
-                require(s.get('access') in {'authenticated', 'anonymous_public'}, 'artifact reader access undeclared')
-                require(s.get('access') != 'anonymous_public' or not s.get('identity_ref'), 'anonymous public artifact must not invent reader identity')
             sources[s['id']], data[s['id']] = s, value
         except (KeyError, ValueError, OSError) as e:
             errors.append('invalid source: ' + str(e))
@@ -923,7 +907,7 @@ def check(directory):
         if s['kind'] == 'jira_inventory':
             for item in rows(data[s['id']], 'jira_inventory'):
                 native_assigned.add(item['key'])
-                native_members[item['key']] = (s['site'], ((item.get('fields', {}).get('status') or {}).get('statusCategory') or {}).get('key'))
+                native_members[item['key']] = (s['site'], status_category(item))
     if any(s['kind'] == 'jira_inventory' for s in sources.values()):
         require(native_assigned == {i['key'] for i in inventory if i.get('role') in {'assigned', 'specialist'}}, 'inventory omits/adds assigned native members')
         for item in inventory:
@@ -1024,7 +1008,6 @@ def check(directory):
             require(bool(changes) and set(request) == {'fields'}, 'invalid fields request')
             for field, value in changes.items():
                 require(field in {'summary', 'description'} or field.startswith('customfield_'), 'unsupported field mutation: ' + field)
-                require(field not in {'status', 'resolution', 'assignee'}, 'direct ownership/status mutation forbidden')
                 require(field in fields, 'field missing from native baseline: ' + field)
                 require(value != fields.get(field), 'no-op field mutation: ' + field)
                 if field == 'summary':
