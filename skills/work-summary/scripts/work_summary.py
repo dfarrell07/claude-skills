@@ -24,7 +24,7 @@ from local_sources import collect_local  # noqa: E402
 from capabilities import collect_local_safely, empty_local  # noqa: E402
 from github_sources import Github  # noqa: E402
 from jira_sources import collect_jira, add_referenced_jira  # noqa: E402
-from work_links import associate_work, code_urls, github_items, native_review_links  # noqa: E402
+from work_links import associate_work, code_urls, github_items, issue_links  # noqa: E402
 from gitlab_api import collect_gitlab, public_get, verified_aliases  # noqa: E402
 from jira_public_history import collect_public_history, public_field_events  # noqa: E402
 from references import follow_references  # noqa: E402
@@ -172,9 +172,9 @@ def trusted_gitlab_hosts(local_metadata, jira, github=None, login=''):
     hosts.update(remote['host'].casefold() for entry in local_metadata.get('repositories', [])
                  for remote in entry.get('remotes', []) if isinstance(remote.get('host'), str))
     for issue in jira.get('issues', []):
-        for link in native_review_links(issue):
+        for link in issue_links(issue, 'gitlab'):
             # review fields only: a description or comment is text someone else may have written
-            if link.get('provider') == 'gitlab' and link.get('proof') in ('issue_link', 'custom_field'):
+            if link['proof'] in ('issue_link', 'custom_field'):
                 hosts.add(urlsplit(link['url']).hostname or '')
     return hosts
 

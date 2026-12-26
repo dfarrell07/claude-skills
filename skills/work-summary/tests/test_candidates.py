@@ -383,15 +383,18 @@ class CandidatesTest(unittest.TestCase):
         self.assertNotIn('Embargoed', digest)
 
     def test_quarter_files_a_pr_under_the_ticket_it_is_for(self):
+        places = {'comment': {'comment': {'comments': [{'id': '1', 'author': {}, 'body': URL}]}},
+                  'custom_field': {'customfield_1': URL}}
+
         def heading(title, body='', fields=None):
             data = capture()
             data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
             data['github']['prs'][0].update(title=title, body=body)
             data['jira'] = {'metadata': {'status': 'ok', 'site': 'jira.example.test'}, 'activity': [], 'issues': [
                 {'key': key, 'url': f'https://jira.example.test/browse/{key}', 'title': f'About {key}', 'status': 'Done',
-                 'sensitive': False, 'roles': [], 'review_links': [],
-                 'pr_links': [{'url': URL, 'proof': proof, 'evidence_url': '', 'sensitive': False}
-                              for proof in (fields or {}).get(key, [])]}
+                 'sensitive': False, 'roles': [],
+                 'detail': {'fields': {name: value for proof in (fields or {}).get(key, [])
+                                       for name, value in places[proof].items()}}}
                 for key in ('ACM-12', 'NET-900')]}
             associate_work(data['jira'], data['github'])
             digest = candidates(data)

@@ -358,7 +358,7 @@ class GithubSourcesTest(unittest.TestCase):
         self.assertEqual(client.coverage['activity:org/repo#1:timeline']['status'], 'partial')
 
     def test_every_distinct_review_text_is_kept_without_crediting_its_author(self):
-        from references import referenced_keys
+        from references import item_texts, named_keys
 
         def review(body, **extra):
             return {'id': 7, 'user': {'login': 'other'}, 'html_url': ITEM['url'] + '#pullrequestreview-7', 'body': body,
@@ -370,7 +370,7 @@ class GithubSourcesTest(unittest.TestCase):
         data = {'prs': [ITEM], 'issues': [], 'activity': []}
         client._inspect_activity(data, [ITEM])
         self.assertEqual([row['body'] for row in data['reference_comments']], [timeline['body'], listing['body']])
-        self.assertEqual(referenced_keys(data, 'jira.example'), ['CORE-321'])
+        self.assertEqual(named_keys(item_texts(data, [ITEM]), 'jira.example'), {'CORE-321'})
         self.assertEqual(data['activity'], [])
         self.assertEqual(client.warnings, [])
 

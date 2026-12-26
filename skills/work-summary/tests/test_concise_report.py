@@ -94,10 +94,7 @@ class ConciseReportTest(unittest.TestCase):
         issue = {'key':'TEST-123', 'url':'https://jira.example.test/browse/TEST-123',
                  'title':'Native ticket', 'status':'Active', 'status_category':'indeterminate',
                  'roles':['assigned'], 'sensitive':sensitive,
-                 'detail':{'fields':{'description':pr['url'], 'comment':{'comments':[]}}},
-                 'pr_links':[{'url':pr['url'], 'proof':'description',
-                              'evidence_url':'https://jira.example.test/browse/TEST-123',
-                              'sensitive':sensitive}]}
+                 'detail':{'fields':{'description':pr['url'], 'comment':{'comments':[]}}}}
         data['jira'] = {'metadata':{'status':'ok', 'site':'jira.example.test'},
                         'issues':[issue], 'activity':[]}
         associate_work(data['jira'],data['github'])
@@ -426,8 +423,6 @@ class ConciseReportTest(unittest.TestCase):
         mr='https://git.example.test/group/project/-/merge_requests/17'
         issue['detail']['fields']['description']=' '.join(
             [item['url'] for item in source['github']['prs']]+[mr])
-        issue['pr_links']=[{'url':item['url'],'proof':'description',
-            'evidence_url':issue['url'],'sensitive':False} for item in source['github']['prs']]
         associate_work(source['jira'],source['github'])
         return source,issue,mr
 
