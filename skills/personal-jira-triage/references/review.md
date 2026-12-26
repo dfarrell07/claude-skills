@@ -4,13 +4,13 @@ Review the first selected batch, not every candidate in parallel. Use two histor
 Supply only the user scope, full inventory/coverage ledger, raw-source access and selected decisions/drafts/identities/hashes.
 Do not supply drafter reasoning, a suggested verdict or oracle answers. Separate calls on one model can qualify; inherited-history
 agents and same-context persona switches cannot. Record the actual context mode and reviewer identities.
-Count a review only after the native delegation returns an actual report and a nonempty execution/context ID distinct from the other lens.
-Save the returned report and native proof; record its `execution_id` in the review. Waiting, planned calls, personas and empty agent
-results do not establish review. No returned independent reports means explicitly zero reviews and provisional drafts.
-Initialize validated independently reviewed draft coverage to zero. Derive it only from successful saved `check` output
-`audited_drafts` and the actual native returned-report ledger; absent packet/check/report ledger means zero validated drafts.
-Do not substitute a semantic-review count from personas or waits. Verify execution IDs/results before saying delegation started
-or completed. Returned findings with unvalidated provenance can inform a provisional draft without establishing a qualified audit.
+
+Count a review only when a native delegation returned an actual report and a nonempty execution/context ID distinct from the other
+lens; a claimed ID, a wait, a planned call, a persona or an empty result is none. Save the report and that proof, and record its
+`execution_id` in the review before you say that a delegation started or completed. Without such reports the drafts are
+provisional and stay useful for user review.
+Reviewed coverage starts at zero and counts only drafts that saved `check` output lists in `audited_drafts` and whose two returned
+reports you hold. Returned findings with unvalidated provenance can inform a provisional draft without counting.
 
 Use host-native delegation only when authorized. Constrain reviewer tools to reading evidence and reporting findings with the
 host's actual capabilities; portable frontmatter is not enforcement. Reviewers must not mutate Jira, PRs, source files or the
@@ -48,10 +48,8 @@ not fabricated approval or a requirement to install software, launch nested mode
 ## Record and resolve
 
 Save each returned verdict in `reviews.json` using the exact format in [the evidence reference](evidence.md).
-Use distinct reviewer IDs, observed native execution IDs and both `evidence` and `preservation` lenses.
 Record actual returned findings rather than reconstructing imaginary approvals from your own analysis.
-Review the current draft hash and every declared decision
-input fingerprint. A concrete unresolved material objection holds the candidate; majority voting cannot remove it.
+A concrete unresolved material objection holds the candidate; majority voting cannot remove it.
 Fix supported findings from evidence, recompute the changed draft hash and re-review affected drafts.
 
 After review, refresh mutable decision inputs as [the evidence reference](evidence.md#final-refresh-and-limits) describes.
@@ -59,7 +57,6 @@ Refresh artifact availability only when acceptance depends on it. Materially cha
 even when the target issue itself did not change, and a receipt cannot make stale captures fresh. Bound the correction loop and hold
 persistent disagreement.
 
-Run the offline checker, then report inventory, deep-triage and independently reviewed first-batch coverage separately.
-Save its actual output beside the packet and verify the reviewed-batch IDs against both returned reviewer reports before presenting.
-Sampling unchanged issues does not independently audit the whole portfolio. Unsupported review remains explicit; useful provisional
-drafts may still be presented for user review, with a read-only stop.
+Run the offline checker and save its actual output beside the packet, then report inventory, deep-triage and independently reviewed
+first-batch coverage separately.
+Sampling unchanged issues does not independently audit the whole portfolio.

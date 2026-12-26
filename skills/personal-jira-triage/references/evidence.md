@@ -1,7 +1,7 @@
 # Evidence, packets and drafts
 
 The helper uses Python 3.10+ and the standard library. It provides `collect` and offline `check`; there is no writer.
-Resolve its absolute path relative to the loaded skill, and pass arguments as arrays. `--help` describes each option.
+`SKILL.md` says how to run it, which exit codes to expect and what to do about them.
 
 ```text
 python3 ABSOLUTE_HELPER collect [--run-dir ABSOLUTE_PRIVATE_DIRECTORY]
@@ -11,53 +11,42 @@ python3 ABSOLUTE_HELPER collect [--run-dir ABSOLUTE_PRIVATE_DIRECTORY]
 python3 ABSOLUTE_HELPER check ABSOLUTE_PACKET_DIRECTORY
 ```
 
-Use new or empty unique private run paths outside repositories/installations; the default is a new directory under
-`$XDG_STATE_HOME/personal-jira-triage/`. `--root` defaults to the working directory.
 Never store tokens, private Jira exports or internal issue content in the public skill tree. Keep existing checkouts, configurations
-and completed receipts intact. On resume, inspect current evidence and prior receipts before proposing the same delta again.
+and completed receipts intact.
 
 `collect` saves `packet.json` and raw evidence under `raw/`; the agent authors decisions, drafts, reviews and refresh receipts.
-`--issue` selects enrichment, records `scope.triage_keys`, and adds non-inventory issues as context;
-it does not authorize another owner's edits. A focused run requires decisions only for those selected keys, including done/context
-issues; other inventory members remain untriaged. Without `triage_keys`, all active assigned issues require decisions.
-During online collection with imports, explicit `--issue` keys omit their imported issue/comments and recapture them into the new run.
-Explicit online `--pr` URLs likewise omit matching imported PR captures before a fresh native read; the original manifest stays unchanged.
-Unrelated complete imported captures retain their original cutoff; importing an old file does not refresh it.
-Incomplete imports may be replaced by a complete online native read; retain a named gap if recapture fails.
-Offline selection uses supplied captures and reports missing selected issue/comment sources. When only the comments are missing, it
-takes them from a complete imported native issue capture that embeds them all, at that capture's own site, time and reader.
-`--pr` fetches explicit PRs during native collection; offline collection reports a gap for each explicit PR lacking a complete
-matching import.
-Incomplete collection returns exit 2 while retaining named gaps, and prints a JSON summary with `packet_dir` on stdout.
-A collection error exits 1 with a JSON error on stderr and no summary; an argument error exits 2, also without one.
-Valid empty collection is success. `check` returns 0 for valid packets, including honest held/provisional results; invalid packets or
-unsupported audited-ready claims return 2. It checks consistency with saved evidence, not live freshness or semantic acceptance.
-Save the actual `check` output beside the packet; [the reviewer reference](review.md) defines how it counts toward reviewed coverage.
+Valid empty collection is success. Selecting captures:
+
+* `--issue` selects enrichment, records `scope.triage_keys`, and adds non-inventory issues as context;
+  it does not authorize another owner's edits.
+* `--pr` fetches explicit PRs.
+* Online with imports, both leave out the imported copy of what they name and read it again into the new run; the original
+  manifest stays unchanged. Other complete imports keep their original cutoff: importing an old file does not refresh it.
+  Incomplete imports may be replaced by a complete online native read; retain a named gap if recapture fails.
+* Offline, selected issues, comments and PRs without a complete matching import are gaps. When only the comments are missing, they are
+  taken from a complete imported native issue capture that embeds them all, at that capture's own site, time and reader.
+
+`check` returns 0 for valid packets, including honest held/provisional results; invalid packets or unsupported audited-ready claims
+return 2. It checks consistency with saved evidence, not live freshness or semantic acceptance.
 `provisional` lists detected limitations, including every gap `collect` recorded, not every provisional draft.
-Empty errors or limitations do not certify necessity, semantic inspection or readiness; read each draft's `ready` value and the
-validated `audited_drafts` list first, since `provisional` is usually long.
+Empty errors or limitations do not certify necessity, semantic inspection or readiness.
 
 ## Collect and enrich
 
-Start with authenticated identity and paginated assigned inventory across all accessible projects/statuses; use status category for
-active work. Do not cap at a familiar issue count. Discover open authored/assigned/review-requested PRs without creation-date filters.
 Additional recent merged/closed searches are leads; always fetch an older directly referenced PR.
 Union explicit issue/PR requests, plan references, related tracking, optional registry roots and local worktrees.
 Plan regex matches are unverified leads: read the relevant plan, expand compact keys/ranges such as `PROJECT-10/11`, and verify
 actual project/key identities. A finding prefix is neither universally Jira nor universally excluded by spelling alone.
-Classify other-owner/unassigned issues as context; their relationship alone does not authorize a change.
 Complete default discovery requires assigned inventory, active `reporter`, `watcher` and `former-assignee` Jira context queries,
 plus open Git `author`, `assignee`, `review-requested` and `involves` searches. Unsupported queries remain named gaps.
-Context roles are retained separately; merging relationship roles into one issue must not convert another owner's work into assigned work.
-Local discovery records its roots, depth-four boundary, exclusions and every discovered clone/worktree path.
-Enumerate registered worktrees for discovered repositories, including worktrees outside the scanned roots;
-inaccessible roots or worktrees remain gaps.
+Merging relationship roles into one issue must not convert another owner's work into assigned work.
+Local discovery records its roots, depth-four boundary, exclusions and every discovered clone/worktree path, including registered
+worktrees outside the scanned roots; inaccessible roots or worktrees remain gaps.
 
 The helper's CLI captures are the starting point. The agent must enrich relevant comments, history, review threads, checks/statuses,
 field schema and operation metadata through available native reads. An unsupported service/capability is a named gap.
 Successful collection validates captured scope; it does not prove uncaptured services, PR roles or relationships were searched.
 Establish completeness from uncapped, fully paginated reads with stated cutoffs; treat old capped/cache/date-filtered output as leads.
-Credentials remain in their native clients.
 
 Record query, capture time, unique IDs and actual page termination. Reject repeated tokens, missing pages, contradictory duplicates
 and failures disguised as empty lists. Split GitHub searches exceeding its cap/incomplete-result signal or disclose incomplete scope.
@@ -70,19 +59,17 @@ The helper invokes each native read once with a timeout; it does not implement r
 The agent may make bounded native retries only for clearly transient failures; authentication/permission/schema failures remain gaps.
 Inspect every child exit and validate explicit resource shapes.
 
-Every deeply triaged issue needs full native fields and complete accessible comments. Use relevant history to resolve ownership or
-scope changes. PR title/blob equality is a lead, not merge attribution. Read native merge state and relevant ancestry; compare the
+Use relevant history to resolve ownership or scope changes. Read native merge state and relevant ancestry; compare the
 current target branch separately from an old PR base SHA. Keep combined statuses and individual check failures/skips/missing jobs
-distinct. Collect domain artifacts only when original acceptance requires them; an unavailable artifact is not proven absent.
+distinct. An unavailable artifact is not proven absent.
 Resolve relative PR references in their stated repository before inferring absence or completion.
 Conflicting progress receipts require candidate/artifact or owner evidence; a later empty bot receipt alone does not overturn
 historical success or justify new acceptance criteria. Retrieve existing candidate-specific results or owner confirmation before
 recommending another engineering run; missing current evidence alone does not establish that rerunning a pipeline is needed.
 Historical blocker resolution is report-only unless current misleading fields, an explicit request or an actionable handoff needs
 an update. Keep prerequisite merges and separate contribution tasks distinct; neither supplies unverified original acceptance.
-Retain existing engineering checklists even when they look templated. Unknown acceptance is a hold, not a choice to close now or
-wait for a newly invented gate. Missing evidence supports unknown completion or start state, not a claim that no other PR/work exists
-or that listed work has not started.
+Unknown acceptance is a hold, not a choice to close now or wait for a newly invented gate. Missing evidence supports unknown
+completion or start state, not a claim that no other PR/work exists or that listed work has not started.
 Compare modification time to source capture time before calling a baseline stale: a capture after the modification reflects it.
 Complete capture counts do not prove full semantic inspection. For large responses, inspect all scoped fields and comments in chunks
 or use a navigational projection retaining every comment's ID, timestamp, author, visibility and body text, native link/card URLs,
@@ -98,7 +85,7 @@ Export native reads through available host tools into a private directory. Keep 
 Pass a manifest with `collect --imports ABSOLUTE_MANIFEST --offline --run-dir ABSOLUTE_NEW_RUN_DIRECTORY` to avoid remote/authenticated
 client reads. Local read-only Git discovery still runs for available checkouts.
 Complete imported inventory/issues/comments can replace unavailable `acli`; corresponding Git captures can replace missing `gh`.
-Missing identity, metadata or page proof remains a gap. The helper invokes no connector and manages no credentials.
+Missing identity, metadata or page proof remains a gap.
 
 The envelope is `{"schema_version": 1, "sources": [...]}`. Each source has:
 
@@ -195,12 +182,17 @@ It returns named discovery gaps for absent contextual/Git captures; add those ca
 `packet.json` contains `schema_version`, `collected_at`, `identities`, `sources`, `inventory`, `gaps`, `leads`, `local` and `scope`.
 Each source includes its stable ID, service/site/kind/resource, capture time/schema, identity reference, raw path/hash,
 decision `fingerprint`, completeness and pagination. Inventory rows contain `key`, `role`, `active` and available issue/site identity;
-roles are `assigned`, `context` or `specialist`. Optional `scope.triage_keys` is a nonempty unique list of inventoried issue keys
-selected for deep triage; it limits required decisions and eligible drafts, not inventory discovery or authorization.
-Absent that field, the default scope is all active assigned issues. `scope.selected_context_keys` separately records explicitly
-selected other-owned context.
-Before drafting, record the actual user request in `scope.user_request`; audited drafts require a nonempty string.
-Do not leave the collector's default scope as proof of intent or replace the request with inferred authorization.
+roles are `assigned`, `context` or `specialist`.
+
+`scope` holds what the user asked for; record it before drafting:
+
+* `user_request`: the actual request, a nonempty string. The collector's default scope is no proof of intent, and an inferred
+  authorization does not replace the request.
+* `selected_context_keys`: explicitly selected other-owned context.
+* `triage_keys`, optional: a nonempty unique list of inventoried issue keys selected for deep triage, done and context issues included.
+  Only these need decisions and may have drafts; other members stay untriaged. It neither limits discovery nor authorizes changes.
+  Without it, all active assigned issues need decisions.
+
 Retain raw hashes for provenance; fingerprints omit known transport metadata but conservatively retain full native fields and content.
 They also bind service/site/resource/schema, reader reference, access, completeness, pagination and fidelity proof.
 Artifact fingerprints additionally bind the captured byte hash; ordinary JSON formatting changes do not invalidate a review.
@@ -212,17 +204,14 @@ The agent writes three sibling JSON lists. IDs refer to saved sources; do not in
   Dispositions are `no_change`, `candidate`, `held`, `needs_decision` and `specialist`.
 * `drafts.json`: `id`, `key`, `kind`, exact native `request`, `baseline`, `evidence`, `decision_inputs`, `preserved_fields`,
   `scope_hash`, `ready`, `hash`.
-  `baseline` binds issue, comments and relevant metadata source IDs. `decision_inputs` lists every supporting input, including child,
-  owner and PR/check evidence, including the baseline IDs and each referenced native identity source ID.
-  Each draft must include all evidence declared by its candidate decision in `decision_inputs`; review those sources and refresh
-  their mutable evidence.
-  This reader-input closure prevents an unchanged identity reference from hiding a changed principal. `ready` defaults to `provisional`;
-  `audited` requests validation of an audited claim, not proof of it.
+  `baseline` binds issue, comments and relevant metadata source IDs. `decision_inputs` lists every supporting input: the baseline IDs,
+  child, owner and PR/check evidence, all evidence declared by its candidate decision, and each referenced native identity source ID,
+  so that an unchanged identity reference cannot hide a changed principal. Review those sources and refresh the mutable ones.
+  `ready` defaults to `provisional`; `audited` requests validation of an audited claim, not proof of it.
 * `reviews.json`: `reviewer_id`, observed native `execution_id`, `lens`, `context_mode`, `draft_id`, `draft_hash`,
   `evidence_fingerprints`, `verdict`.
   Lenses are `evidence` and `preservation`; audited drafts require distinct reviewers with `history_free` contexts and `accept` verdicts.
-  Save actual returned reports/native execution proof. A nonempty claimed ID alone cannot prove a delegation happened;
-  actual host calls/results must support it. Empty waits or self-checks leave drafts provisional.
+  [The reviewer reference](review.md) says what counts as a review.
 
 The draft hash covers its entire canonical JSON object except `hash`. Set the requested `ready` value before hashing and submitting
 to reviewers; changing it afterward changes the reviewed revision. Only a successful check with both current reviews and a real
@@ -286,8 +275,7 @@ Hold such edits. The checker reconstructs the full document and rejects undeclar
 ```
 
 A null/empty built-in description may start from an empty native document and use `append` at `["content"]`.
-An empty custom field needs live editable textarea metadata for that initialization. Existing documents are never rebuilt;
-their marks, attributes and unknown nodes remain intact, and adding an already-present link is rejected.
+An empty custom field needs live editable textarea metadata for that initialization. Adding an already-present link is rejected.
 
 This footprint is part of the draft hash; semantic necessity and meaning still need independent review.
 When native baseline content is unavailable, keep the human draft provisional in the summary;
@@ -295,10 +283,7 @@ do not fabricate an exact native request or baseline to satisfy the checker.
 
 For each human draft also provide issue key/title, current status/owner, exact old/new wording (unabridged changed text leaves),
 reason/primary evidence, dependency order, status/resolution choice including `keep`, preserved fields and unfinished work.
-Comment absence alone is not a useful delta. Accurate open tracking or uncertain acceptance normally belongs in the summary/held
-ledger, unless misleading current tracking, an explicit request or an actionable handoff establishes a needed update.
-Preserve native ADF unknown nodes/marks/attributes and URLs; detect `inlineCard`/`blockCard`, mentions and structural separators.
-Only identified node edits/missing exact link additions are appropriate. Ambiguous matches stay held. HTML is secondary evidence.
+Detect `inlineCard`/`blockCard`, mentions and structural separators. Ambiguous matches stay held. HTML is secondary evidence.
 Combine compatible description changes into one request. A dependent transition must follow verified link updates with a fresh
 post-link baseline; a draft batch does not authorize execution or promise an old baseline will remain valid.
 
@@ -320,8 +305,8 @@ retain only decisions and reviews still valid for their exact saved fingerprints
 The receipt cutoff cannot precede the referenced captures. Current material reviewer objections hold the draft;
 historical objections bound to older payload/evidence revisions remain history rather than permanently blocking a corrected draft.
 
-An offline check cannot create a genuine live refresh. Valid old or incomplete packets remain useful provisional records;
-audited-current describes the stated capture cutoff, never permanent freshness or permission to write.
+An offline check cannot create a genuine live refresh; audited-current describes the stated capture cutoff, never permanent freshness
+or permission to write.
 For an interrupted prior write, reconcile receipts with current native state before redrafting. Derived status/chart changes need
 schema/history evidence; transport `self`/icon URLs can differ without changing native IDs. Never normalize user-content links to
 make preservation pass or replay an operation merely because its renderer failed.
