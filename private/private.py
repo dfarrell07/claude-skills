@@ -558,15 +558,26 @@ def verify_tar(data):
     return manifest
 
 
-def carry_unselected(old, new, keep, rel=''):
-    """Move what old holds outside the selection (ignored files, local git config and hooks) into new.
+def now_ignored(folder, before, after):
+    """The files in manifest before, not in after, that the rules in folder, the new copy, ignore: nobody deleted
+    those, they only stopped travelling."""
+    keep = selection(folder)
+    if keep is None:
+        return set()
+    before, after = ({l.partition('  ')[2][len('data/'):] for l in m.split('\n')[:-1]} for m in (before or '', after))
+    gone = {path for path in before - after if not path.startswith('.git/') and composed(path) not in keep}
+    return matching_rules(folder, gone)
+
+
+def carry_unselected(old, new, keep, ignored, rel=''):
+    """Move what old holds outside the selection (files ignored there or in new, local git config and hooks) into new.
 
     Returns the paths left behind in old (a clash, or an error); the caller then keeps old.
     """
     left = []
     for child in sorted((old / rel).iterdir()):
         sub = f'{rel}/{child.name}' if rel else child.name
-        if not kept(sub, keep):
+        if sub in ignored or not kept(sub, keep):
             if sub.startswith('.git/') and sub.endswith('.lock'):
                 continue
             if sub.startswith('.git/') and not (new / '.git').is_dir():
@@ -580,7 +591,7 @@ def carry_unselected(old, new, keep, rel=''):
             except OSError:
                 left.append(sub)
         elif child.is_dir() and not child.is_symlink():
-            left += carry_unselected(old, new, keep, sub)
+            left += carry_unselected(old, new, keep, ignored, sub)
     return left
 
 
@@ -751,6 +762,7 @@ def _open(name, folder=None, force=False, identity=None, adopt=False):
         if manifest_of(staging / 'data') != manifest:
             raise Refused('extracted files differ from the manifest')
         os.chmod(staging / 'data', 0o700)
+        ignored = now_ignored(staging / 'data', local, manifest)
         flush(staging / 'data')  # else a power cut in the next seconds can leave empty files, with the old ones gone
         if os.path.lexists(folder):
             aside = previous
@@ -779,7 +791,9 @@ def _open(name, folder=None, force=False, identity=None, adopt=False):
             reasons.append('it changed while decrypting')
         if local is not None and not in_history(state.get('blob')):
             reasons.append(f'the version it held is no longer on {BRANCH}')
-        left = carry_unselected(aside, folder, selection(aside))
+        if ignored:
+            print(f'{name} now ignores {describe(sorted(ignored))}: kept here, but no longer sealed')
+        left = carry_unselected(aside, folder, selection(aside), ignored)
         if left:
             reasons.append(f'could not move {describe(left)} into the new copy')
         if reasons:
