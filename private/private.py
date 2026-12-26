@@ -255,7 +255,7 @@ def load_state(name):
     blob, dir, manifest  the archive it last sealed or opened, the directory it syncs and the files both held then
     pushing              the same three for a seal that has not been recorded as pushed
     looked               the archive last opened elsewhere to look at or merge, until the next seal or sync
-    opening              for each unfinished open [what it left behind, directory opened, whether that is whole again]
+    opening              {work directory: directory opened} for each unfinished open (see open_archive)
     """
     path = state_file(name)
     state = json.loads(path.read_text()) if path.is_file() else {}
@@ -266,9 +266,9 @@ def load_state(name):
 
 
 def update_state(name, **changes):
-    """Replace these values in what is remembered of NAME; None or [] forgets one."""
+    """Replace these values in what is remembered of NAME; None or {} forgets one."""
     path = state_file(name)
-    state = {k: v for k, v in {**load_state(name), **changes}.items() if v not in (None, [])}
+    state = {k: v for k, v in {**load_state(name), **changes}.items() if v not in (None, {})}
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     with os.fdopen(fd, 'w') as stream:
         json.dump(state, stream)
@@ -283,17 +283,17 @@ def synced_with(name, folder, manifest):
 
 
 def leftovers(name):
-    """The entries of opening that are still there."""
-    return [e for e in load_state(name).get('opening', []) if os.path.lexists(e[0])]
+    """(work directory, directory opened) of each unfinished open of NAME whose work directory is still there."""
+    return [(Path(w), opened) for w, opened in load_state(name).get('opening', {}).items() if os.path.lexists(w)]
 
 
 def refuse_moved_aside(name, folder):
     """Refuse to seal what appeared in folder after an open set it aside and was killed: it is not the whole."""
-    for path, opened, whole in leftovers(name):
-        if opened == str(folder) and not whole and '.replaced-' in Path(path).name:
-            raise Refused(f'an interrupted open moved {folder} to {path} and stopped before the new copy was in place, '
-                          f'so {folder} may hold only what was written since: move back what you need, delete the '
-                          f'moved copy and repeat this command')
+    for work, opened in leftovers(name):
+        if opened == str(folder) and (work / 'previous').exists() and (work / 'data').exists():
+            raise Refused(f'an interrupted open moved {folder} to {work / "previous"} and stopped before the new copy '
+                          f'was in place, so {folder} may hold only what was written since: move back what you need, '
+                          f'delete {work} and repeat this command')
 
 
 def resolve_dir(name, folder, state):
@@ -305,8 +305,8 @@ def resolve_dir(name, folder, state):
 
 
 def refuse_committable(folder):
-    """Plaintext must never land where a git repository would pick it up: neither folder nor the copies that
-    open_archive keeps beside it."""
+    """Plaintext must never land where a git repository would pick it up: neither folder nor open_archive's
+    work directories beside it."""
     try:
         folder.resolve().relative_to(HERE.parent)
         raise Refused(f'{folder} is inside this repository: open outside it')
@@ -319,7 +319,7 @@ def refuse_committable(folder):
     top = git(*SAFE_GIT, 'rev-parse', '--show-toplevel', cwd=probe, ok=(0, 128)).stdout.decode().strip()
     if not top:
         return
-    beside = [(folder.name, ''), (f'.{folder.name}.', '*'), (f'{folder.name}.replaced-', '*')]
+    beside = [(folder.name, ''), (f'{folder.name}.replaced-', '*')]
     tracked = [(name, rest) for name, rest in beside if git(
         *SAFE_GIT, 'check-ignore', '-q', str(folder.with_name(name + rest)), cwd=top, ok=(0, 1)).returncode]
     if tracked:
@@ -747,39 +747,42 @@ def open_archive(name, folder=None, force=False, identity=None, adopt=False):
     data = decrypt(name, cipher, identity)
     manifest = verify_tar(data)
     folder.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(dir=folder.parent, prefix=f'.{folder.name}.'))
-    aside, earlier = None, leftovers(name)
-    previous = folder.with_name(f'{folder.name}.replaced-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}')
+    # What folder holds moves into the work directory as previous, then the new copy moves out of it: whatever an
+    # interrupted open leaves there says how far it got
+    work = folder.with_name(f'{folder.name}.replaced-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}')
+    new, previous, earlier = work / 'data', work / 'previous', leftovers(name)
+    update_state(name, opening={str(w): opened for w, opened in [*earlier, (work, str(folder))]})
+    work.mkdir(mode=0o700)
     try:
-        update_state(name, opening=[*earlier, *([str(p), str(folder), False] for p in (staging, previous))])
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
-            tar.extractall(staging, filter='data')
-        if manifest_of(staging / 'data') != manifest:
+            tar.extractall(work, [m for m in tar if m.name != MANIFEST], filter='data')
+        if manifest_of(new) != manifest:
             raise Refused('extracted files differ from the manifest')
-        os.chmod(staging / 'data', 0o700)
-        ignored = now_ignored(staging / 'data', local, manifest)
-        flush(staging / 'data')  # else a power cut in the next seconds can leave empty files, with the old ones gone
+        os.chmod(new, 0o700)
+        ignored = now_ignored(new, local, manifest)
+        flush(new)  # else a power cut in the next seconds can leave empty files, with the old ones gone
         if os.path.lexists(folder):
-            aside = previous
-            os.rename(folder, aside)
+            os.rename(folder, previous)
         try:
-            os.rename(staging / 'data', folder)
+            os.rename(new, folder)
         except OSError:
-            if aside:
-                os.rename(aside, folder)
+            if os.path.lexists(previous):
+                os.rename(previous, folder)
             raise
-        earlier = [[path, opened, whole or opened == str(folder)] for path, opened, whole in earlier]
-        update_state(name, opening=[*earlier, *([str(p), str(folder), True] for p in (staging, previous))])
     finally:
-        shutil.rmtree(staging)  # holds no user files: they move only after the swap
+        if not os.path.lexists(previous):
+            shutil.rmtree(work)
+    for old, opened in earlier:
+        if opened == str(folder) and (old / 'previous').exists():
+            shutil.rmtree(old / 'data', ignore_errors=True)  # folder is whole again without it
     if synced:
         synced_with(name, folder, manifest)
-    if aside:
+    if os.path.lexists(previous):
         reasons = []
         if force and local is not None:
             reasons.append('replaced with --force')
         try:
-            changed = content(manifest_of(aside)) != content(local) if local is not None else not is_empty(aside)
+            changed = content(manifest_of(previous)) != content(local) if local is not None else not is_empty(previous)
         except Refused:
             changed = True
         if changed:
@@ -788,16 +791,16 @@ def open_archive(name, folder=None, force=False, identity=None, adopt=False):
             reasons.append(f'the version it held is no longer on {BRANCH}')
         if ignored:
             print(f'{name} now ignores {describe(sorted(ignored))}: kept here, but no longer sealed')
-        left = carry_unselected(aside, folder, selection(aside), ignored)
+        left = carry_unselected(previous, folder, selection(previous), ignored)
         if left:
             reasons.append(f'could not move {describe(left)} into the new copy')
         if reasons:
-            print(f'the previous {folder.name} is kept at {aside} ({"; ".join(reasons)})')
+            print(f'the previous {folder.name} is kept at {previous} ({"; ".join(reasons)})')
         else:
-            shutil.rmtree(aside)  # it matched the archive this computer last sealed or opened, still in history
+            shutil.rmtree(work)  # it matched the archive this computer last sealed or opened, still in history
     if (folder / '.git').is_dir() and not (folder / '.git' / 'config').exists():
         (folder / '.git' / 'config').write_text(MINIMAL_CONFIG)
-    update_state(name, opening=earlier)
+    update_state(name, opening={str(w): opened for w, opened in leftovers(name) if w != work})
     report('opened', name, folder, cipher, manifest)
     if not synced:
         update_state(name, looked=blob)
@@ -808,11 +811,12 @@ def assess(name, folder=None):
     """(folder, state, blob, local, pulled, edited) for NAME on this computer."""
     state, blob = load_state(name), archives().get(name)
     folder = resolve_dir(name, folder, state)
-    for path, opened, _ in leftovers(name):
+    for work, opened in leftovers(name):
+        previous = work / 'previous'
         print(f'{name}: an open was interrupted (unless it is still running) and left '
-              + (f'the previous {opened} at {path}: it may hold edits that were never sealed, besides ignored files, '
-                 f'.git/config and hooks. Compare it with {opened}, keep what you need, then delete it'
-                 if '.replaced-' in Path(path).name else f'an unfinished copy at {path}: delete it'))
+              + (f'the previous {opened} at {previous}: it may hold edits that were never sealed, besides ignored '
+                 f'files, .git/config and hooks. Compare it with {opened}, keep what you need, then delete {work}'
+                 if previous.exists() else f'an unfinished copy at {work}: delete it'))
     present = folder.is_dir() and not is_empty(folder)
     local = manifest_of(folder) if present else None
     pulled = blob is not None and state.get('blob') != blob

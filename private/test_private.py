@@ -105,6 +105,10 @@ class Lifecycle(unittest.TestCase):
                 f'import private\n{patch}\nsys.exit(private.main({[*command, "-i", str(self.keys[0])]!r}))\n')
         return run(sys.executable, '-c', code, env=dict(os.environ, XDG_DATA_HOME=str(self.home[computer])))
 
+    def set_aside(self, folder):
+        """The previous copies of folder that an open kept or left behind."""
+        return list(folder.parent.glob(f'{folder.name}.replaced-*/previous'))
+
     def branch_files(self):
         return git('--git-dir', str(self.tmp / 'remote.git'), 'ls-tree', '--name-only', 'private-data',
                    cwd=self.tmp).split()
@@ -183,9 +187,11 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('this computer syncs demo with', self.refused('a', 'seal', 'demo', str(other)))
         (self.store['a'] / 'a.md').write_text('unsealed\n')
         self.ok('a', 'open', 'demo', '--force')
-        aside = [p for p in self.home['a'].iterdir() if '.replaced-' in p.name]
+        aside = self.set_aside(self.store['a'])
         self.assertEqual(len(aside), 1)
         self.assertEqual((aside[0] / 'a.md').read_text(), 'unsealed\n')
+        self.assertEqual(aside[0].parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.ok('a', 'status').count('demo'), 2)  # up to date, and no word of an interrupted open
 
     def test_forced_seal_after_a_merge_never_drops_a_third_computers_push(self):
         # a and b conflict; while b merges a's version, c opens it, edits it and pushes.
@@ -320,7 +326,7 @@ class Lifecycle(unittest.TestCase):
         # killed when the new copy is in place and the ignored files are about to move into it
         kill = 'private.carry_unselected = lambda *a: os.kill(os.getpid(), signal.SIGKILL)'
         self.assertEqual(self.patched('b', kill, 'sync', 'demo').returncode, -9)
-        aside = next(p for p in self.home['b'].iterdir() if '.replaced-' in p.name)
+        aside, = self.set_aside(self.store['b'])
         self.assertEqual((aside / 'raw' / 'mine.json').read_text(), 'b only')
         left = f'left the previous {self.store["b"]} at {aside}: it may hold edits that were never sealed'
         self.assertIn('demo: up to date', self.ok('b', 'status'))
@@ -333,15 +339,15 @@ class Lifecycle(unittest.TestCase):
         self.ok('a', 'sync', 'demo')
         self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
         self.assertIn(left, self.ok('b', 'status'))  # a later open keeps the note
-        shutil.rmtree(aside)
+        shutil.rmtree(aside.parent)
         look = self.tmp / 'look'
         self.ok('b', 'open', 'demo', str(look))
         (look / 'a.md').write_text('edited while looking\n')
         self.assertEqual(self.patched('b', kill, 'open', 'demo', str(look), '--force').returncode, -9)
-        aside = next(p for p in self.tmp.iterdir() if '.replaced-' in p.name)
+        aside, = self.set_aside(look)
         self.assertIn(f'left the previous {look} at {aside}', self.ok('b', 'status'))
         self.assertIn(f'Compare it with {look}, keep', self.ok('b', 'status'))
-        shutil.rmtree(aside)
+        shutil.rmtree(aside.parent)
         self.assertNotIn('interrupted', self.ok('b', 'status'))
 
     def test_a_new_copy_is_on_disk_before_it_replaces_the_old_one(self):
@@ -374,20 +380,17 @@ class Lifecycle(unittest.TestCase):
         kill = 'rename = os.rename\nos.rename = lambda *a: (rename(*a), os.kill(os.getpid(), signal.SIGKILL))'
         self.assertEqual(self.patched('a', kill, 'open', 'demo', '--force').returncode, -9)
         self.assertFalse(store.exists())
-        aside = next(p for p in self.home['a'].iterdir() if '.replaced-' in p.name)
+        aside, = self.set_aside(self.store['a'])
         store.mkdir()
         (store / 'journal.md').write_text('all there is now\n')
-        unfinished = next(p for p in self.home['a'].iterdir() if p.name.startswith('.demo.'))
         for command in (('sync', 'demo'), ('seal', 'demo'), ('seal', 'demo', '--force')):
             self.assertIn(f'moved {store} to {aside}', self.refused('a', *command))
-        shutil.rmtree(unfinished)  # as status says to: the older directory still counts
-        self.assertIn(f'moved {store} to {aside}', self.refused('a', 'sync', 'demo'))
         shutil.rmtree(store)
         self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
         self.assertIn(f'left the previous {store} at {aside}', self.ok('a', 'status'))
         (store / 'b.md').write_text('more\n')
         self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo'))  # a whole copy is in place again
-        shutil.rmtree(aside)
+        shutil.rmtree(aside.parent)
         self.assertNotIn('interrupted', self.ok('a', 'status'))
 
     def on_age(self, mode, script):
@@ -508,7 +511,7 @@ class Lifecycle(unittest.TestCase):
         late = self.on_age('--decrypt', f'echo late >> {self.store["b"]}/journal.md')
         out = self.ok('b', 'sync', 'demo', extra_env=late)
         self.assertIn('changed while decrypting', out)
-        aside = [p for p in self.home['b'].iterdir() if '.replaced-' in p.name]
+        aside = self.set_aside(self.store['b'])
         self.assertEqual((aside[0] / 'journal.md').read_text(), 'late\n')
 
     def test_writes_into_a_new_directory_during_decrypt_are_kept(self):
@@ -516,7 +519,7 @@ class Lifecycle(unittest.TestCase):
         store = self.store['b']
         first = self.on_age('--decrypt', f'mkdir -p {store}; echo first >> {store}/journal.md')
         self.assertIn('changed while decrypting', self.ok('b', 'sync', 'demo', extra_env=first))
-        aside = [p for p in self.home['b'].iterdir() if '.replaced-' in p.name]
+        aside = self.set_aside(self.store['b'])
         self.assertEqual((aside[0] / 'journal.md').read_text(), 'first\n')
 
     def test_old_version_dropped_by_squash_is_kept(self):
@@ -555,8 +558,8 @@ class Lifecycle(unittest.TestCase):
         other = self.tmp / 'other'
         look, ignore = other / 'my [data]' / 'demo', (other / '.gitignore').resolve()  # /var is a link on a Mac
         git('init', '-q', str(other), cwd=self.tmp)
-        lines = [r'/my \[data]/demo', r'/my \[data]/.demo.*', r'/my \[data]/demo.replaced-*']
-        for have, what in enumerate(('it', 'the copies an open keeps beside it', 'the copies an open keeps beside it')):
+        lines = [r'/my \[data]/demo', r'/my \[data]/demo.replaced-*']
+        for have, what in enumerate(('it', 'the copies an open keeps beside it')):
             ignore.write_text('\n'.join(lines[:have]) + '\n')
             message = self.refused('b', 'open', 'demo', str(look))
             self.assertIn(f'would track {what}: add {" and ".join(lines[have:])} to {ignore}, or open', message)
@@ -565,7 +568,7 @@ class Lifecycle(unittest.TestCase):
         self.ok('b', 'open', 'demo', str(look))
         (look / 'a.md').write_text('mine\n')
         self.ok('b', 'open', 'demo', str(look), '--force')
-        self.assertEqual(len([p for p in look.parent.iterdir() if '.replaced-' in p.name]), 1)
+        self.assertEqual(len(self.set_aside(look)), 1)
         self.assertEqual(git('status', '--porcelain', cwd=other), '?? .gitignore\n')
 
     def test_open_reaches_an_enclosing_work_tree_through_a_link(self):
@@ -654,7 +657,7 @@ class Lifecycle(unittest.TestCase):
         out = self.ok('b', 'open', 'demo', '--force')
         self.assertIn('could not move notes into the new copy', out)
         self.assertEqual((b / 'raw' / 'mine.json').read_text(), 'b only')
-        aside = [p for p in self.home['b'].iterdir() if '.replaced-' in p.name]
+        aside = self.set_aside(self.store['b'])
         self.assertEqual((aside[0] / 'notes' / 'cache.tmp').read_text(), 'x')
 
     def test_a_file_another_computer_starts_to_ignore_stays(self):
@@ -1148,8 +1151,7 @@ class Lifecycle(unittest.TestCase):
             git('push', '-q', '-f', 'origin', f'{commit}:refs/heads/private-data', cwd=self.tmp / 'a')
             self.assertIn(want, self.refused('b', 'open', f'bad{n}', str(self.tmp / 'bad')))
             self.assertIn(want, self.refused('b', 'verify', f'bad{n}'))
-            self.assertFalse((self.tmp / 'bad').exists())
-            self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith('.')], [])
+            self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith('bad')], [])
 
     def test_size_cap_and_check(self):
         sys.path.insert(0, str(HERE))
