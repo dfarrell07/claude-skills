@@ -239,8 +239,8 @@ class Shared(unittest.TestCase):
         self.assertEqual(b.shared_assess([wk(96, 20)], self.at(6, 12))[0], "spare", "past every cap")
         five_ = lambda left: b.Pool("5h", left, b.H5, self.at(6, 12) + 3 * H)
         self.assertEqual(b.shared_assess([five_(40), wk(5, 20)], self.at(6, 12))[0], "spare", "owner busy")
-        self.assertIn("[5h left 40%]", b.shared_assess([five_(40), wk(5, 20)], self.at(6, 12))[2])
-        self.assertIn("[5h left 100%]", b.shared_assess([wk(5, 20)], self.at(6, 12))[2], "no open window")
+        self.assertEqual(b.lapse_of(b.shared_assess([five_(40), wk(5, 20)], self.at(6, 12))[2]).left_5h, 40)
+        self.assertEqual(b.lapse_of(b.shared_assess([wk(5, 20)], self.at(6, 12))[2]).left_5h, 100, "no open window")
         verdict, _, why = b.shared_assess([five_(4), wk(5, 20)], self.at(6, 12))
         self.assertEqual(verdict, "blocked")
         self.assertIn("keeping 5%", why)
@@ -1039,12 +1039,16 @@ class Parsers(unittest.TestCase):
             self.assertIsNone(c.reset)
             self.assertEqual(b.fresh(c, NOW).left, 20)  # not taken for a window long past, so full again
 
-    def test_judge_keeps_the_reset_expiry_it_used(self):
-        pools = [b.Pool("week", 30, b.WEEK, NOW + timedelta(days=3))]
-        for expiry in (NOW + timedelta(hours=5), None):  # a launch compares with this, not with a second read
-            with unittest.mock.patch.object(b, "reset_lapse", return_value=expiry):
-                b.judge("claude:personal2", pools, NOW)
-            self.assertEqual(b.JUDGED.reset_lapse, expiry)
+    def test_a_lapse_reason_keeps_the_reset_expiry_it_used(self):
+        pools = [b.Pool("week", 30, b.WEEK, NOW + timedelta(days=3)), b.Pool("5h", 100, b.H5, NOW + timedelta(hours=4))]
+        expiry = NOW + timedelta(hours=5)  # a launch compares with this, not with a second read
+        with unittest.mock.patch.object(b, "reset_lapse", return_value=expiry), \
+                unittest.mock.patch.object(b, "reset_extra", return_value=50.0):
+            why = b.judge("claude:personal2", pools, NOW)[2]
+        self.assertEqual(b.lapse_of(why), b.Lapse(100, True, expiry))
+        with unittest.mock.patch.object(b, "reset_lapse", return_value=None), \
+                unittest.mock.patch.object(b, "reset_extra", return_value=0.0):
+            self.assertIsNone(b.lapse_of(b.judge("claude:personal2", pools, NOW)[2]))
 
     def test_claude_probe_fails_closed_on_anything_odd(self):
         rl = '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":%s}}'
