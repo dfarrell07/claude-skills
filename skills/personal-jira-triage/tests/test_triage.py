@@ -1282,8 +1282,12 @@ class PacketCase(unittest.TestCase):
     def saved(self, identifier):
         return next(source for source in self.packet["sources"] if source["id"] == identifier)
 
-    def update_source(self, identifier, payload):
+    def update_source(self, identifier, payload=None, **record):
+        """Give a source another value or record, with the hash and fingerprint of a real capture."""
         item = self.saved(identifier)
+        item.update(record)
+        if payload is None:
+            payload = json.loads((self.run / item["raw_path"]).read_text())
         write_json(self.run / item["raw_path"], payload)
         item["sha256"] = hashlib.sha256((self.run / item["raw_path"]).read_bytes()).hexdigest()
         item["fingerprint"] = triage.source_fingerprint(payload, item)
@@ -1308,14 +1312,14 @@ class PacketCase(unittest.TestCase):
         self.assertFalse(self.log.exists(), "Offline check attempted an external command")
         return json.loads(result.stdout or result.stderr)
 
-    def candidate(self, kind="fields", request=None, ready="audited"):
+    def candidate(self, kind="fields", request=None, ready="audited", **changes):
         draft = {"id": "draft-1", "key": KEY, "kind": kind,
                  "request": request or {"fields": {"summary": "Fix the synthetic title"}},
                  "baseline": {"issue": "issue", "comments": "comments", "metadata": "metadata"},
                  "evidence": ["issue", "comments", "metadata"],
                  "decision_inputs": ["identity", "issue", "comments", "metadata"],
                  "preserved_fields": ["description", "customfield_keep"], "ready": ready,
-                 "scope_hash": triage.canonical_hash(self.packet["scope"])}
+                 "scope_hash": triage.canonical_hash(self.packet["scope"]), **changes}
         self.drafts = [draft]
         self.decisions[0].update(disposition="candidate", draft_ids=[draft["id"]])
         self.sign(draft)
@@ -1386,26 +1390,173 @@ class PacketCase(unittest.TestCase):
         self.artifact_candidate(anonymous=True)
         self.check()
 
-    def test_artifact_reader_from_another_site_cannot_authorize_capture(self):
-        source, artifact = self.artifact_candidate()
-        self.check()
-        source["site"] = "https://other-cluster.example.invalid"
-        self.update_source("artifact", artifact)
-        self.review_and_refresh()
-        self.check(False)
+    def refusals(self, cases):
+        """Each case makes one thing wrong in a packet of its own; check must give that reason."""
+        for reason, spoil in cases:
+            with self.subTest(reason):
+                self.setUp()
+                spoil(self)
+                self.save()
+                self.assertIn(reason, triage.check(self.run)["errors"])
 
-    def test_incomplete_supporting_artifact_cannot_be_audited(self):
-        source, _ = self.artifact_candidate()
-        self.check()
-        source["complete"] = False
-        self.check(False)
+    def test_check_refuses_evidence_that_does_not_hold(self):
+        other = "https://other.example.invalid"
+        rows = lambda t: t.packet["inventory"]
+        outside = lambda t: write_json(t.root / "outside.json", t.issue)
+        symlink = lambda t: (outside(t), (t.run / "raw/issue.json").unlink(), (t.run / "raw/issue.json").symlink_to(t.root / "outside.json"))
+        self.refusals([
+            ("unsupported packet schema", lambda t: t.packet.update(schema_version=True)),
+            ("duplicate source id", lambda t: t.packet["sources"].append(dict(t.saved("issue")))),
+            ("contradictory duplicate native resource", lambda t: t.source("second-issue", "jira_issue", KEY, {**t.issue, "id": "102"})),
+            ("raw evidence hash mismatch: issue", lambda t: write_json(t.run / "raw/issue.json", {**t.issue, "id": "102"})),
+            ("source fingerprint mismatch: issue", lambda t: t.saved("issue").update(schema="another")),
+            ("missing native source provenance", lambda t: t.update_source("issue", schema="")),
+            ("source complete must be boolean", lambda t: t.update_source("issue", complete="true")),
+            ("resource service/kind mismatch", lambda t: t.update_source("issue", service="git")),
+            ("source site must identify canonical HTTPS host", lambda t: t.update_source("issue", site=SITE + "/")),
+            ("complete source lacks pagination proof", lambda t: t.update_source("comments", pagination={})),
+            ("invalid source: capture timestamp must include timezone", lambda t: t.update_source("issue", captured_at=NOW[:-1])),
+            ("invalid source: native issue/resource identity mismatch", lambda t: t.update_source("issue", {**t.issue, "key": "EXAMPLE-99"})),
+            ("invalid source: raw path must be relative and contained", lambda t: (outside(t), t.saved("issue").update(raw_path="../outside.json"))),
+            ("invalid source: raw path must be relative and contained", lambda t: (outside(t), t.saved("issue").update(raw_path=str(t.root / "outside.json")))),
+            ("invalid source: symlink raw paths are not permitted", symlink),
+            ("invalid source: raw file missing or outside packet", lambda t: (t.run / "raw/issue.json").unlink()),
+            ("dangling authenticated identity reference", lambda t: t.update_source("issue", identity_ref="missing-reader")),
+            ("mixed authenticated identity/site", lambda t: t.update_source("metadata", site=other)),
+            ("mixed authenticated identity/site", lambda t: (t.artifact_candidate(), t.update_source("artifact", site=other))),
+            ("anonymous public capture must not invent an authenticated principal",
+             lambda t: (t.artifact_candidate(), t.update_source("artifact", access="anonymous_public"))),
+            ("artifact capture must explicitly declare reader access", lambda t: (t.artifact_candidate(), t.update_source("artifact", access=None))),
+            ("packet/native Jira identity mismatch", lambda t: t.update_source("identity", {"accountId": "different-user"})),
+            ("packet/native Git identity mismatch", lambda t: (t.source("git-identity", "git_identity", "user", {"id": 77, "login": "synthetic-user"}),
+                                                              t.packet["identities"].update(github={"host": "github.com", "login": "different-user"}))),
+            ("duplicate inventory key", lambda t: rows(t).append(dict(rows(t)[0]))),
+            ("unsupported inventory role", lambda t: rows(t)[0].update(role="owner")),
+            ("inventory omits/adds assigned native members", lambda t: t.source("inventory", "jira_inventory", "assigned", [])),
+            ("inventory site differs from native query",
+             lambda t: (t.source("inventory", "jira_inventory", "assigned", [t.issue]), rows(t)[0].update(site=other))),
+            ("inventory active category differs from native query",
+             lambda t: (t.source("inventory", "jira_inventory", "assigned", [t.issue]), rows(t)[0].update(active=False))),
+        ])
 
-    def test_anonymous_public_capture_cannot_claim_an_authenticated_reader(self):
-        source, artifact = self.artifact_candidate()
-        source["access"] = "anonymous_public"
-        self.update_source("artifact", artifact)
-        self.review_and_refresh()
-        self.check(False)
+    def test_check_refuses_decisions_and_drafts_that_do_not_fit_the_evidence(self):
+        inputs = ["identity", "issue", "comments", "metadata"]
+        self.refusals([
+            ("missing active assigned decision", lambda t: t.decisions.clear()),
+            ("duplicate decision key", lambda t: t.decisions.append(t.decisions[0])),
+            ("orphan decision outside inventory", lambda t: t.decisions.append({**t.decisions[0], "key": "EXAMPLE-99"})),
+            ("invalid disposition", lambda t: t.decisions[0].update(disposition="done")),
+            ("missing decision reason", lambda t: t.decisions[0].update(reason="")),
+            ("unknown decision evidence", lambda t: t.decisions[0]["evidence"].append("not-collected")),
+            ("specialist work cannot enter generic draft batch", lambda t: t.packet["inventory"][0].update(role="specialist")),
+            ("orphan decision draft reference", lambda t: t.decisions[0]["draft_ids"].append("draft-9")),
+            ("orphan/noncandidate draft: draft-1", lambda t: (t.candidate(), t.decisions[0].update(disposition="held"))),
+            ("duplicate draft id", lambda t: (t.candidate(), t.drafts.append(t.drafts[0]))),
+            ("conflicting/uncombined operations on same issue", lambda t: (t.candidate(), t.drafts.append({**t.drafts[0], "id": "draft-2"}))),
+            ("draft hash mismatch: draft-1", lambda t: t.candidate(ready="provisional").update(ready="audited")),
+            ("draft user scope changed since review", lambda t: (t.candidate(), t.packet["scope"]["selected_context_keys"].append("EXAMPLE-99"))),
+            ("missing/unknown decision inputs: draft-1", lambda t: t.candidate(decision_inputs=[*inputs, "not-collected"])),
+            ("missing/unknown decision inputs: draft-1", lambda t: t.candidate(decision_inputs=[])),
+            ("draft evidence missing from decision inputs", lambda t: t.candidate(evidence=["child"])),
+            ("native issue/comments baseline missing from decision inputs", lambda t: t.candidate(decision_inputs=["identity", "issue", "metadata"])),
+            ("native operation metadata missing from decision inputs", lambda t: t.candidate(decision_inputs=inputs[:3])),
+            ("native reader identity missing from decision inputs", lambda t: t.candidate(decision_inputs=inputs[1:])),
+            ("missing/wrong draft baseline jira_comments", lambda t: (t.candidate(), t.update_source("comments", resource="EXAMPLE-99"))),
+            ("audited draft lacks native metadata", lambda t: (t.candidate(), t.update_source("metadata", resource="EXAMPLE-99"))),
+            ("cross-site/account draft baseline", lambda t: (t.candidate(), t.update_source("issue", site="https://other.example.invalid"))),
+            ("audited draft has incomplete evidence", lambda t: (t.candidate(), t.update_source("comments", complete=False))),
+            ("audited draft has incomplete evidence", lambda t: (t.artifact_candidate(), t.update_source("artifact", complete=False))),
+            ("audited draft lacks authenticated source identity", lambda t: (t.candidate(), t.update_source("comments", identity_ref=None))),
+            ("audited draft relies on incomplete identity", lambda t: (t.candidate(), t.update_source("identity", complete=False))),
+            ("native operation permission missing",
+             lambda t: (t.candidate(), t.update_source("metadata", {**t.metadata, "permissions": {"EDIT_ISSUES": {"havePermission": False}}}))),
+        ])
+
+    def test_check_refuses_an_audited_claim_without_current_independent_review(self):
+        unreviewed = "two independent revision-bound accepting reviews required"
+        shared = "review lenses require distinct actual returned context/execution IDs"
+        review = lambda t, **changes: (t.candidate(), t.reviews[1].update(changes))
+        blocked = {"comments": [{"id": "9", "body": document("New blocking owner evidence."), "author": {"accountId": "synthetic-owner"}}],
+                   "startAt": 0, "total": 1}
+        self.refusals([
+            (unreviewed, lambda t: review(t, reviewer_id="review-evidence")),
+            (unreviewed, lambda t: review(t, reviewer_id=None)),
+            (unreviewed, lambda t: review(t, context_mode="inherited")),
+            (unreviewed, lambda t: review(t, verdict="unreviewed")),
+            (unreviewed, lambda t: review(t, execution_id=None)),
+            (unreviewed, lambda t: review(t, execution_id="synthetic-execution-evidence ")),
+            (unreviewed, lambda t: review(t, draft_hash="0" * 64)),
+            (shared, lambda t: review(t, execution_id="synthetic-execution-evidence")),
+            # A second pair that shares only its reviewer does not make up for one that shares only its execution.
+            (shared, lambda t: (review(t, execution_id="synthetic-execution-evidence"),
+                                t.reviews.append({**t.reviews[1], "execution_id": "another", "reviewer_id": "review-evidence"}))),
+            (unreviewed, lambda t: (t.candidate(), t.update_source("comments", blocked))),
+            ("missing/stale decision-input final refresh: comments", lambda t: (t.candidate(), t.update_source("comments", blocked))),
+            ("missing/stale decision-input final refresh: comments", lambda t: (t.candidate(), t.packet["refresh"]["source_ids"].remove("comments"))),
+            ("missing final refresh cutoff", lambda t: (t.candidate(), t.packet.pop("refresh"))),
+            ("refresh cutoff predates decision-input capture",
+             lambda t: (t.candidate(), t.packet["refresh"].update(captured_at="2025-12-31T23:00:00Z"))),
+        ])
+
+    def test_check_refuses_requests_that_do_not_fit_the_issue(self):
+        text = ["content", 0, "content", 0, "text"]
+        new = document("Corrected scope.")
+        def fields(**fields):
+            return lambda t: t.candidate(request={"fields": fields})
+        def describe(**patch):
+            return lambda t: t.candidate(request={"fields": {"description": new}}, adf_changes={"description": [patch]})
+        def custom(old, **fieldmeta):
+            def spoil(t):
+                t.issue["fields"]["customfield_1"] = old
+                t.metadata["editmeta"]["fields"]["customfield_1"] = fieldmeta
+                t.update_source("issue", t.issue)
+                t.update_source("metadata", t.metadata)
+                t.candidate(request={"fields": {"customfield_1": new}},
+                            adf_changes={"customfield_1": [{"op": "append", "path": ["content"], "value": new["content"][0]}]})
+            return spoil
+        def move(status="3", **request):
+            def spoil(t):
+                t.issue["fields"]["status"]["id"] = status
+                t.update_source("issue", t.issue)
+                t.candidate("transition", request)
+            return spoil
+        def linked(t):
+            t.issue["fields"]["description"]["content"].append({"type": "inlineCard", "attrs": {"url": "https://example.invalid/pull/1"}})
+            t.update_source("issue", t.issue)
+            fields(description=new)(t)
+        done, fixed = {"id": "31"}, {"id": "1"}
+        self.refusals([
+            ("unsupported operation kind", lambda t: t.candidate("assign", {"assignee": "synthetic-user"})),
+            ("invalid fields request", fields()),
+            ("invalid fields request", lambda t: t.candidate(request={"fields": {"summary": "New"}, "update": {}})),
+            ("unsupported field mutation: assignee", fields(assignee=None)),
+            ("unsupported field mutation: status", fields(status={"id": "100"})),
+            ("field missing from native baseline: customfield_9", fields(customfield_9=new)),
+            ("no-op field mutation: summary", fields(summary="Fix the synthetic title typo")),
+            ("invalid summary", fields(summary=" ")),
+            ("preserved field included in mutation", lambda t: t.candidate(preserved_fields=["summary"])),
+            ("only native ADF description/link changes supported", fields(description="Plain text")),
+            ("existing content link removed", linked),
+            ("ADF changes require explicit exact patches", fields(description=new)),
+            ("append target must be ADF content list", describe(op="append", path=text, value=paragraph("More."))),
+            ("ADF replacements only change existing text values; attrs/marks/unknown nodes preserved",
+             describe(op="replace", path=["content"], old=[], value="Corrected scope.")),
+            ("ADF exact old text mismatch", describe(op="replace", path=text, old="Other scope.", value="Corrected scope.")),
+            ("invalid ADF patch: list index out of range", describe(op="replace", path=["content", 9, "text"], old="", value="")),
+            ("empty custom ADF field requires editable native textarea metadata", custom(None, operations=["set"], schema={"type": "string"})),
+            ("custom field lacks native ADF/textarea support", custom(7, operations=["set"], schema={"type": "number"})),
+            ("field not editable in native metadata", custom(document("Old scope."), operations=[])),
+            ("invalid native comment request", lambda t: t.candidate("comment", {"body": "Plain text"})),
+            ("unverified comment visibility policy", lambda t: t.candidate("comment", {
+                "body": document("Restricted owner report."), "visibility": {"type": "role", "value": "Engineering"}})),
+            ("invalid transition request", move(transition="31")),
+            ("unexpected transition fields", move(transition=done, fields={"resolution": fixed, "summary": "New"})),
+            ("transition not in current native metadata", move(transition={"id": "99"})),
+            ("no-op workflow transition", move("100", transition=done)),
+            ("missing required transition field", move(transition=done)),
+            ("required/terminal transition lacks explicit resolution", move(transition=done, fields={"resolution": {}})),
+            ("resolution not in current allowed values", move(transition=done, fields={"resolution": {"id": "unknown"}})),
+        ])
 
     def test_accurate_tracking_needs_no_drafts(self):
         self.check()
@@ -1510,24 +1661,6 @@ class PacketCase(unittest.TestCase):
         self.assertIn("missing/stale decision-input final refresh: child", result["errors"])
         self.assertIn("two independent revision-bound accepting reviews required", result["errors"])
 
-    def test_tampered_raw_evidence_is_rejected(self):
-        self.candidate()
-        write_json(self.run / "raw/issue.json", {"key": KEY, "fields": {"summary": "forged"}})
-        self.check(False)
-
-    def test_missing_and_duplicate_decisions_are_rejected(self):
-        original = copy.deepcopy(self.decisions)
-        for decisions in ([], original * 2):
-            with self.subTest(decisions=decisions):
-                self.decisions = decisions
-                self.check(False)
-
-    def test_native_status_category_cannot_be_changed_in_inventory_to_skip_triage(self):
-        self.source("inventory", "jira_inventory", "assigned", [self.issue])
-        self.packet["inventory"][0]["active"] = False
-        self.decisions = []
-        self.check(False)
-
     def test_unknown_native_status_category_cannot_skip_assigned_decisions(self):
         native = copy.deepcopy(self.issue)
         native["fields"].pop("status")
@@ -1550,32 +1683,6 @@ class PacketCase(unittest.TestCase):
         self.decisions = []
         self.check(False)
 
-    def test_other_owner_needs_explicit_selected_scope(self):
-        self.candidate()
-        self.issue["fields"]["assignee"] = {"accountId": "another-user"}
-        self.update_source("issue", self.issue)
-        self.review_and_refresh()
-        self.check(False)
-
-    def test_two_lenses_from_same_reviewer_do_not_make_independent_review(self):
-        self.candidate()
-        self.reviews[1]["reviewer_id"] = self.reviews[0]["reviewer_id"]
-        self.check(False)
-
-    def test_missing_reviewer_identity_is_not_independent_review(self):
-        self.candidate()
-        del self.reviews[0]["reviewer_id"]
-        self.check(False)
-
-    def test_reviewer_execution_is_required_and_cannot_be_shared_by_two_lenses(self):
-        self.candidate()
-        self.check()
-        self.reviews[1]["execution_id"] = self.reviews[0]["execution_id"]
-        self.check(False)
-        self.review_and_refresh()
-        del self.reviews[0]["execution_id"]
-        self.check(False)
-
     def test_accepting_review_pair_is_independent_of_ledger_order(self):
         for lens in ("evidence", "preservation"):
             for shared in ("reviewer_id", "execution_id"):
@@ -1587,14 +1694,6 @@ class PacketCase(unittest.TestCase):
                     self.reviews.insert(0, dependent)
                     self.assertEqual(self.check()["audited_drafts"], ["draft-1"])
 
-    def test_review_independence_requires_both_properties_in_one_pair(self):
-        self.candidate()
-        shared_reviewer = copy.deepcopy(self.reviews[1])
-        shared_reviewer["reviewer_id"] = self.reviews[0]["reviewer_id"]
-        self.reviews[1]["execution_id"] = self.reviews[0]["execution_id"]
-        self.reviews.append(shared_reviewer)
-        self.check(False)
-
     def test_accepting_review_pair_does_not_override_current_material_objection(self):
         for verdict in ("hold", "revise"):
             with self.subTest(verdict=verdict):
@@ -1604,49 +1703,15 @@ class PacketCase(unittest.TestCase):
                 self.reviews.append(objection)
                 self.assertIn("unresolved material reviewer objection", self.check(False)["errors"])
 
-    def test_inherited_context_does_not_count_as_independent_review(self):
-        self.candidate()
-        self.reviews[1]["context_mode"] = "inherited"
-        self.check(False)
-
     def test_request_changed_after_review_is_rejected(self):
         draft = self.candidate()
         draft["request"]["fields"]["summary"] = "Different unreviewed title"
         draft["hash"] = triage.canonical_hash({key: value for key, value in draft.items() if key != "hash"})
         self.check(False)
 
-    def test_saved_refresh_is_required_for_audited_claim(self):
-        self.candidate()
-        del self.packet["refresh"]
-        self.check(False)
-
-    def test_final_refresh_cutoff_cannot_precede_captured_inputs(self):
-        self.candidate()
-        self.packet["refresh"]["captured_at"] = "2025-12-31T23:00:00Z"
-        self.check(False)
-
     def test_invalid_refresh_cutoff_is_rejected(self):
         self.candidate()
         self.packet["refresh"]["captured_at"] = "not-a-timestamp"
-        self.check(False)
-
-    def test_changed_comments_invalidate_old_review_and_refresh(self):
-        self.candidate()
-        self.comments["comments"] = [{"id": "9", "body": document("New blocking owner evidence."),
-                                      "author": {"accountId": "synthetic-owner"}}]
-        self.comments["total"] = 1
-        self.update_source("comments", self.comments)
-        self.check(False)
-
-    def test_no_permission_for_edit_cannot_be_audited(self):
-        self.candidate()
-        self.metadata["permissions"]["EDIT_ISSUES"]["havePermission"] = False
-        self.update_source("metadata", self.metadata)
-        self.review_and_refresh()
-        self.check(False)
-
-    def test_terminal_transition_requires_explicit_valid_resolution(self):
-        self.candidate("transition", {"transition": {"id": "31"}})
         self.check(False)
 
     def test_terminal_transition_with_valid_resolution(self):
@@ -1691,6 +1756,13 @@ class PacketCase(unittest.TestCase):
                 self.candidate("comment", {"body": body, "visibility": visibility})
                 self.assertEqual(self.check(not duplicate)["errors"], ["exact duplicate comment"] if duplicate else [])
 
+    def test_authored_files_must_be_lists(self):
+        for name in ("decisions", "drafts", "reviews"):
+            with self.subTest(name):
+                self.setUp()
+                setattr(self, name, {})
+                self.assertEqual(self.check(False)["errors"], ["decision/draft/review files must be lists"])
+
     def test_malformed_draft_is_named_and_the_rest_of_the_report_kept(self):
         draft = self.candidate("transition", {"transition": "31"})
         for changes, reason in (({}, "invalid transition request"),
@@ -1704,15 +1776,6 @@ class PacketCase(unittest.TestCase):
                 self.assertIn(reason, errors)
                 self.assertTrue(any(e.startswith("malformed draft, or review or refresh of it: draft-1: ") for e in errors), errors)
 
-    def test_invalid_resolution_is_rejected_even_with_review(self):
-        self.candidate("transition", {"transition": {"id": "31"}, "fields": {"resolution": {"id": "unknown"}}})
-        self.check(False)
-
-    def test_incomplete_comments_cannot_support_an_audited_operation(self):
-        self.candidate()
-        self.saved("comments")["complete"] = False
-        self.check(False)
-
     def test_missing_edit_metadata_allows_only_provisional_draft(self):
         draft = self.candidate(ready="provisional")
         del draft["baseline"]["metadata"]
@@ -1722,23 +1785,6 @@ class PacketCase(unittest.TestCase):
         self.reviews = []
         del self.packet["refresh"]
         self.check()
-
-    def test_orphan_decision_and_unknown_evidence_are_rejected(self):
-        for mutate in (lambda: self.decisions.append({"key": "EXAMPLE-999", "disposition": "no_change",
-                                                     "reason": "Orphan", "evidence": [], "draft_ids": []}),
-                       lambda: self.decisions[0]["evidence"].append("not-collected")):
-            with self.subTest(mutate=mutate):
-                original = copy.deepcopy(self.decisions)
-                mutate()
-                self.check(False)
-                self.decisions = original
-
-    def test_cross_issue_baseline_cannot_authorize_selected_issue(self):
-        self.candidate()
-        self.issue["key"] = "EXAMPLE-99"
-        self.update_source("issue", self.issue)
-        self.review_and_refresh()
-        self.check(False)
 
     def test_description_edit_preserves_cards_unknown_nodes_and_content_links(self):
         old = self.issue["fields"]["description"]
@@ -1845,11 +1891,6 @@ class PacketCase(unittest.TestCase):
         self.sign(draft)
         self.check()
 
-    def test_private_comment_visibility_requires_native_policy(self):
-        self.candidate("comment", {"body": document("Restricted owner report."),
-                                   "visibility": {"type": "role", "value": "Engineering"}})
-        self.check(False)
-
     def test_native_comment_visibility_supports_public_group_and_role_forms(self):
         cases = [None,
                  {"type": "role", "value": "Engineering"},
@@ -1937,23 +1978,6 @@ class PacketCase(unittest.TestCase):
                 self.sign(draft)
                 self.check()
 
-    def test_existing_pr_link_is_not_appended_again_to_custom_field(self):
-        field = "customfield_10123"
-        node = {"type": "paragraph", "content": [{"type": "inlineCard", "attrs": {
-            "url": "https://github.com/example/demo/pull/42"}}]}
-        self.issue["fields"][field] = {"version": 1, "type": "doc", "content": [node]}
-        self.update_source("issue", self.issue)
-        self.metadata["editmeta"]["fields"][field] = {
-            "operations": ["set"], "schema": {"type": "string",
-                                               "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textarea"},
-        }
-        self.update_source("metadata", self.metadata)
-        new = {"version": 1, "type": "doc", "content": [node, copy.deepcopy(node)]}
-        draft = self.candidate(request={"fields": {field: new}})
-        draft["adf_changes"] = {field: [{"op": "append", "path": ["content"], "value": node}]}
-        self.sign(draft)
-        self.check(False)
-
     def test_description_link_append_requires_a_missing_link(self):
         old_node = {"type": "paragraph", "content": [{"type": "inlineCard", "attrs": {
             "url": "https://github.com/example/demo/pull/42"}}]}
@@ -1973,28 +1997,10 @@ class PacketCase(unittest.TestCase):
                 if not valid:
                     self.assertIn("existing content link appended again", result["errors"])
 
-    def test_numeric_custom_field_cannot_be_replaced_with_adf(self):
-        field = "customfield_10123"
-        self.issue["fields"][field] = 7
-        self.update_source("issue", self.issue)
-        self.metadata["editmeta"]["fields"][field] = {"operations": ["set"], "schema": {"type": "number"}}
-        self.update_source("metadata", self.metadata)
-        node = paragraph("A number field is not a native PR link document.")
-        draft = self.candidate(request={"fields": {field: {"version": 1, "type": "doc", "content": [node]}}})
-        draft["adf_changes"] = {field: [{"op": "append", "path": ["content"], "value": node}]}
-        self.sign(draft)
-        self.check(False)
-
     def test_bogus_writer_command_never_falls_through_to_service(self):
         result = self.invoke("apply", self.run)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.log.exists())
-
-    def test_identity_conflict_is_not_silently_combined(self):
-        self.candidate()
-        self.update_source("identity", {"accountId": "different-authenticated-user", "active": True})
-        self.review_and_refresh()
-        self.check(False)
 
     def test_native_pr_identity_must_match_envelope_repository_and_number(self):
         self.packet["identities"]["github"] = {"host": "github.com", "login": "synthetic-user", "id": 77}
@@ -2059,49 +2065,6 @@ class PacketCase(unittest.TestCase):
                 self.assertEqual(json.loads((destination / selected["raw_path"]).read_text())["head"]["sha"], "fresh-head")
                 self.assertTrue(triage.check(destination)["valid"])
 
-    def test_packet_raw_path_must_stay_inside_packet(self):
-        source = self.saved("issue")
-        outside = self.root / "outside.json"
-        write_json(outside, self.issue)
-        source["raw_path"] = "../outside.json"
-        source["sha256"] = hashlib.sha256(outside.read_bytes()).hexdigest()
-        self.check(False)
-
-    def test_symlink_raw_file_escape_is_rejected(self):
-        outside = self.root / "outside.json"
-        write_json(outside, self.issue)
-        inside = self.run / "raw/issue.json"
-        inside.unlink()
-        inside.symlink_to(outside)
-        self.check(False)
-
-    def test_conflicting_duplicate_sources_are_rejected(self):
-        changed = copy.deepcopy(self.issue)
-        changed["fields"]["summary"] = "Contradictory copy"
-        self.source("second-issue", "jira_issue", KEY, changed)
-        self.check(False)
-
-    def test_baselines_cannot_be_omitted_from_reviewed_and_refreshed_inputs(self):
-        draft = self.candidate()
-        draft["decision_inputs"] = ["issue"]
-        draft["evidence"] = ["issue"]
-        self.sign(draft)
-        self.check(False)
-
-    def test_readiness_change_after_review_invalidates_hash(self):
-        draft = self.candidate(ready="provisional")
-        draft["ready"] = "audited"
-        self.check(False)
-
-    def test_dangling_native_identity_reference_is_rejected(self):
-        self.packet["sources"][1]["identity_ref"] = "missing-authentication"
-        self.check(False)
-
-    def test_same_key_from_another_site_cannot_supply_baseline(self):
-        self.candidate()
-        self.saved("issue")["site"] = "https://other.invalid"
-        self.check(False)
-
     def test_audited_jira_sources_require_one_canonical_https_host(self):
         for site in ("http://jira.example.invalid", "https://jira.example.invalid/other/instance?x=1",
                      "https://jira.example.invalid/", "https://JIRA.example.invalid", SITE):
@@ -2116,15 +2079,6 @@ class PacketCase(unittest.TestCase):
                 result = self.check(site == SITE)
                 if site != SITE:
                     self.assertEqual(result["audited_drafts"], [])
-
-    def test_comments_and_metadata_must_belong_to_target_issue(self):
-        self.candidate()
-        for identifier in ("comments", "metadata"):
-            with self.subTest(source=identifier):
-                source = self.saved(identifier)
-                source["resource"] = "EXAMPLE-99"
-                self.check(False)
-                source["resource"] = KEY
 
 
     def test_per_page_comment_deficit_cannot_be_compensated_by_later_overrun(self):
@@ -2150,17 +2104,6 @@ class PacketCase(unittest.TestCase):
                 result, packet, _ = self.native_collect(responses, self.root / ("bad-singleton-" + str(index)))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertTrue(any("jira_comments" in gap["source"] for gap in packet["gaps"]))
-
-    def test_whitespace_execution_alias_is_not_an_independent_context(self):
-        self.candidate()
-        self.reviews[1]["execution_id"] = self.reviews[0]["execution_id"] + " "
-        self.check(False)
-
-    def test_changed_user_scope_invalidates_existing_draft_and_reviews(self):
-        self.candidate()
-        self.check()
-        self.packet["scope"]["selected_context_keys"].append("EXAMPLE-999")
-        self.check(False)
 
     def test_source_identity_change_invalidates_review_even_when_native_payload_matches(self):
         self.candidate()
@@ -2195,13 +2138,6 @@ class PacketCase(unittest.TestCase):
         self.check(False)
 
 
-    def test_authenticated_reader_must_be_a_reviewed_decision_input(self):
-        draft = self.candidate()
-        self.check()
-        draft["decision_inputs"].remove("identity")
-        self.sign(draft)
-        self.check(False)
-
     def test_reader_principal_change_invalidates_old_reviews_for_selected_context(self):
         self.packet["scope"]["selected_context_keys"] = [KEY]
         self.candidate()
@@ -2217,15 +2153,6 @@ class PacketCase(unittest.TestCase):
         source = self.saved("comments")
         source["pagination"]["capture_method"] = "new-complete-native-capture"
         self.update_source("comments", self.comments)
-        self.check(False)
-
-    def test_boolean_schema_version_and_nonboolean_completeness_are_invalid(self):
-        self.packet["schema_version"] = True
-        self.check(False)
-        self.packet["schema_version"] = 1
-        source = self.saved("issue")
-        source["complete"] = "true"
-        self.update_source("issue", self.issue)
         self.check(False)
 
 
