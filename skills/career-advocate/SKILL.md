@@ -49,31 +49,27 @@ this skill's directory, shown when the skill loads.
   regenerable files in the store's `.gitignore`: they are then neither committed
   nor synced, so recollect them on another computer. Nothing from the store
   goes into a public repository except as YubiKey ciphertext: move it between
-  computers only with the checked sync below (`private/README.md`). A new fork
+  computers only with the sync below (`private/README.md`). A new fork
   must not carry someone else's `private-data` branch: fork `main` only, or
   delete that branch.
 
 ## Workflow
 
-Restore or sync the store from the person's own claude-skills fork or clone
-(not the plugin's copy). The check stops unless a plugged-in YubiKey is in that
-clone's `private/recipients`:
+Restore or sync the store from the person's own claude-skills fork or clone, not
+the plugin's copy, with it up to date on `main`:
 
 ```bash
 CLONE=<absolute path of the person's own claude-skills fork or clone>
 STORE=${CAREER_ADVOCATE_STORE:-${XDG_DATA_HOME:-$HOME/.local/share}/career-advocate}
-age-plugin-yubikey --list | grep -o 'age1yubikey1[0-9a-z]*' |
-  grep -qxFf <(grep -v '^#' "$CLONE/private/recipients" | grep -o 'age1yubikey1[0-9a-z]*') ||
-  { echo "none of your keys are in $CLONE/private/recipients: do not sync"; exit 1; }
 make -C "$CLONE" private-sync NAME=career-advocate DIR="$STORE"
 ```
 
-A future check in `private/private.py` may make this one redundant. If it
-stops, ask the person to plug in their YubiKey and retry. If it still stops,
-don't sync: they first replace `recipients` with their own keys on their fork's
-`main` ("Keys" in `private/README.md`), or keep the store local. If sync cannot
-decrypt, ask them to touch the key, then retry. Set up a new store only after
-the person confirms the archive isn't theirs.
+It never seals to a key list without one of the person's own keys. If it finds
+no YubiKey, ask them to plug theirs in and retry. If it says none of their keys
+is in `private/recipients`, they first replace that list with their own keys on
+their fork's `main` ("Keys" in `private/README.md`), or keep the store local. If
+it cannot decrypt, ask them to touch the key, then retry. Set up a new store only
+after the person confirms the archive isn't theirs.
 
 Only for a new store, never when restoring:
 

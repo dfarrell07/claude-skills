@@ -137,10 +137,10 @@ interview for gaps and run a review panel. Its data lives outside the
 checkout, in
 `${CAREER_ADVOCATE_STORE:-${XDG_DATA_HOME:-$HOME/.local/share}/career-advocate}`.
 It syncs between computers with `make private-sync NAME=career-advocate`
-([private/README.md](private/README.md)) from your own clone, behind a check
-in the skill that one of your YubiKeys is in that clone's `private/recipients`.
-If none is, first put your own keys there on your fork's `main` (its "Keys"
-section), or keep the store local.
+([private/README.md](private/README.md)) from your own clone, which refuses
+unless one of your YubiKeys is in that clone's `private/recipients`. If none is,
+first put your own keys there on your fork's `main` (its "Keys" section), or
+keep the store local.
 
 ```text
 /career-advocate [target level document]
