@@ -1089,9 +1089,8 @@ def check(directory):
         require(bool(decision.get('reason')), 'missing decision reason')
         require(all(i in sources for i in decision.get('evidence', [])), 'unknown decision evidence')
     require(len({d['id'] for d in drafts}) == len(drafts), 'duplicate draft id')
-    for draft in drafts:
-        ident = draft.get('id', '?')
-        key = draft.get('key')
+    def check_draft(draft):
+        ident, key = draft['id'], draft.get('key')
         if 'triage_keys' in scope:
             require(key in required_decisions, 'draft outside declared triage scope')
         audited = draft.get('ready', 'provisional') == 'audited'
@@ -1118,7 +1117,7 @@ def check(directory):
         for sid, kind in [(issue_id, 'jira_issue'), (comment_id, 'jira_comments')]:
             require(sid in sources and sources[sid]['kind'] == kind and sources[sid]['resource'] == key, 'missing/wrong draft baseline ' + kind)
         if issue_id not in data or comment_id not in data:
-            continue
+            return
         fields = data[issue_id]['fields']
         for sid in [comment_id, metadata_id]:
             if sid in sources:
@@ -1139,6 +1138,11 @@ def check(directory):
         check_operation(draft, fields, rows(data[comment_id], 'jira_comments'), data.get(metadata_id, {}), audited, require)
         if audited:
             check_reviews(draft, reviews, sources, packet.get('refresh', {}), require)
+    for draft in drafts:
+        try:
+            check_draft(draft)
+        except (ValueError, LookupError, TypeError, AttributeError) as e:  # Hand-written: keep the rest of the report.
+            require(False, 'malformed draft, or review or refresh of it: ' + str(draft['id']) + ': ' + str(e))
     for decision in decisions:
         for ident in decision.get('draft_ids', []):
             require(any(d.get('id') == ident and d.get('key') == decision['key'] for d in drafts), 'orphan decision draft reference')
