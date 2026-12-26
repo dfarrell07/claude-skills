@@ -78,8 +78,10 @@ others too, ignored from then on, and their next `sync` names it. So does a
 file that git tracked against an ignore rule (`git add -f`) and that was then
 really deleted with `git rm`: delete it on each computer. Global ignore files
 don't count, case does even on a Mac (`*.pdf` does not ignore `Scan.PDF`), and
-an accented name matches however the disk stores it, so every computer seals the
-same set.
+an accented name matches however the disk stores it. Type accented ignore rules
+yourself: one pasted from a Mac's file list, or one behind `!`, can count on a
+Mac and not on Linux. The computers then seal different sets, each keeping its
+own copy.
 
 From `.git`, only history travels:
 
