@@ -213,6 +213,9 @@ FORCE=1` from a computer that still has the data.
 - Each seal adds the archive's full size to the branch's history, since
   ciphertext never compresses against an earlier version. `status` shows the
   total, and `squash` drops old versions.
+- `sync` and `open` replace the directory with a new copy. What a program that
+  still has an old file open writes to it afterwards, such as a log or a
+  database, is lost: stop it first.
 - Data commits are unsigned and carry `Signed-off-by`.
 - The tool needs a Python with safe tar extraction: 3.12+, or 3.10.12+ or
   3.11.4+. macOS's `/usr/bin/python3` 3.9 lacks it; use Homebrew's.
