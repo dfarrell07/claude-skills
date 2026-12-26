@@ -346,6 +346,23 @@ def composed(path):
     return unicodedata.normalize('NFC', path)
 
 
+def git_in(folder, *args, **options):
+    """Ask git about the files of folder, a git work tree. Case counts even on a Mac, where git init turns that off:
+    the disk and the copies on other computers go by it. Naming the repository keeps git from falling back to one
+    further up when this .git is empty or broken."""
+    return git(*SAFE_GIT, '-c', 'core.ignorecase=false', f'--git-dir={folder / ".git"}', f'--work-tree={folder}',
+               *args, cwd=folder, env={**os.environ, 'LC_ALL': 'C'}, **options)
+
+
+def matching_rules(folder, paths):
+    """Those of paths that folder's ignore rules match as they are spelled or, as git on a Mac sees them, composed."""
+    # With ./ in front git takes a name that starts with a colon for a name
+    asked = ''.join(f'./{path}\0' for path in {*paths, *map(composed, paths)})
+    out = git_in(folder, 'check-ignore', '--no-index', '-z', '--stdin', data=os.fsencode(asked), ok=(0, 1)).stdout
+    matched = {composed(path[2:]) for path in os.fsdecode(out).split('\0')[:-1]}
+    return {path for path in paths if composed(path) in matched}
+
+
 def selection(folder):
     """Relative paths to seal when folder is a git work tree (its .gitignore decides; .git too), else None."""
     if not (folder / '.git').exists():
@@ -369,19 +386,21 @@ def selection(folder):
         ('borrowed objects (alternates)', (gitdir / 'objects' / 'info' / 'alternates').exists())) if found]
     if odd:
         raise Refused(f'{folder} is a git repository with {" and ".join(odd)}, which would not survive the trip')
-    # Case counts even on a Mac, where git init turns that off: the disk and the copies on other computers go by it
-    # Naming the repository keeps git from falling back to one further up when this .git is empty or broken
-    out = git(*SAFE_GIT, '-c', 'core.ignorecase=false', f'--git-dir={gitdir}', f'--work-tree={folder}', 'ls-files',
-              '-z', '--stage', '--others', '--exclude-standard', cwd=folder, env={**os.environ, 'LC_ALL': 'C'})
+    out = git_in(folder, 'ls-files', '-z', '--stage', '--others', '--exclude-standard')
     # git only warns about a directory or .gitignore that it cannot read, and goes on without it
     unread = [line for line in out.stderr.decode(errors='replace').splitlines()
               if 'could not open directory' in line or 'unable to access' in line]
     if unread:
         raise Refused(f'{folder}: git cannot list all of it: {describe(unread, 3)}')
+    entries = [re.fullmatch(r'(?:(\d{6}) [0-9a-f]{40} \d\t)?(.*?)/?', entry, re.DOTALL).groups()
+               for entry in os.fsdecode(out.stdout).split('\0')[:-1]]
+    # git on a Mac also ignores the names that match once composed: seal the same set everywhere
+    unwanted = matching_rules(folder, [path for mode, path in entries if not mode and path != composed(path)])
     keep = set()
-    for entry in os.fsdecode(out.stdout).split('\0')[:-1]:
-        mode, path = re.fullmatch(r'(?:(\d{6}) [0-9a-f]{40} \d\t)?(.*)', entry, re.DOTALL).groups()
-        path = composed(path.rstrip('/'))
+    for mode, path in entries:
+        if path in unwanted:
+            continue
+        path = composed(path)
         inner = folder / path
         if mode == '160000' and inner.is_dir() and not is_empty(inner) and not (inner / '.git').exists():
             raise Refused(f'git has {inner} down as a submodule and does not list its files, so they would not be '

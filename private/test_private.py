@@ -684,19 +684,35 @@ class Lifecycle(unittest.TestCase):
         if (self.tmp / other).exists():
             self.skipTest(f'this disk does not tell {one!a} from {other!a}')
 
+    def test_an_ignore_pattern_matches_a_decomposed_name_everywhere(self):
+        # The pattern as typed, the folder as a Mac's Finder names it: only git on a Mac takes the two for one name
+        store, folder = self.store['a'], 'zdje\u0328cia'
+        git('init', '-q', cwd=store)
+        (store / '.gitignore').write_text('zdj\u0119cia/\n')
+        (store / folder).mkdir()
+        (store / folder / 'scan.png').write_text('scan\n')
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        self.assertFalse((self.store['b'] / folder).exists())
+        (self.store['b'] / 'a.md').write_text('newer\n')
+        self.ok('b', 'sync', 'demo')
+        self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
+        self.assertEqual((store / folder / 'scan.png').read_text(), 'scan\n')  # carried over like any ignored file
+        self.assertIn('demo: up to date', self.ok('a', 'status'))
+
     def test_two_spellings_of_one_name_are_refused(self):
         self.needs_apart('caf\u00e9.md', 'cafe\u0301.md')
         store = self.store['a']
         git('init', '-q', cwd=store)
-        (store / '.gitignore').write_text('caf\u00e9.md\n')
-        (store / 'cafe\u0301.md').write_text('wanted\n')
+        (store / '.gitignore').write_text('cafe\u0301.md\n')
+        (store / 'caf\u00e9.md').write_text('wanted\n')
         self.ok('a', 'sync', 'demo')
-        (store / 'caf\u00e9.md').write_text('ignored\n')  # git lists the other one, whose name composes to this
+        (store / 'cafe\u0301.md').write_text('ignored\n')  # git lists the other one, to which this name composes
         self.assertIn('local changes', self.ok('a', 'status'))
         message = self.refused('a', 'sync', 'demo')
         self.assertIn(r"'cafe\u0301.md'", message)
         self.assertIn(r"'caf\xe9.md'", message)
-        (store / 'caf\u00e9.md').rename(store / 'other-caf\u00e9.md')
+        (store / 'cafe\u0301.md').rename(store / 'other-cafe\u0301.md')
         self.ok('a', 'sync', 'demo')
 
     def test_case_only_renames_travel_where_git_ignores_case(self):
