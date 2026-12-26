@@ -157,7 +157,7 @@ Its raw file contains the entire unchanged issue response; the reader checks its
 Issue-backed comments retain that capture's time, site and reader, including when reusing a cached issue. Missing, partial,
 rendered or malformed embedded comments fall back to the paginated CLI read, or offline stay a gap;
 a list without page totals of its own, read or imported, that is shorter than the count in the issue capture is a gap too,
-and an imported one becomes incomplete.
+and an imported one becomes incomplete, so online it is read again.
 Reuse never establishes a fresh remote read.
 Rendered comment bodies/author strings remain useful accessible evidence with `fidelity: "rendered"` and a provisional gap.
 An audited comment baseline needs actual full native ADF, author account IDs and visibility evidence; setting a fidelity flag

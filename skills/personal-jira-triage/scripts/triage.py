@@ -497,7 +497,6 @@ class Collector:
                          s['schema'], s['captured_at'], s.get('identity_ref'), s.get('id'), s.get('pagination'), raw.read_bytes(), s.get('access'))
             except (ValueError, KeyError, OSError, TypeError, AttributeError, IndexError) as e:
                 self.gap('import:' + str(s.get('resource', '?')), e)
-        self.short_comment_lists()
         self.identities()
 
     def short_comment_lists(self):
@@ -674,86 +673,74 @@ class Collector:
                     self.packet['inventory'].append(found[key])
                 found[key].setdefault('context_roles', []).append(s['resource'])
 
-    def enrich(self, keys):
+    def enrich(self, keys, offline):
+        """Capture each issue, then its comments: from an issue capture that embeds them all, else from the comment list."""
         site = self.packet['identities'].get('jira', {}).get('site', '')
-        existing = {(s['kind'], s['resource']): s for s in self.packet['sources']
-                    if s['complete'] and s['site'] == site}
+        if not offline:
+            self.read_missing('jira_issue', keys, site)
+        self.short_comment_lists()
+        self.embedded_comments(keys, site, offline)
+        if offline:
+            self.missing_imports(keys)
+        else:
+            self.read_missing('jira_comments', keys, site)
+
+    def read_missing(self, kind, keys, site):
+        """Read what no complete capture holds yet, four issues at a time."""
+        keys = [key for key in keys if not self.captured(kind, key, site)]
+        if not site or self.cli_jira_site != site:
+            for key in keys:
+                self.gap(key + ':' + kind, 'selected Jira site not established by current CLI authentication')
+            return
         def read(key):
-            results = []
-            issue_capture = None
-            cached = existing.get(('jira_issue', key))
-            if cached:
-                issue_capture = (self.data[cached['id']], contained_file(self.root, cached['raw_path']).read_bytes(),
-                                 {'captured_at': cached['captured_at'], 'identity_ref': cached.get('identity_ref')})
-            for kind, argv in [('jira_issue', ['acli', 'jira', 'workitem', 'view', key, '--fields', '*all', '--json']),
-                               ('jira_comments', ['acli', 'jira', 'workitem', 'comment', 'list', '--key', key, '--json', '--paginate'])]:
-                if (kind, key) in existing:
-                    continue
-                if kind == 'jira_comments' and issue_capture:
-                    issue, issue_raw, provenance = issue_capture
-                    try:
-                        comments = issue_comments(issue)
-                        if comment_fidelity(comments) == 'native':
-                            results.append((kind, comments, issue_raw, None,
-                                            dict(provenance, schema='acli-issue-comments-json-v1')))
-                            continue
-                    except ValueError:
-                        pass  # Missing/partial/malformed native fields still need the paginated reader.
-                if self.cli_jira_site != site or not self.cli_jira_site:
-                    results.append((kind, None, None, 'selected Jira site not established by current CLI authentication', {}))
-                    continue
-                try:
-                    data, raw = self.read(*argv, decode=decode_comments if kind == 'jira_comments' else json.loads)
-                    provenance = {'captured_at': now(),
-                                  'identity_ref': self.cli_jira_identity_ref,
-                                  'schema': 'acli-comments-json-stream-v1' if kind == 'jira_comments' else 'acli-issue-json-v1'}
-                    if kind == 'jira_issue':
-                        validate_shape(kind, data)
-                        resource_identity(kind, key, site, data)
-                        issue_capture = (data, raw, provenance)
-                    elif issue_capture:
-                        all_listed(data, issue_capture[0])
-                    results.append((kind, data, raw, None, provenance))
-                except ValueError as e:
-                    results.append((kind, None, None, str(e), {}))
-            return key, results
+            if kind == 'jira_issue':
+                data, raw = self.read('acli', 'jira', 'workitem', 'view', key, '--fields', '*all', '--json')
+            else:
+                data, raw = self.read('acli', 'jira', 'workitem', 'comment', 'list', '--key', key, '--json', '--paginate', decode=decode_comments)
+            return data, raw, now()
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            for key, results in pool.map(read, sorted(set(keys))):
-                for kind, data, raw, error, provenance in results:
-                    if error:
-                        self.gap(key + ':' + kind, error)
-                    else:
-                        try:
-                            self.add('jira', site, kind, key, data, raw_bytes=raw,
-                                     replace_incomplete=True, **provenance)
-                        except ValueError as e:
-                            self.gap(key + ':' + kind, e)
+            for key, reading in [(key, pool.submit(read, key)) for key in keys]:
+                try:
+                    data, raw, captured_at = reading.result()
+                    issue = self.captured('jira_issue', key, site)
+                    if kind == 'jira_comments' and issue:
+                        all_listed(data, self.data[issue['id']])
+                    self.add('jira', site, kind, key, data, raw_bytes=raw, captured_at=captured_at,
+                             schema='acli-issue-json-v1' if kind == 'jira_issue' else 'acli-comments-json-stream-v1',
+                             identity_ref=self.cli_jira_identity_ref, replace_incomplete=True)
+                except ValueError as e:
+                    self.gap(key + ':' + kind, e)
 
-    def offline_enrich(self, keys):
-        """Fill comments from complete native issue captures, then name what the imports still lack.
+    def embedded_comments(self, keys, site, offline):
+        """Take comments from complete issue captures, each at its own site, time and reader."""
+        for issue in list(self.packet['sources']):
+            if issue['kind'] != 'jira_issue' or not issue['complete'] or issue['resource'] not in keys:
+                continue
+            held = [s for s in self.packet['sources'] if (s['kind'], s['site'], s['resource']) == ('jira_comments', issue['site'], issue['resource'])]
+            if offline:
+                skip = held  # Even an incomplete import: it may hold comments newer than the issue capture.
+            else:
+                skip = issue['site'] != site or any(s['complete'] for s in held)
+            if skip:
+                continue
+            try:
+                comments = issue_comments(self.data[issue['id']])
+                if comment_fidelity(comments) == 'native':
+                    self.add('jira', issue['site'], 'jira_comments', issue['resource'], comments, schema='acli-issue-comments-json-v1',
+                             captured_at=issue['captured_at'], identity_ref=issue.get('identity_ref'), replace_incomplete=True,
+                             raw_bytes=contained_file(self.root, issue['raw_path']).read_bytes())
+            except ValueError:
+                pass  # Missing, partial or malformed embedded comments: the comment list is read, or offline stays a gap.
 
-        Each capture is read at its own site: the same key on another site is another issue.
-        """
-        jira = {(s['site'], s['kind'], s['resource']): s for s in self.packet['sources']
-                if s['kind'] in {'jira_issue', 'jira_comments'}}
+    def missing_imports(self, keys):
+        """Name each selected issue or comment capture that the imports lack. The same key on another site is another issue."""
+        held = {(s['site'], s['kind'], s['resource']) for s in self.packet['sources'] if s['kind'] in {'jira_issue', 'jira_comments'}}
         listed = {i['key']: i['site'] for i in self.packet['inventory'] if i.get('site')}
-        for key in dict.fromkeys(keys):
-            sites = {site for site, _, resource in jira if resource == key} | ({listed[key]} if key in listed else set())
+        for key in keys:
+            sites = {site for site, _, resource in held if resource == key} | ({listed[key]} if key in listed else set())
             for site in sorted(sites) or ['']:
-                issue = jira.get((site, 'jira_issue', key))
-                comments_seen = (site, 'jira_comments', key) in jira
-                if issue and issue['complete'] and not comments_seen:
-                    try:
-                        comments = issue_comments(self.data[issue['id']])
-                        if comment_fidelity(comments) == 'native':
-                            self.add('jira', site, 'jira_comments', key, comments, schema='acli-issue-comments-json-v1',
-                                     captured_at=issue['captured_at'], identity_ref=issue.get('identity_ref'),
-                                     raw_bytes=contained_file(self.root, issue['raw_path']).read_bytes())
-                            comments_seen = True
-                    except ValueError:
-                        pass  # Missing/partial/malformed embedded comments stay a gap.
-                for kind, seen in [('jira_issue', issue), ('jira_comments', comments_seen)]:
-                    if not seen:
+                for kind in ['jira_issue', 'jira_comments']:
+                    if (site, kind, key) not in held:
                         self.gap(key + ':' + kind, 'selected issue capture unavailable in offline imports')
 
     def pr(self, url, host):
@@ -1222,13 +1209,11 @@ def main(argv=None):
                 collector.packet['inventory'].append({'key': key, 'role': 'context', 'active': True})
                 known.add(key)
         selected = explicit_keys or [i['key'] for i in collector.packet['inventory'] if i.get('active') and i.get('role') in {'assigned', 'specialist'}]
+        collector.enrich(selected, args.offline)
         if not args.offline:
-            collector.enrich(selected)
-            collector.short_comment_lists()
             for url in args.pr:
                 collector.pr(url, args.github_host)
         else:
-            collector.offline_enrich(selected)
             for url in args.pr:
                 try:
                     resource = pr_resource(url, args.github_host)

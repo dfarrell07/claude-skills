@@ -659,14 +659,18 @@ class PacketCase(unittest.TestCase):
         argv = ["acli", "jira", "workitem", "comment", "list", "--key", KEY, "--json", "--paginate"]
         responses[json.dumps(argv)]["stdout"] = json.dumps(rows)
         self.stub_clients(responses)
-        manifest = self.run / "short.json"
-        write_json(manifest, {"schema_version": 1, "sources": self.packet["sources"][:3]})
-        result = self.invoke("collect", "--imports", manifest, "--run-dir", self.root / "read-again")
-        packet = json.loads((self.root / "read-again" / "packet.json").read_text())
-        self.assertEqual((result.returncode, packet["gaps"]), (0, []), result.stdout + result.stderr)
-        source = next(s for s in packet["sources"] if s["kind"] == "jira_comments")
-        self.assertTrue(source["complete"])
-        self.assertEqual(len(triage.read_source(self.root / "read-again" / source["raw_path"], source)), 137)
+        identity, issue, comments = self.packet["sources"][:3]
+        # The count may come from an imported issue or from the one this run reads.
+        for name, sources in (("issue-imported", [identity, issue, comments]), ("issue-read", [identity, comments])):
+            with self.subTest(name):
+                manifest = self.run / (name + ".json")
+                write_json(manifest, {"schema_version": 1, "sources": sources})
+                result = self.invoke("collect", "--imports", manifest, "--run-dir", self.root / name)
+                packet = json.loads((self.root / name / "packet.json").read_text())
+                self.assertEqual((result.returncode, packet["gaps"]), (0, []), result.stdout + result.stderr)
+                source = next(s for s in packet["sources"] if s["kind"] == "jira_comments")
+                self.assertTrue(source["complete"])
+                self.assertEqual(len(triage.read_source(self.root / name / source["raw_path"], source)), 137)
 
     def test_comment_pages_with_their_own_total_need_no_issue_count(self):
         rows = self.busy_issue_comments()[2:]  # Two comments were deleted after the issue was read.
@@ -719,7 +723,7 @@ class PacketCase(unittest.TestCase):
         def forbidden(*args, **kwargs):
             self.fail("cached embedded comments should not invoke a native client")
         collector.command = forbidden
-        collector.enrich([KEY])
+        collector.enrich([KEY], offline=False)
         issue = next(s for s in collector.packet["sources"] if s["kind"] == "jira_issue")
         source = next(s for s in collector.packet["sources"] if s["kind"] == "jira_comments")
         self.assertEqual(source["captured_at"], NOW)
