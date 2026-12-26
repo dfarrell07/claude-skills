@@ -235,6 +235,18 @@ def state_file(name):
     return (HERE / common).resolve() / 'private' / f'{name}.json'
 
 
+def wait_for_others():
+    """Let one command at a time change anything through this clone: two opens would move each other's copies about."""
+    path = state_file('any').with_name('lock')
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    lock = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)  # held until this process ends
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print('waiting for another private.py in this clone, which may want a YubiKey touch', file=sys.stderr)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+
 def load_state(name):
     path = state_file(name)
     pushing = path.with_suffix('.pushing')
@@ -255,7 +267,6 @@ def save_state(name, archive, folder, manifest, pushing=None):
 
 
 def write_whole(path, text):
-    path.parent.mkdir(mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     with os.fdopen(fd, 'w') as stream:
         stream.write(text)
@@ -933,6 +944,8 @@ def main(argv=None):
         for variable in list(os.environ):
             if variable in inherited or variable.startswith(('GIT_AUTHOR_', 'GIT_COMMITTER_')):
                 del os.environ[variable]
+        if a.cmd not in ('verify', 'status', 'check'):
+            wait_for_others()
         if a.cmd == 'sync':
             sync(a.name, a.dir, a.identity)
         elif a.cmd == 'seal':
