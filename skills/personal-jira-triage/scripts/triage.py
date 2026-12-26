@@ -380,7 +380,8 @@ class Collector:
         if entry not in self.packet['gaps']:
             self.packet['gaps'].append(entry)
 
-    def command(self, argv, json_output=True, capture=False, comment_stream=False):
+    def command(self, *argv):
+        """The exact stdout bytes of one read-only native command."""
         try:
             env = dict(os.environ, GIT_OPTIONAL_LOCKS='0')
             r = subprocess.run(argv, capture_output=True, timeout=self.timeout, check=False, env=env)
@@ -389,13 +390,14 @@ class Collector:
         if r.returncode:
             # Do not copy arbitrary client errors (which may contain credentials).
             raise ValueError('native read exit ' + str(r.returncode) + ': ' + ' '.join(argv[:4]))
-        output = r.stdout.decode('utf-8-sig')
-        if not json_output:
-            return output
+        return r.stdout
+
+    def read(self, *argv, decode=json.loads):
+        """The JSON a native command printed, and its exact bytes to keep as evidence."""
+        raw = self.command(*argv)
         try:
-            value = decode_comments(output) if comment_stream else json.loads(output)
-            return (value, r.stdout) if capture else value
-        except (json.JSONDecodeError, ValueError) as e:
+            return decode(raw.decode('utf-8-sig')), raw
+        except ValueError as e:
             raise ValueError('malformed native JSON') from e
 
     def add(self, service, site, kind, resource, data, complete=True, schema='normalized-native-json-v1',
@@ -542,7 +544,7 @@ class Collector:
             imported_sites = self.jira_import_site_hints | {s['site'] for s in self.packet['sources'] if s['service'] == 'jira'}
             if len(imported_sites) > 1:
                 raise ValueError('ambiguous imported Jira source sites')
-            auth = self.command(['acli', 'jira', 'auth', 'status'], False)
+            auth = self.command('acli', 'jira', 'auth', 'status').decode('utf-8-sig')
             match = re.search(r'^\s*Site:\s*(\S+)\s*$', auth, re.M)
             if not match:
                 raise ValueError('native Jira auth status lacks Site')
@@ -563,9 +565,7 @@ class Collector:
             if not self.packet['identities']['jira'].get('account_id'):
                 self.gap('jira_identity', 'acli auth status has no native accountId; import /myself for audited ownership')
             if not self.captured('jira_inventory'):
-                argv = ['acli', 'jira', 'workitem', 'search', '--jql', 'assignee = currentUser() ORDER BY key',
-                        '--fields', 'key,summary,status,assignee', '--json', '--paginate']
-                data, raw = self.command(argv, capture=True)
+                data, raw = self.search('assignee = currentUser() ORDER BY key')
                 self.add('jira', site, 'jira_inventory', 'assigned', data, schema='acli-search-json-v1', raw_bytes=raw,
                          identity_ref=self.cli_jira_identity_ref, replace_incomplete=True)
             for role, clause in JIRA_ROLES.items():
@@ -573,7 +573,7 @@ class Collector:
                     continue
                 query = clause + ' AND statusCategory != Done AND (assignee != currentUser() OR assignee IS EMPTY) ORDER BY key'
                 try:
-                    data, raw = self.command(['acli', 'jira', 'workitem', 'search', '--jql', query, '--fields', 'key,summary,status,assignee', '--json', '--paginate'], capture=True)
+                    data, raw = self.search(query)
                     self.add('jira', site, 'jira_context', role, data, identity_ref=self.cli_jira_identity_ref,
                              pagination={'terminated': True, 'query': query}, schema='acli-search-json-v1', raw_bytes=raw, replace_incomplete=True)
                 except ValueError as e:
@@ -586,9 +586,15 @@ class Collector:
         return next((s for s in self.packet['sources'] if s['complete'] and s['kind'] == kind
                      and resource in (None, s['resource']) and site in (None, s['site'])), None)
 
+    def search(self, jql):
+        return self.read('acli', 'jira', 'workitem', 'search', '--jql', jql, '--fields', 'key,summary,status,assignee', '--json', '--paginate')
+
+    def github(self, host, *args):
+        return self.read('gh', 'api', '--hostname', host, '--method', 'GET', *args)
+
     def native_git(self, host):
         try:
-            data, raw = self.command(['gh', 'api', '--hostname', host, '--method', 'GET', 'user'], capture=True)
+            data, raw = self.github(host, 'user')
             validate_shape('git_identity', data)
             existing_identity = self.captured('git_identity', site=host)
             if existing_identity:
@@ -612,8 +618,7 @@ class Collector:
             total, complete, page = None, False, 0
             try:
                 for page in range(1, 11):
-                    result = self.command(['gh', 'api', '--hostname', host, '--method', 'GET', 'search/issues',
-                                           '-f', 'q=' + query, '-f', 'per_page=100', '-f', 'page=' + str(page)])
+                    result, _ = self.github(host, 'search/issues', '-f', 'q=' + query, '-f', 'per_page=100', '-f', 'page=' + str(page))
                     if not isinstance(result, dict) or not isinstance(result.get('items'), list):
                         raise ValueError('unsupported Git search shape')
                     pages.extend(result['items'])
@@ -698,7 +703,7 @@ class Collector:
                     results.append((kind, None, None, 'selected Jira site not established by current CLI authentication', {}))
                     continue
                 try:
-                    data, raw = self.command(argv, capture=True, comment_stream=kind == 'jira_comments')
+                    data, raw = self.read(*argv, decode=decode_comments if kind == 'jira_comments' else json.loads)
                     provenance = {'captured_at': now(),
                                   'identity_ref': self.cli_jira_identity_ref,
                                   'schema': 'acli-comments-json-stream-v1' if kind == 'jira_comments' else 'acli-issue-json-v1'}
@@ -759,7 +764,7 @@ class Collector:
             return
         repository, number = resource.split('#')
         try:
-            data, raw = self.command(['gh', 'api', '--hostname', host, '--method', 'GET', 'repos/' + repository + '/pulls/' + number], capture=True)
+            data, raw = self.github(host, 'repos/' + repository + '/pulls/' + number)
             self.add('git', host, 'git_pr', resource, data, schema='gh-rest-json-v1', raw_bytes=raw, identity_ref=self.cli_git_identity_ref, replace_incomplete=True)
             self.gap(resource, 'PR comments/review threads/checks/current target ancestry require complete native enrichment imports')
         except ValueError as e:
@@ -796,8 +801,10 @@ class Collector:
                 if not (path / '.git').exists():
                     continue
                 seen.add(path)
+                def git(*args):
+                    return self.command('git', '-C', str(path), *args).decode('utf-8-sig')
                 try:
-                    worktrees = self.command(['git', '-C', str(path), 'worktree', 'list', '--porcelain', '-z'], False)
+                    worktrees = git('worktree', 'list', '--porcelain', '-z')
                     for entry in worktrees.split('\0\0'):
                         fields = entry.split('\0')
                         if not fields[0].startswith('worktree ') or 'bare' in fields:
@@ -810,14 +817,14 @@ class Collector:
                 except ValueError as e:
                     self.gap('local:' + str(path), 'registered worktree discovery unavailable: ' + str(e))
                 try:
-                    remotes = self.command(['git', '-C', str(path), 'remote', '-v'], False)
+                    remotes = git('remote', '-v')
                     def safe_remote(match):
                         url = urllib.parse.urlsplit(match.group(0))
                         return urllib.parse.urlunsplit((url.scheme, url.netloc.rsplit('@', 1)[-1], url.path, '', ''))
                     remotes = re.sub(r'[A-Za-z][A-Za-z0-9+.-]*://[^\s]+', safe_remote, remotes)
                     remotes = re.sub(r'[^\s@/:]+@([^\s:]+):', r'<user>@\1:', remotes)
-                    state = self.command(['git', '-C', str(path), 'status', '--porcelain=v1'], False)
-                    branches = self.command(['git', '-C', str(path), 'branch', '--format=%(refname:short)'], False)
+                    state = git('status', '--porcelain=v1')
+                    branches = git('branch', '--format=%(refname:short)')
                     self.packet['local'].append({'path': str(path), 'remotes': remotes, 'dirty': state, 'branches': branches.splitlines()})
                     if (path / 'plans').is_dir():
                         plan_roots.append(str(path / 'plans'))
