@@ -121,6 +121,12 @@ jobs:
           git --version
           make work-summary-test
 
+      - name: Test private data on macOS (file names, renames, locks)
+        if: runner.os == 'macOS' && matrix.python == '3.13'
+        run: |
+          brew install age
+          make private-test
+
       - name: Test the macOS box agy runs in (Seatbelt)
         if: runner.os == 'macOS'
         run: bash skills/delegate/tests/test_seatbelt.sh
