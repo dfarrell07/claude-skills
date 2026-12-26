@@ -468,7 +468,7 @@ def attention(accounts, unauth, judged, now, b=None, banked=None, routes=None):
 FEEDBACK_LINE = 'Does this look wrong, or differ from what delegate does? Report it: tk feedback "what you saw"'
 
 
-def render(accounts, unauth, now, profile, caller, b, color=False, width=100, expected=None, banked=None, facts=None, models=None,
+def render(accounts, unauth, now, profile, caller, b, color=False, width=100, banked=None, facts=None, models=None,
            decision=None):
     """-> the text of the default `delegate tokens` view. banked: {target: [text, ...]} of declared resets. decision: what
     delegate-cli's explain() says `run` would do now: each account's line and the closing summary come from it, not from here."""
@@ -484,7 +484,6 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
     decision = decision or {}
     routes = decision.get("accounts", {})
     has_decision = "summary" in decision
-    total = expected if expected is not None else len(accounts) + len(unauth)
     local = now.astimezone()
     lines = [paint(ln, BOLD) for ln in wrap_words(
         f"Token use against an even-spend target - {profile} machine, {local:%a %d %b %H:%M %Z}", width)]
@@ -558,9 +557,6 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ex
             "is the same CLI and model family (the others ignore it). A model an account refuses, or a work account's budget cap, falls back to the next one down.", width)]
     if has_decision:
         lines += [""] + [paint(ln, BOLD) for ln in wrap_words(decision["summary"], width)]
-    else:
-        usable = sum(x["verdict"] in ("ok", "spare", "surge", "hold", "metered", "stale") for x in accounts)
-        lines += [""] + [paint(ln, BOLD) for ln in wrap_words(f"Usable now: {usable} of {total} accounts on this machine.", width)]
     key = {"on": "on target = within a few points of the target: good",
            "under": f"N behind = N points under the target; the quota left will lapse unless used (red: {FAR_BEHIND}+ behind)",
            "ahead": "+N ahead = N points over the target: fine, an account may run down early",
