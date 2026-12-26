@@ -160,8 +160,6 @@ elif 'search/issues' in args:
              'items': rows}
 elif 'search/commits' in args:
     value = {'total_count': 0, 'incomplete_results': False, 'items': []}
-elif 'graphql' in args:
-    value = {'data': {'search': {'issueCount': 0, 'nodes': [], 'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}
 else:
     value = []
 print(json.dumps(value))

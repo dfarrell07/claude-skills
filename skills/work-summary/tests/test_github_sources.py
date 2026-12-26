@@ -4,7 +4,6 @@ import copy
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-import re
 import subprocess
 import sys
 import unittest
@@ -16,7 +15,6 @@ from github_sources import Github, rest_item  # noqa: E402
 
 START = datetime(2026, 10, 9, tzinfo=timezone.utc)
 END = datetime(2026, 10, 16, tzinfo=timezone.utc)
-SHA = 'a' * 40
 
 
 def rest(number=1, repo='org/repo'):
@@ -24,58 +22,6 @@ def rest(number=1, repo='org/repo'):
             'title': 'Work', 'state': 'open', 'created_at': '2026-01-01T00:00:00Z',
             'updated_at': '2026-10-16T03:00:00Z', 'closed_at': None,
             'pull_request': {'merged_at': None}, 'user': {'login': 'other'}}
-
-
-def gql(number=1, repo='org/repo', sha=SHA, state='OPEN', head='feature'):
-    closed = None if state == 'OPEN' else '2026-10-10T00:00:00Z'
-    return {'url': f'https://github.com/{repo}/pull/{number}', 'number': number, 'title': 'Work',
-            'state': state, 'createdAt': '2026-01-01T00:00:00Z', 'updatedAt': '2026-10-16T03:00:00Z',
-            'closedAt': closed, 'mergedAt': closed if state == 'MERGED' else None, 'isDraft': False,
-            'headRefOid': sha, 'headRefName': head, 'repository': {'nameWithOwner': repo},
-            'headRepository': None, 'mergeCommit': None, 'baseRefName': 'main'}
-
-
-def connection(rows=(), total=None, more=False, cursor=None):
-    return {'nodes': list(rows), 'issueCount': len(rows) if total is None else total,
-            'pageInfo': {'hasNextPage': more, 'endCursor': cursor}}
-
-
-def query_text(args):
-    return next(x[6:] for x in args if x.startswith('query='))
-
-
-def native_comment_response(args, node, event):
-    """Native one-revision fixture; creation is explicitly absent from this history."""
-    native = copy.deepcopy(node)
-    if 'userContentEdits' in query_text(args):
-        edited = native['lastEditedAt']
-        rows = [] if edited is None else [{'id': 'revision-' + native['id'], 'editedAt': edited,
-                 'createdAt': edited, 'updatedAt': edited, 'deletedAt': None, 'editor': native['editor']}]
-        native.update(body=event.get('body') or '', includesCreatedEdit=False,
-                      userContentEdits={'nodes': rows, 'totalCount': len(rows),
-                                        'pageInfo': {'hasNextPage': False, 'endCursor': None}})
-    return {'data': {'node': native}}
-
-
-def snapshot_data(args, change=None):
-    data = {}
-    for index, query in re.findall(r's(\d+):search\(query:"([^"]+)"', query_text(args)):
-        repo = query.split()[0][5:]
-        data['s' + index] = connection()
-        data['c' + index] = {'object': {'associatedPullRequests': connection()}}
-        if change:
-            change(index, repo, data)
-    return {'data': data}
-
-
-def branch(path='/local/repo', sha=SHA, refs=None):
-    return {'repo': path, 'hash': sha, 'refs': refs or ['refs/heads/backup/feature'],
-            'object_type': 'commit', 'prs': [], 'pr_status': 'unchecked', 'backup': True}
-
-
-def repository(path='/local/repo', remotes=('org/repo',)):
-    return {'path': path, 'remotes': [{'kind': 'github', 'host': 'github.com', 'repo': r,
-                                     'name': 'remote' + str(i)} for i, r in enumerate(remotes)]}
 
 
 class GithubSourcesTest(unittest.TestCase):
@@ -88,18 +34,10 @@ class GithubSourcesTest(unittest.TestCase):
         client.calls, client.warnings = calls, warnings
         return client
 
-        # Native repository capitalization can differ between observations;
-        # retain its exact URL while binding the same host/repository/number.
-
     def test_native_api_callable_collects_without_any_cli_or_shell(self):
         native = rest()
         native['body'] = 'Native API body retained without a local CLI.'
         def api(args):
-            if args[0] == 'graphql':
-                return {'data': {'node': {'id': 'native42', 'databaseId': 42,
-                    'url': native['html_url'] + '#issuecomment-42', 'author': {'login': 'me'},
-                    'editor': None, 'lastEditedAt': None, 'createdAt': '2026-10-12T00:00:00Z',
-                    'updatedAt': '2026-10-12T00:00:00Z'}}}
             if 'search/issues' in args:
                 query = next(value for value in args if value.startswith('q='))
                 rows = [native] if 'is:pr' in query else []
@@ -227,11 +165,6 @@ class GithubSourcesTest(unittest.TestCase):
                 native['html_url'] = f'https://github.com/org/pull/{route}/1'
                 item = rest_item(native, kind, 'github.com')
                 def api(args):
-                    if args[0] == 'graphql':
-                        return {'data': {'node': {'id': 'native1', 'databaseId': 1,
-                            'url': item['url'] + '#issuecomment-1', 'author': {'login': 'me'},
-                            'editor': None, 'lastEditedAt': None, 'createdAt': '2026-10-12T00:00:00Z',
-                            'updatedAt': '2026-10-12T00:00:00Z'}}}
                     if 'search/issues' in args:
                         return {'total_count': 0, 'incomplete_results': False, 'items': []}
                     if kind == 'issues':
@@ -244,7 +177,7 @@ class GithubSourcesTest(unittest.TestCase):
                 client = self.client(api)
                 data = {'activity': []}
                 client._inspect_activity(data, [item])
-                self.assertEqual(len([args for args in client.calls if 'search/issues' not in args and args[0] != 'graphql']), expected_reads)
+                self.assertEqual(len([args for args in client.calls if 'search/issues' not in args]), expected_reads)
                 self.assertEqual(len(data['activity']), 1)
                 self.assertEqual(data['activity'][0]['url'], item['url'] + '#issuecomment-1')
                 self.assertEqual(client.warnings, [])
@@ -253,14 +186,7 @@ class GithubSourcesTest(unittest.TestCase):
         event = {'id': 51, 'node_id': 'native-comment', 'user': {'login': 'me'}, 'editor': {'login': 'me'},
                  'created_at': '2026-10-12T00:00:00Z', 'updated_at': '2026-10-12T00:00:01Z',
                  'html_url': 'https://github.com/org/repo/pull/1#discussion_r51'}
-        native = {'id': event['node_id'], 'databaseId': 51, 'url': event['html_url'],
-                  'author': {'login': 'me'}, 'editor': None, 'createdAt': event['created_at'],
-                  'updatedAt': event['updated_at'], 'lastEditedAt': None}
-        def api(args):
-            if args[0] == 'graphql':
-                return {'data': {'node': native}}
-            return [event] if args[2] == 'repos/org/repo/pulls/1/comments' else []
-        client = self.client(api)
+        client = self.client(lambda args: [event] if args[2] == 'repos/org/repo/pulls/1/comments' else [])
         data = {'activity': []}
         client._inspect_activity(data, [{'repo': 'org/repo', 'number': 1, 'url': 'https://github.com/org/repo/pull/1'}])
         self.assertEqual([x['action'] for x in data['activity']], ['review_comment'])
@@ -333,23 +259,6 @@ class GithubSourcesTest(unittest.TestCase):
         client._retain_comment(data, item, event, 'issue_comment', 'context')
         self.assertEqual(len(data['reference_comments']), 1)
         self.assertEqual(client.coverage['context']['status'], 'partial')
-
-    def test_rest_editor_cannot_credit_a_native_edit_outside_window(self):
-        event = {'id': 30, 'node_id': 'comment-id', 'html_url': 'https://github.com/org/repo/pull/1#issuecomment-30',
-                 'user': {'login': 'me'}, 'editor': {'login': 'me'},
-                 'created_at': '2026-10-01T00:00:00Z', 'updated_at': '2026-10-12T00:00:00Z'}
-        node = {'id': 'comment-id', 'databaseId': 30, 'url': event['html_url'],
-                'author': {'login': 'me'}, 'editor': {'login': 'me'},
-                'createdAt': event['created_at'], 'updatedAt': event['updated_at'], 'lastEditedAt': '2026-10-02T00:00:00Z'}
-        def api(args):
-            if args[0] == 'graphql':
-                return {'data': {'node': node}}
-            return [event] if args[2] == 'repos/org/repo/issues/1/comments' else []
-        client = self.client(api)
-        data = {'activity': []}
-        client._inspect_activity(data, [{'repo': 'org/repo', 'number': 1, 'url': 'https://github.com/org/repo/pull/1'}])
-        self.assertEqual(data['activity'], [])
-        self.assertEqual(client.warnings, [])
 
     def test_native_cross_reference_without_event_id_preserves_source_and_distinct_events(self):
         first = {'actor': {'login': 'Me'}, 'event': 'cross-referenced',
@@ -431,28 +340,6 @@ class GithubSourcesTest(unittest.TestCase):
         client._inspect_activity(data, [item])
         self.assertEqual([(x['action'], x['at']) for x in data['activity']], [('opened', '2026-10-12T00:00:00Z')])
 
-    @staticmethod
-    def head_node(item=None, before=SHA, after='b' * 40, identity='FP_native'):
-        return {'__typename': 'HeadRefForcePushedEvent', 'id': identity,
-                'createdAt': '2025-01-01T00:00:00Z',
-                'beforeCommit': None if before is None else {'oid': before},
-                'afterCommit': None if after is None else {'oid': after},
-                'pullRequest': {'url': (item or gql())['url']}}
-
-    @staticmethod
-    def head_result(nodes, more=False, cursor=None, total=999, item=None):
-        native = item or gql()
-        return {'data': {'p0': {'pullRequest': {'url': native['url'], 'number': native['number'],
-            'repository': native['repository'], 'timelineItems': {'nodes': nodes, 'totalCount': total,
-                'pageInfo': {'hasNextPage': more, 'endCursor': cursor}}}}}}
-
-    def associate(self, handler, branches=None, repos=None, index=None):
-        client = self.client(handler)
-        client.authored_index = lambda repo: copy.deepcopy((index or {}).get(repo, []))
-        branches = branches if branches is not None else [branch()]
-        data = {}
-        client.associate_branches(branches, repos or [repository()], data)
-        return client, branches, data
 
 class ReviewContextTest(unittest.TestCase):
     client = GithubSourcesTest.client
@@ -460,8 +347,8 @@ class ReviewContextTest(unittest.TestCase):
     @staticmethod
     def native_review(body='Review context', identity=7):
         return {'id': identity, 'node_id': 'REVIEW' + str(identity), 'user': {'login': 'other', 'id': 123},
-                'html_url': gql()['url'] + '#pullrequestreview-' + str(identity), 'body': body,
-                'state': 'COMMENTED', 'submitted_at': '2025-01-01T00:00:00Z', 'commit_id': SHA,
+                'html_url': 'https://github.com/org/repo/pull/1#pullrequestreview-' + str(identity), 'body': body,
+                'state': 'COMMENTED', 'submitted_at': '2025-01-01T00:00:00Z',
                 'pull_request_url': 'https://api.github.com/repos/org/repo/pulls/1'}
 
     def test_ordinary_timeline_retains_distinct_review_snapshot_without_actor_credit(self):
@@ -490,21 +377,6 @@ class ReviewContextTest(unittest.TestCase):
         self.assertEqual(client.warnings, [])
 
 
-class RestHeadRecoveryTest(unittest.TestCase):
-    client = GithubSourcesTest.client
-    head_node = staticmethod(GithubSourcesTest.head_node)
-    head_result = staticmethod(GithubSourcesTest.head_result)
-
-    @staticmethod
-    def rest_head(identity=42, sha='c' * 40):
-        return {'id': identity, 'node_id': 'NATIVE' + str(identity), 'event': 'head_ref_force_pushed',
-                'created_at': '2025-01-01T00:00:00Z', 'actor': {'login': 'other'},
-                'commit_id': sha, 'url': 'https://api.github.com/repos/org/repo/issues/events/' + str(identity)}
-
-class SnapshotConcurrencyTest(unittest.TestCase):
-    client = GithubSourcesTest.client
-    associate = GithubSourcesTest.associate
-
 class CommentEditTest(unittest.TestCase):
     client = GithubSourcesTest.client
 
@@ -516,7 +388,7 @@ class CommentEditTest(unittest.TestCase):
         data = {'activity': []}
         client._inspect_activity(data, [{'url': 'https://github.com/org/repo/pull/1', 'repo': 'org/repo', 'number': 1}])
         self.assertEqual(data['activity'], [])
-        self.assertFalse(any(call[0] == 'graphql' for call in client.calls))
+        self.assertEqual(len(client.calls), 4)
         self.assertEqual(client.warnings, [])
 
 

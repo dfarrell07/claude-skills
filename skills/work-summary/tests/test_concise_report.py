@@ -58,14 +58,7 @@ class ConciseReportTest(unittest.TestCase):
                   'author': {'id': 7, 'public_email': 'own@example.test', 'username': 'different-provider-name'},
                   'assignees': [], 'reviewers': []}
         def read(request):
-            if '/notes?' in request:
-                body = []
-            elif '/api/v4/merge_requests?' in request:
-                body = [] if 'assignee_id=' in request or 'reviewer_id=' in request else [native]
-            else:
-                body = native
-            return {'url': request, 'status': 200, 'headers': {'x-next-page': ''},
-                    'source': copy.deepcopy(body), 'redirects': []}
+            return {'url': request, 'status': 200, 'source': copy.deepcopy(native), 'redirects': []}
         data['gitlab'] = ws.collect_gitlab([url], self.fail, verified_emails=['own@example.test'], read=read)
         ws.validate(data)
         self.assertIn('- Opened: Prepare catalog pipeline\n  - ' + url, ws.render(data))
@@ -321,7 +314,6 @@ class ConciseReportTest(unittest.TestCase):
         self.assertEqual(report,'- Local change in checker: Fix local edge case')
         self.assertNotIn('/private',report)
         self.assertNotIn('a'*12,report)
-        source['metadata']['repositories'][0]['identities']=[]
 
     def test_coverage_note_names_sources_without_dumping_warning_text(self):
         source=self.capture()

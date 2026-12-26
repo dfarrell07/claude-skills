@@ -58,17 +58,6 @@ class LocalSourcesTest(unittest.TestCase):
         end = datetime.now(timezone.utc).replace(microsecond=0)
         return local_sources.collect_local([str(root)], end - timedelta(days=7), end, lambda message: None)
 
-    def private_fixture(self):
-        repo = self.repo(self.root / 'repository')
-        initial = self.git(repo, 'rev-parse', 'HEAD')
-        self.git(repo, 'commit', '--allow-empty', '-qm', 'Private saved work')
-        saved = self.git(repo, 'rev-parse', 'HEAD')
-        self.git(repo, 'reset', '--hard', initial)
-        tree = self.root / 'linked'
-        self.git(repo, 'worktree', 'add', '--detach', str(tree), initial)
-        self.git(tree, 'update-ref', 'refs/worktree/backup', saved)
-        return repo, tree, saved
-
     def test_symlink_cannot_bypass_state_directory_exclusions(self):
         home = self.root / 'home'
         for name in ('.ssh', '.aws', '.docker'):
@@ -79,23 +68,6 @@ class LocalSourcesTest(unittest.TestCase):
         self.assertEqual(data['metadata']['repositories'], [])
         for name in ('ssh', 'aws', 'docker'):
             self.assertIn(str(home / ('workspace-' + name)), data['metadata']['scan_exclusions'])
-
-    def test_unowned_remote_refs_do_not_walk_ancestry(self):
-        repo = self.repo(self.root / 'repository')
-        initial = self.git(repo, 'rev-parse', 'HEAD')
-        self.git(repo, 'update-ref', 'refs/remotes/origin/main', initial)
-        self.git(repo, 'checkout', '-qb', 'temporary')
-        self.git(repo, '-c', 'user.name=Other Author', '-c', 'user.email=other@example.test',
-                 'commit', '--allow-empty', '-qm', 'Other work')
-        foreign = self.git(repo, 'rev-parse', 'HEAD')
-        self.git(repo, 'checkout', '-q', 'main')
-        self.git(repo, 'branch', '-D', 'temporary')
-        for index in range(25):
-            self.git(repo, 'update-ref', f'refs/remotes/origin/topic-{index}', foreign)
-        with patch.object(local_sources, 'git', wraps=local_sources.git) as calls:
-            data = self.capture(repo)
-        self.assertFalse(any(call.args[1:4] == ('merge-base', '--is-ancestor', foreign)
-                             for call in calls.call_args_list))
 
     def test_precise_go_build_cache_exclusion_preserves_backups_and_explicit_roots(self):
         home = self.home

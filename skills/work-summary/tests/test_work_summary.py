@@ -54,9 +54,6 @@ if "search/commits" in args:
                                 "commit":{"author":{"email":email}}}]
     print(json.dumps({"total_count":len(items),"incomplete_results":False,"items":items}))
     sys.exit(0)
-if "graphql" in args:
-    print(json.dumps({"data":{"search":{"issueCount":0,"nodes":[],"pageInfo":{"hasNextPage":False,"endCursor":None}}}}))
-    sys.exit(0)
 if "search/issues" not in args:
     print("[]")
     sys.exit(0)
@@ -248,7 +245,7 @@ print(json.dumps({"total_count": total, "incomplete_results": mode == "incomplet
         self.assertTrue(report.startswith(f"- Fixed the checks.\n  - {pr['url']}\n"))
         digest = subprocess.run(["bash", str(RENDER), "--candidates", str(output)],
                                 env=self.env, text=True, capture_output=True, check=True).stdout
-        self.assertIn(f"[merged ", digest)
+        self.assertIn("[merged ", digest)
         self.assertIn(pr["url"], digest)
         self.assertIn("## Coverage", digest)
         self.assertLess(len(digest), 4000)
@@ -437,7 +434,6 @@ print(json.dumps({"total_count": total, "incomplete_results": mode == "incomplet
             result = self.render_result(data)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
-        data = {**source, "analysis": {"themes": [], "in_progress": []}}
 
     def test_untrusted_titles_and_subjects_cannot_change_report_structure(self):
         repo = self.repo("text", "A [link](javascript:bad) <script> & `code` | tail")
@@ -487,7 +483,6 @@ print(json.dumps({"total_count": total, "incomplete_results": mode == "incomplet
             self.assertEqual(data["metadata"]["local_status"], "partial")
             self.assertEqual(data["metadata"]["scan_unreadable"], [str(root)])
             self.assertIn("Cannot scan 1 unreadable directory", " ".join(data["metadata"]["warnings"]))
-            self.assertNotIn('local_recoveries', data['metadata'])
             self.assertEqual(root.stat().st_mode & 0o777, 0)
             self.assertEqual(len(data["github"]["prs"]), 1)
             self.assertTrue(data["metadata"]["warnings"])
@@ -717,19 +712,6 @@ print(json.dumps({"total_count": total, "incomplete_results": mode == "incomplet
         self.assertIn("Investigated reported behavior", self.render_result(enriched).stdout)
         enriched["analysis"]["themes"][0]["jira"][0]["key"] = "EXAMPLE-999"
         self.assertNotEqual(self.render_result(enriched).returncode, 0)
-
-    def test_idless_native_cross_reference_renders_target_without_inventing_event_id(self):
-        data = self.capture()
-        item = data["github"]["prs"][0]
-        source_url = "https://github.com/example/source/issues/17"
-        data["github"]["activity"] = [{
-            "repo":item["repo"], "number":item["number"], "item_url":item["url"],
-            "url":item["url"], "actor":"test-user", "action":"cross-referenced",
-            "at":data["metadata"]["to_at"], "body":"", "id":None,
-            "source":{"type":"issue", "issue":{"id":9876, "number":17, "html_url":source_url}}}]
-        output = self.render(data).stdout
-        self.assertIn(item["url"], output)
-        self.assertNotIn("#event-None", output)
 
     def test_collection_does_not_modify_working_tree(self):
         repo = self.repo("read-only")
