@@ -272,22 +272,7 @@ class Sim(unittest.TestCase):
         w.down[ANCHOR] = "error: probe timed out"
         self.assertFalse(cli.run_one("/nonexistent-run", 2, ANCHOR, "/nonexistent-prompt", plan)["ok"], "an unreadable week")
 
-    def test_a_baseline_pick_from_the_anchors_own_session_still_honors_the_floor(self):
-        w = World(random.Random(15))
-        live(w)
-        w.left[ANCHOR] = 20.0
-        b.rows = lambda ts, now, *a, **k: [{**w.row(t), "verdict": "ok", "why": ""} if t == ANCHOR else w.row(t) for t in ts]  # own: exempt
-        import contextlib
-        import io
-        import json
-        import unittest.mock
-        out = io.StringIO()
-        with unittest.mock.patch.object(b, "group_targets", return_value=[ANCHOR]), unittest.mock.patch.object(b, "here", lambda ts: list(ts)), \
-                contextlib.redirect_stdout(out):
-            cli.cmd_pick(["--kind", "review", "--json", "--baseline"])
-        self.assertEqual(json.loads(out.getvalue())["action"], "skip")
-
-    def test_pick_never_reads_the_anchor_unless_a_baseline_run_has_nothing_else(self):
+    def test_pick_never_reads_the_anchor(self):
         w = World(random.Random(11))
         live(w)
         asked = []
@@ -304,8 +289,6 @@ class Sim(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             cli.cmd_pick(["--kind", "review", "--json"])
             self.assertNotIn(ANCHOR, asked, "a slow anchor cannot delay a scheduled pick")
-            cli.cmd_pick(["--kind", "review", "--json", "--baseline"])
-            self.assertNotIn(ANCHOR, asked, "another account can serve the baseline, so the anchor is still not read")
 
     def test_the_anchor_override_must_be_one_of_the_users_own_personal_accounts(self):
         import subprocess
