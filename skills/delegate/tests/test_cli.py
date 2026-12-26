@@ -1700,6 +1700,33 @@ class FailClass(unittest.TestCase):
         self.assertEqual(cli.fail_class("FAIL codex:work: file size limited to 4 MB delegate: codex x exited 1"), "other")
 
 
+class ChildPids(unittest.TestCase):
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_a_pid_that_is_another_process_now_is_not_signalled(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        p = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        cli.note_child(d, 1, p.pid)
+        self.assertEqual(cli.child_pids(d), [p.pid])
+        self.assertEqual(os.listdir(d), [])  # each file is removed: a pid is never offered twice
+        cli.note_child(d, 1, p.pid)
+        with open(f"{d}/1.pid") as f:
+            pid, tick = f.read().split()
+        with open(f"{d}/1.pid", "w") as f:  # the machine rebooted: the number belongs to a process that started later
+            f.write(f"{pid} {int(tick) + 1}")
+        with open(f"{d}/2.pid", "w") as f:  # a file from an older run holds the number alone
+            f.write(pid)
+        with open(f"{d}/3.pid", "w") as f:
+            f.write("not a pid")
+        self.assertEqual(cli.child_pids(d), [p.pid])
+        self.assertEqual(os.listdir(d), [])
+        cli.note_child(d, 1, p.pid)  # the leader has exited, its group may live on: still signalled
+        p.kill()
+        p.wait()
+        self.assertEqual(cli.child_pids(d), [p.pid])
+
+
 class Alive(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
