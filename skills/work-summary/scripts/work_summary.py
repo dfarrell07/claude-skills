@@ -103,10 +103,6 @@ def collect(days_text, roots, now=None, *, since=None, until=None):
     local['metadata']['repos_with_commits'] = len(local['commits'])
     progress(f"local: {local['metadata']['repos_searched']} repositories, "
              f"{local['metadata']['repos_with_commits']} with commits in the window")
-    for entry in local['metadata'].get('repositories', []):
-        # Full ref listings and tips (most of a large capture) only serve local collection.
-        entry.pop('refs', None)
-        entry.pop('tips', None)
     progress("Jira: reading inventories and active tickets")
     jira = phase("Jira", lambda: collect_jira(start, end, warn),
                  lambda: {'metadata': {'status': 'unavailable', 'warnings': [], 'coverage': {}},

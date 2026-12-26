@@ -7,7 +7,7 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 
-from evidence import GIT_ENV, HASH, REPO, UTC, command, git, iso, require, timestamp
+from evidence import GIT_ENV, HASH, UTC, command, git, iso, require, timestamp
 
 
 PRUNED = {'.git', 'node_modules', 'vendor', '__pycache__', '.pytest_cache', '.venv', 'venv', 'go-cache'}
@@ -16,11 +16,9 @@ STATE_DIRS = {'.cache', '.local', '.config', '.ssh', '.gnupg', '.npm', '.cargo',
               '.android', '.gradle', '.m2', '.sdkman', '.vscode'}
 # Home-level application data (macOS Library and Trash) holds no clones and can prompt for access.
 HOME_STATE_DIRS = {'Library', '.Trash'}
-REF_FORMAT = '%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)'
-FULL_HASH = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 
 
-def remote_info(name, url, host):
+def remote_info(name, url):
     """Retain routing evidence without exposing credential-bearing remote URLs."""
     if '://' in url:
         parts = urlsplit(url)
@@ -28,14 +26,25 @@ def remote_info(name, url, host):
     else:
         match = re.fullmatch(r'(?:[^@/]+@)?([^:/]+):(.+)', url)
         if not match:
-            return {'name': name, 'host': None, 'repo': None, 'kind': 'local'}
+            return {'name': name, 'host': None, 'repo': None}
         hostname, path = match.groups()
     hostname = hostname.lower() if hostname else None
     path = path.strip('/').removesuffix('.git')
     project = (path if re.fullmatch(r'(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+', path)
                and all(part not in {'.', '..'} for part in path.split('/')) else None)
-    return {'name': name, 'host': hostname, 'repo': project,
-            'kind': 'github' if hostname == host and project is not None and REPO.fullmatch(path) else 'other'}
+    return {'name': name, 'host': hostname, 'repo': project}
+
+
+def folded(name):
+    return ' '.join(name.casefold().split())
+
+
+def present_commits(repo, hashes):
+    """The given hashes, sorted, whose commit objects this repository still has."""
+    hashes = sorted(hashes)
+    checked = git(repo, 'cat-file', '--batch-check=%(objectname) %(objecttype)',
+                  stdin='\n'.join(hashes) + '\n').splitlines() if hashes else []
+    return [sha for sha, line in zip(hashes, checked) if line == sha + ' commit']
 
 
 def log_records(repo, tips, start=None, no_walk=False):
@@ -93,16 +102,41 @@ def stale_worktree_heads(repo, common, record):
                 except subprocess.SubprocessError:
                     raw, failed = '', True
                 named = {sha for sha in raw.split() if HASH.fullmatch(sha)}
-            if isinstance(record.get('head'), str) and HASH.fullmatch(record['head']):
+            if record['head'] and HASH.fullmatch(record['head']):
                 named.add(record['head'])
-            candidates = sorted(named)
-            checked = git(repo, 'cat-file', '--batch-check=%(objectname) %(objecttype)',
-                          stdin='\n'.join(candidates) + '\n').splitlines() if candidates else []
-            available = [sha for sha, line in zip(candidates, checked) if line == sha + ' commit']
-            return available, not failed and bool(candidates) and len(available) == len(candidates)
+            available = present_commits(repo, named)
+            return available, not failed and bool(named) and len(available) == len(named)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return [], False
+
+
+def reference_tips(entry, warn):
+    """Every commit a ref, a worktree's HEAD or a missing worktree's reflog names."""
+    try:
+        tips = git(entry['path'], 'rev-list', '--all', '--no-walk=unsorted').splitlines()
+    except subprocess.SubprocessError:
+        # One worktree's HEAD whose commit is gone fails the whole listing: read them apart.
+        tips = git(entry['path'], 'rev-list', '--single-worktree', '--all', '--no-walk=unsorted').splitlines()
+        tips += present_commits(entry['path'], {tree['head'] for tree in entry['worktrees']
+                                                if tree['head'] and HASH.fullmatch(tree['head'])})
+        warn(f'Some registered HEADs are unavailable for {entry["path"]}; healthy refs and admin histories were retained.')
+    tips = sorted({*tips, *(sha for tree in entry['worktrees'] for sha in tree.get('recovered_heads', []))})
+    require(all(HASH.fullmatch(tip) for tip in tips), 'Invalid reference tip')
+    return tips
+
+
+def read_remotes(path):
+    """Each remote's fetch and push routes; a fork is often only the push URL of its upstream."""
+    routes = []
+    for name in git(path, 'remote').splitlines():
+        for options in ([], ['--push']):
+            try:
+                urls = git(path, 'remote', 'get-url', *options, '--all', name).splitlines()
+            except subprocess.CalledProcessError:
+                break  # settings without a URL, e.g. a global remote.origin.fetch: no route to record
+            routes += [remote for remote in (remote_info(name, url) for url in urls) if remote not in routes]
+    return routes
 
 
 def foreign_owned(path):
@@ -120,10 +154,9 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
     host = os.environ.get('GH_HOST', 'github.com').lower()
     entries, inspected, queue = {}, set(), []
     # A repository's own name, such as a fixture's "Test", says nothing about commits elsewhere.
-    account_names = {' '.join(identity['name'].casefold().split())} if identity.get('name') else set()
+    account_names = {folded(identity['name'])} if identity.get('name') else set()
     try:
-        account_names.add(' '.join(command(['git', 'config', '--global', '--includes', '--get', 'user.name'],
-                                           env=GIT_ENV).casefold().split()))
+        account_names.add(folded(command(['git', 'config', '--global', '--includes', '--get', 'user.name'], env=GIT_ENV)))
     except (subprocess.SubprocessError, OSError, UnicodeError):
         pass  # no global name
     own_names, configured_names = {}, set(account_names)  # own_names: by common directory
@@ -158,15 +191,13 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
             except (subprocess.SubprocessError, ValueError):
                 warn(f'No Git author email configured for {canonical}; that worktree identity is unavailable.')
             try:
-                name = git(canonical, 'config', '--get', 'user.name').strip()
+                name = folded(git(canonical, 'config', '--get', 'user.name'))
                 if name:
-                    name = ' '.join(name.casefold().split())
                     configured_names.add(name)
                     own_names.setdefault(str(common), set()).add(name)
-            except subprocess.SubprocessError:
+            except (subprocess.SubprocessError, UnicodeError):
                 pass
-            if not entry.get('worktrees_inspected'):
-                entry['worktrees_inspected'] = True
+            if len(entry['paths']) == 1:  # one listing names every worktree
                 try:
                     raw = git(canonical, 'worktree', 'list', '--porcelain', '-z')
                     for block in raw.split('\0\0'):
@@ -175,10 +206,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
                             continue
                         path = Path(fields[0][9:])
                         record = {'path': str(path), 'exists': path.is_dir(),
-                                  'head': next((field[5:] for field in fields if field.startswith('HEAD ')), None),
-                                  'branch': next((field[7:] for field in fields if field.startswith('branch ')), None),
-                                  'detached': 'detached' in fields,
-                                  'prunable': next((field[9:] for field in fields if field.startswith('prunable ')), None)}
+                                  'head': next((field[5:] for field in fields if field.startswith('HEAD ')), None)}
                         entry['worktrees'].append(record)
                         if record['exists'] and 'bare' not in fields:
                             queue.append(path)
@@ -322,64 +350,20 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
     aliases = {email: {'email': email, 'source': 'explicit'} for email in author_emails}
     if identity.get('email'):
         aliases[identity['email']] = {'email': identity['email'], 'source': 'authenticated_github_profile'}
-    if identity.get('login'):
-        login = identity['login']
-        for email in ([f"{identity['id']}+{login}@users.noreply.github.com"] if host == 'github.com' and isinstance(identity.get('id'), int) else []):
-            aliases[email] = {'email': email, 'source': 'authenticated_github_noreply'}
+    if identity.get('login') and host == 'github.com' and isinstance(identity.get('id'), int):
+        email = f"{identity['id']}+{identity['login']}@users.noreply.github.com"
+        aliases[email] = {'email': email, 'source': 'authenticated_github_noreply'}
     records, tip_records, skipped, cut_short, whole = {}, {}, 0, [], set()
     for entry in entries.values():
         entry['identities'] = sorted(entry['identities'])
         entry['paths'] = sorted(entry['paths'])
-        entry.pop('worktrees_inspected', None)
         try:
-            try:
-                ordinary_tips = sorted(set(git(entry['path'], 'rev-list', '--all', '--no-walk=unsorted').splitlines()))
-            except subprocess.SubprocessError:
-                ordinary_tips = git(entry['path'], 'rev-list', '--single-worktree', '--all', '--no-walk=unsorted').splitlines()
-                candidates = sorted({tree['head'] for tree in entry['worktrees']
-                                     if isinstance(tree.get('head'), str) and HASH.fullmatch(tree['head'])})
-                checked = git(entry['path'], 'cat-file', '--batch-check=%(objectname) %(objecttype)',
-                              stdin='\n'.join(candidates) + '\n').splitlines() if candidates else []
-                available = {sha for sha, line in zip(candidates, checked) if line == sha + ' commit'}
-                ordinary_tips = sorted(set(ordinary_tips) | available)
-                for tree in entry['worktrees']:
-                    tree['head_available'] = tree.get('head') in available
-                warn(f'Some registered HEADs are unavailable for {entry["path"]}; healthy refs and admin histories were retained.')
-            recovered_tips = {sha for tree in entry['worktrees'] for sha in tree.get('recovered_heads', [])}
-            entry['tips'] = sorted(set(ordinary_tips) | recovered_tips)
-            require(all(HASH.fullmatch(tip) for tip in entry['tips']), 'Invalid reference tip')
-            raw = git(entry['path'], 'for-each-ref', '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)')
-            entry['refs'] = []
-            for line in raw.splitlines():
-                name, sha, kind, peeled, peeled_kind, upstream, remote, remote_ref = line.split('\0')
-                entry['refs'].append({'name': name, 'hash': sha, 'object_type': kind, 'peeled_hash': peeled or None,
-                                      'peeled_type': peeled_kind or None, 'upstream': upstream or None,
-                                      'upstream_remote': remote or None, 'upstream_ref': remote_ref or None})
-            entry['remotes'] = []
-            for name in git(entry['path'], 'remote').splitlines():
-                routing = {}
-                for direction, options in (('fetch', []), ('push', ['--push'])):
-                    try:
-                        urls = git(entry['path'], 'remote', 'get-url', *options, '--all', name).splitlines()
-                    except subprocess.CalledProcessError:
-                        break  # settings without a URL, e.g. a global remote.origin.fetch: no route to record
-                    for url in urls:
-                        remote = remote_info(name, url, host)
-                        key = tuple(remote.values())
-                        record = routing.setdefault(key, {**remote, 'directions': []})
-                        if direction not in record['directions']:
-                            record['directions'].append(direction)
-                entry['remotes'].extend(routing.values())
-            recent_records = log_records(entry['path'], entry['tips'], start)
+            tips = reference_tips(entry, warn)
+            entry['remotes'] = read_remotes(entry['path'])
+            recent_records = log_records(entry['path'], tips, start)
             since_start = {record['hash'] for record in recent_records}
             recent_records = [record for record in recent_records if timestamp(record['committed_at']) <= end]
-            heads = sorted({ref['hash'] if ref['object_type'] == 'commit' else ref['peeled_hash']
-                            for ref in entry['refs']
-                            if ref['object_type'] == 'commit' or ref['peeled_type'] == 'commit'}
-                           | recovered_tips | {tree['head'] for tree in entry['worktrees']
-                              if tree['detached'] and tree.get('head_available', True)
-                              and isinstance(tree['head'], str) and HASH.fullmatch(tree['head'])})
-            tip_records[entry['path']] = log_records(entry['path'], heads, no_walk=True)
+            tip_records[entry['path']] = log_records(entry['path'], tips, no_walk=True)
             records[entry['path']] = recent_records
             shallow = Path(entry['common_dir']) / 'shallow'
             # A boundary commit's parents were never fetched; if it is not older than the window, work in it may be cut off.
@@ -403,7 +387,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
         # using that email falls inside the requested rolling window.
         for commit in records.get(entry['path'], []) + tip_records.get(entry['path'], []):
             email = commit['author_email']
-            if email.casefold() not in known and ' '.join(commit['author_name'].casefold().split()) in configured_names:
+            if email.casefold() not in known and folded(commit['author_name']) in configured_names:
                 unknown.setdefault(email, (entry, commit))
     for email, (entry, commit) in unknown.items():
         if api and identity.get('login'):
@@ -419,9 +403,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
 
     commits, uncredited = {}, {}
     for entry in entries.values():
-        configured = list(entry['identities'])
-        entry['configured_identities'] = configured
-        entry['identities'] = sorted(set(configured) | set(aliases))
+        entry['identities'] = sorted({*entry['identities'], *aliases})
         if not entry['identities'] and entry.get('status') == 'ok':
             entry['status'] = 'skipped'
             skipped += 1
@@ -430,7 +412,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
         names = account_names | own_names.get(entry['common_dir'], set())
         for record in records.get(entry['path'], []):
             if (record['author_email'].casefold() not in own
-                    and ' '.join(record['author_name'].casefold().split()) in names):
+                    and folded(record['author_name']) in names):
                 uncredited.setdefault(record['hash'], entry['path'])
         if found:
             commits[entry['path']] = found

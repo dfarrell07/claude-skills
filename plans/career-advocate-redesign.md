@@ -66,7 +66,7 @@ matches, so most career-long local evidence is lost.
 `git rev-list --remotes=<name>` once. Store a commit's web URL only when a remote
 whose set contains the commit is on GitHub or GitLab, whose URL format is known.
 Any other commit is referenced as `repo@hash`, which resolves but is not
-verifiable. Captures drop refs today (`work_summary.py` after local collection),
+verifiable. Captures hold no refs today (`local_sources.py` only walks them),
 and the checkout may be gone years later, so this can only be decided while
 collecting.
 

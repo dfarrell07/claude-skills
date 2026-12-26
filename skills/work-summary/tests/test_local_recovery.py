@@ -66,7 +66,6 @@ class LocalRecoveryTest(unittest.TestCase):
         self.assertFalse(tree.exists())
         record = next(row for row in data['metadata']['repositories'][0]['worktrees'] if row['path'] == str(tree))
         self.assertIn(former, record['recovered_heads'])
-        self.assertIn(former, data['metadata']['repositories'][0]['tips'])
         self.assertIn(former, {row['hash'] for row in data['commits'][str(repo)]})
         self.assertEqual(before, {name: (admin / name).read_bytes() for name in before})
 
