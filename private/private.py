@@ -309,8 +309,8 @@ def resolve_dir(name, folder, state):
 
 
 def refuse_committable(folder):
-    """Plaintext must never land where a git repository would pick it up: neither folder nor the copies that _open
-    keeps beside it."""
+    """Plaintext must never land where a git repository would pick it up: neither folder nor the copies that
+    open_archive keeps beside it."""
     try:
         folder.resolve().relative_to(HERE.parent)
         raise Refused(f'{folder} is inside this repository: open outside it')
@@ -671,7 +671,7 @@ def decrypt(name, cipher, identity=None):
     return result.stdout
 
 
-# Commands (the _ forms run after fetch)
+# Commands: main has fetched before each one but check
 
 def changed_files(old, new):
     a, b = set(comparable(old).split('\n')), set(comparable(new).split('\n'))
@@ -690,7 +690,7 @@ def report(verb, name, folder, cipher, manifest, recipients=None):
         print(f'  recipients      {len(recipients)} keys, fingerprint {fingerprint(recipients)}')
 
 
-def _seal(name, folder=None, force=False, identity=None):
+def seal(name, folder=None, force=False, identity=None):
     recipients, state = recipients_of(), load_state(name)
     pushed_recipients(recipients)
     holds_a_recipient(recipients, identity)
@@ -729,7 +729,7 @@ def _seal(name, folder=None, force=False, identity=None):
     report('sealed and pushed', name, folder, cipher, manifest, recipients)
 
 
-def _open(name, folder=None, force=False, identity=None, adopt=False):
+def open_archive(name, folder=None, force=False, identity=None, adopt=False):
     if not hasattr(tarfile, 'data_filter'):
         raise Refused('this Python lacks safe tar extraction: use Python 3.12+ (or 3.10.12+, 3.11.4+)')
     state, cipher = load_state(name), read_archive(name)
@@ -826,7 +826,6 @@ def assess(name, folder=None):
 
 
 def sync(name, folder=None, identity=None):
-    fetch()
     folder, state, cipher, local, pulled, edited = assess(name, folder)
     if state.get('dir') and str(folder) != state['dir']:
         raise Refused(f'this computer syncs {name} with {state["dir"]}: sync without DIR, or switch with '
@@ -838,14 +837,14 @@ def sync(name, folder=None, identity=None):
                       f'it was removed on purpose, delete {state_file(name)} to forget {name} here. If not, run make '
                       f'private-seal NAME={name} on the computer with the newest copy')
     if local is None:
-        return _open(name, folder, identity=identity, adopt=True)
+        return open_archive(name, folder, identity=identity, adopt=True)
     if cipher is None or (edited and not pulled):
-        return _seal(name, folder, identity=identity)
+        return seal(name, folder, identity=identity)
     if not pulled and not edited:
         print(f'{name}: up to date ({folder})')
         return
     if pulled and not edited and state:
-        return _open(name, folder, identity=identity, adopt=True)
+        return open_archive(name, folder, identity=identity, adopt=True)
     manifest = verify_tar(decrypt(name, cipher, identity))  # first sync here, or both changed
     if comparable(manifest) == comparable(local):
         save_state(name, sha256(cipher), folder, manifest)
@@ -853,7 +852,7 @@ def sync(name, folder=None, identity=None):
         return
     if state and comparable(manifest) == comparable(state.get('manifest')):  # resealed (rekey), same content
         save_state(name, sha256(cipher), folder, state['manifest'])
-        return _seal(name, folder, identity=identity)
+        return seal(name, folder, identity=identity)
     raise Refused(f'{name}: the archive and {folder} both changed ({describe(changed_files(manifest, local))}). '
                   f'Open the archive elsewhere (make private-open NAME={name} DIR=<new dir>), merge it into '
                   f'{folder}, then make private-seal NAME={name} FORCE=1'
@@ -861,7 +860,6 @@ def sync(name, folder=None, identity=None):
 
 
 def status():
-    fetch()
     names = set(archives()) | {p.stem for p in state_file('x').parent.glob('*.json')}
     if not names:
         print(f'no archives on {REMOTE}/{BRANCH}')
@@ -896,7 +894,6 @@ def status():
 
 
 def verify(name, identity=None):
-    fetch()
     cipher, recipients = read_archive(name), recipients_of()
     if cipher is None:
         raise Refused(f'no {name} archive on {REMOTE}/{BRANCH}')
@@ -906,7 +903,6 @@ def verify(name, identity=None):
 
 
 def rekey(identity=None):
-    fetch()
     recipients, changes, before = recipients_of(), {}, {}
     pushed_recipients(recipients)
     for name, blob in sorted(archives().items()):
@@ -932,7 +928,6 @@ def rekey(identity=None):
 
 
 def squash():
-    fetch()
     old = head()
     if not old:
         raise Refused(f'no {BRANCH} branch on {REMOTE}')
@@ -959,20 +954,25 @@ def check():
           f'(fingerprint {fingerprint(recipients)})')
 
 
+COMMANDS = {'sync': sync, 'seal': seal, 'open': open_archive, 'verify': verify, 'rekey': rekey, 'status': status,
+            'squash': squash, 'check': check}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='cmd', required=True)
-    for cmd in ('sync', 'seal', 'open', 'verify', 'rekey', 'status', 'squash', 'check'):
-        p = sub.add_parser(cmd)
-        if cmd in ('sync', 'seal', 'open', 'verify'):
+    for command in COMMANDS:  # an argument is stored under the name of the function's parameter
+        p = sub.add_parser(command)
+        if command in ('sync', 'seal', 'open', 'verify'):
             p.add_argument('name', type=lambda s: s if NAME.fullmatch(s) else parser.error(f'bad name {s!r}'))
-        if cmd in ('sync', 'seal', 'open'):
-            p.add_argument('dir', nargs='?')
-        if cmd in ('seal', 'open'):
+        if command in ('sync', 'seal', 'open'):
+            p.add_argument('folder', nargs='?', metavar='dir')
+        if command in ('seal', 'open'):
             p.add_argument('--force', action='store_true')
-        if cmd in ('sync', 'seal', 'open', 'verify', 'rekey'):
+        if command in ('sync', 'seal', 'open', 'verify', 'rekey'):
             p.add_argument('-i', '--identity', type=Path, help='age identity file instead of a plugged-in YubiKey')
-    a = parser.parse_args(argv)
+    args = vars(parser.parse_args(argv))
+    command = args.pop('cmd')
     try:
         # What git sets for a hook would point every git command here at the hook's repository, and publish the
         # author of its commit. GIT_CONFIG_COUNT is a person's own way to configure git
@@ -980,22 +980,11 @@ def main(argv=None):
         for variable in list(os.environ):
             if variable in inherited or variable.startswith(('GIT_AUTHOR_', 'GIT_COMMITTER_')):
                 del os.environ[variable]
-        if a.cmd not in ('verify', 'status', 'check'):
+        if command not in ('verify', 'status', 'check'):
             wait_for_others()
-        if a.cmd == 'sync':
-            sync(a.name, a.dir, a.identity)
-        elif a.cmd == 'seal':
+        if command != 'check':
             fetch()
-            _seal(a.name, a.dir, a.force, a.identity)
-        elif a.cmd == 'open':
-            fetch()
-            _open(a.name, a.dir, a.force, a.identity)
-        elif a.cmd == 'verify':
-            verify(a.name, a.identity)
-        elif a.cmd == 'rekey':
-            rekey(a.identity)
-        else:
-            {'status': status, 'squash': squash, 'check': check}[a.cmd]()
+        COMMANDS[command](**args)
     except Refused as error:
         print(f'private.py: {error}', file=sys.stderr)
         return 1
