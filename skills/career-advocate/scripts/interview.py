@@ -3,10 +3,10 @@
 
 Reads the target level document and the draft packet, asks for evidence wherever
 a criterion is "not yet shown" (a gap) or only "meets" (a stretch toward
-"exceeds"), and for each Next step under an "exceeds", and keeps the questions in a JSON state file across runs. Each run
-adds questions for new gaps, retires questions whose gap closed, and never drops
-an answer. A reworded lead, a changed Next step, or a renumbered or renamed
-criterion asks a new question.
+"exceeds"), and for each Next step under an "exceeds". It keeps the questions in
+a JSON state file across runs: each run adds questions for new gaps, retires
+questions whose gap closed, and never drops an answer. A reworded lead, a changed
+Next step, or a renumbered or renamed criterion asks a new question.
 """
 
 import argparse
@@ -431,6 +431,29 @@ def render(state, level):
     return '\n'.join(lines) + '\n'
 
 
+def load_state(path):
+    """The state file, checked since the agent edits it by hand; {} if there is none yet."""
+    state = json.loads(path.read_text()) if path.exists() else {}
+    questions = state.get('questions', []) if isinstance(state, dict) else None
+    if not (isinstance(questions, list) and isinstance(state.get('runs', 0), int)
+            and all(isinstance(q, dict) and STATE_KEYS <= set(q) for q in questions)):
+        raise ValueError(f'{path}: not an interview state file')
+    for question in questions:
+        answer, folded = question.get('answer'), question.get('folded', False)
+        items = question['items']
+        for good, problem in (
+                (answer is None or isinstance(answer, str), 'an answer that is not text or null'),
+                (question['status'] in ('open', 'retired'), 'a status other than open or retired'),
+                (isinstance(folded, (bool, str)), 'a folded that is not true, false or text'),
+                (isinstance(items, list) and all(isinstance(key, str) for key in items),
+                 'items that are not a list of text')):
+            if not good:
+                raise ValueError(f'{path}: {question["id"]} has {problem}')
+        if folded is True:  # "folded": true records what was folded
+            question['folded'] = answer or False
+    return state
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--level', required=True, type=Path)
@@ -470,28 +493,8 @@ def interview(args):
                  + '; '.join(f'{key} is "{name}" in the draft, "{want}" in the level'
                              for key, name, want in renamed)
                  + '. Use the level\'s numbers and names.')
-    state = json.loads(args.state.read_text()) if args.state.exists() else {}
-    questions = state.get('questions', []) if isinstance(state, dict) else None
-    if not (isinstance(questions, list) and isinstance(state.get('runs', 0), int)
-            and all(isinstance(q, dict) and STATE_KEYS <= set(q) for q in questions)):
-        raise ValueError(f'{args.state}: not an interview state file')
-    for question in questions:
-        problem = (
-            'an answer that is not text or null'
-            if not isinstance(question.get('answer'), (str, type(None))) else
-            'a status other than open or retired'
-            if question['status'] not in ('open', 'retired') else
-            'a folded that is not true, false or text'
-            if not isinstance(question.get('folded', False), (bool, str)) else
-            'items that are not a list of text'
-            if not (isinstance(question['items'], list)
-                    and all(isinstance(key, str) for key in question['items'])) else None)
-        if problem:
-            raise ValueError(f'{args.state}: {question["id"]} has {problem}')
-    for question in questions:  # "folded": true records what was folded
-        if question.get('folded') is True:
-            question['folded'] = question.get('answer') or False
-    known = {question['id']: question for question in questions}
+    state = load_state(args.state)
+    known = {question['id']: question for question in state.get('questions', [])}
     added, retired = update(state, wanted(level, rated, leads, steps, known))
     # Write both before replacing either, so a failure leaves both untouched.
     out_temp = args.out.with_name(args.out.name + '.tmp')
