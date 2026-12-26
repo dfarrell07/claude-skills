@@ -2515,8 +2515,7 @@ def cmd_tokens(argv):
                                   f"{b.HOME}/.cache/delegate/plans.json", plan_of, now.timestamp(), b=b)
         models = models_view([x["target"] for x in accounts], now)
         print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, facts=facts, models=models,
-                            decision=decision, color=render.want_color(sys.stdout), width=render.width_of(sys.stdout),
-                            expected=len(targets)))
+                            decision=decision, color=render.want_color(sys.stdout), width=render.width_of(sys.stdout)))
         return
     print(f"{profile} machine  {now:%Y-%m-%dT%H:%MZ}")
     if summary:
