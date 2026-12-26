@@ -749,7 +749,8 @@ def open_archive(name, folder=None, force=False, identity=None, adopt=False):
     folder.parent.mkdir(parents=True, exist_ok=True)
     # What folder holds moves into the work directory as previous, then the new copy moves out of it: whatever an
     # interrupted open leaves there says how far it got
-    work = folder.with_name(f'{folder.name}.replaced-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}')
+    now = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+    work = folder.with_name(f'{folder.name}.replaced-{now}-{os.getpid()}')  # two opens can start in one second
     new, previous, earlier = work / 'data', work / 'previous', leftovers(name)
     update_state(name, opening={str(w): opened for w, opened in [*earlier, (work, str(folder))]})
     work.mkdir(mode=0o700)
