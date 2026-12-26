@@ -12,7 +12,6 @@ import subprocess
 import sys
 import urllib.parse
 
-UNBOUND = 'native authenticated account identity unavailable for '
 VERSION = 1
 KINDS = {'jira_identity', 'jira_inventory', 'jira_context', 'jira_issue', 'jira_comments',
          'jira_history', 'jira_metadata', 'git_identity', 'git_search',
@@ -111,6 +110,16 @@ def valid_service(service, kind):
     if kind in {'artifact', 'artifact_identity'}:
         return isinstance(service, str) and bool(service) and service not in {'jira', 'git'}
     return service == ('jira' if kind.startswith('jira_') else 'git')
+
+
+def needs_reader(source):
+    """Whether a source must name the account that read it: not an account itself, nor a declared public artifact."""
+    return not source['kind'].endswith('identity') and not (source['kind'] == 'artifact' and source.get('access') == 'anonymous_public')
+
+
+def is_reader_of(identity, source):
+    kind = 'artifact_identity' if source['kind'] == 'artifact' else source['service'] + '_identity'
+    return (identity['service'], identity['site'], identity['kind']) == (source['service'], source['site'], kind)
 
 
 def save_json(path, value):
@@ -524,24 +533,9 @@ class Collector:
                     raise ValueError('conflicting native Git identities')
                 self.packet['identities']['github'] = identity
         by_id = {s['id']: s for s in self.packet['sources']}
-        unbound = {}
         for s in self.packet['sources']:
-            if s['kind'].endswith('identity'):
-                continue
-            if s['kind'] == 'artifact' and s.get('access') == 'anonymous_public':
-                continue
-            ref = by_id.get(s.get('identity_ref'))
-            required_kind = 'artifact_identity' if s['kind'] == 'artifact' else s['service'] + '_identity'
-            if ref and (ref['service'] != s['service'] or ref['site'] != s['site'] or ref['kind'] != required_kind):
+            if needs_reader(s) and s.get('identity_ref') in by_id and not is_reader_of(by_id[s['identity_ref']], s):
                 raise ValueError('source authenticated identity/site mismatch')
-            if not ref:
-                unbound.setdefault(s['service'], []).append(s['id'])
-        # One summary gap, not one per source, so real coverage gaps stay visible; check() reports each source.
-        # Source ids are free-form, so match the summary by id and reason; an imported source named alike keeps its gaps.
-        self.packet['gaps'] = [g for g in self.packet['gaps'] if not (g['source'] == 'native_identity' and g['reason'].startswith(UNBOUND))]
-        if unbound:
-            self.gap('native_identity', UNBOUND + ', '.join(
-                f"{len(ids)} {service} source{'s' if len(ids) > 1 else ''} (first: {ids[0]})" for service, ids in sorted(unbound.items())))
 
     def native_jira(self):
         try:
@@ -850,6 +844,13 @@ class Collector:
                         self.packet['leads'].append({'path': str(path), 'candidate_keys': keys, 'verified': False})
 
     def finish(self):
+        known, unbound = {s['id'] for s in self.packet['sources']}, {}
+        for s in self.packet['sources']:
+            if needs_reader(s) and s.get('identity_ref') not in known:
+                unbound.setdefault(s['service'], []).append(s['id'])
+        if unbound:  # One summary gap, not one per source, so real coverage gaps stay visible; check() reports each source.
+            self.gap('native_identity', 'native authenticated account identity unavailable for ' + ', '.join(
+                f"{len(ids)} {service} source{'s' if len(ids) > 1 else ''} (first: {ids[0]})" for service, ids in sorted(unbound.items())))
         self.packet['collected_at'] = now()
         save_json(self.root / 'packet.json', self.packet)
         return 2 if self.packet['gaps'] else 0
@@ -912,13 +913,12 @@ def check(directory):
             else:
                 require(expected.get('login') == data[s['id']].get('login') and expected.get('host') == s['site'], 'packet/native Git identity mismatch')
             continue
-        identity = sources.get(s.get('identity_ref'))
-        if s['kind'] == 'artifact' and s.get('access') == 'anonymous_public':
+        if not needs_reader(s):
             continue  # Actual publicness remains an evidence/reviewer judgment, not an authenticated-user claim.
+        identity = sources.get(s.get('identity_ref'))
         require(not s.get('identity_ref') or identity is not None, 'dangling authenticated identity reference')
         if identity:
-            required_kind = 'artifact_identity' if s['kind'] == 'artifact' else s['service'] + '_identity'
-            require(identity['service'] == s['service'] and identity['site'] == s['site'] and identity['kind'] == required_kind, 'mixed authenticated identity/site')
+            require(is_reader_of(identity, s), 'mixed authenticated identity/site')
         else:
             provisional.append('missing native identity: ' + s['id'])
     inventory = packet.get('inventory', [])
@@ -1015,7 +1015,7 @@ def check(directory):
         if audited:
             require(owned or in_scope, 'audited draft lacks ownership/explicit context scope')
             require(all(sources[i].get('complete') for i in inputs if i in sources), 'audited draft has incomplete evidence')
-            require(all(sources[i].get('identity_ref') in sources or (sources[i]['kind'] == 'artifact' and sources[i].get('access') == 'anonymous_public') for i in inputs if i in sources and not sources[i]['kind'].endswith('identity')), 'audited draft lacks authenticated source identity')
+            require(all(sources[i].get('identity_ref') in sources for i in inputs if i in sources and needs_reader(sources[i])), 'audited draft lacks authenticated source identity')
             require(all(sources[sources[i]['identity_ref']].get('complete') for i in inputs if i in sources and sources[i].get('identity_ref') in sources), 'audited draft relies on incomplete identity')
             require(comment_fidelity(data[comment_id]) == 'native', 'audited operation requires complete native comment ADF/authors/visibility, not rendered CLI projection')
         elif not owned and not in_scope:
@@ -1239,7 +1239,6 @@ def main(argv=None):
         for role in GIT_ROLES:
             if not collector.captured('git_search', role):
                 collector.gap('git_search:' + role, 'open Git role discovery not completely captured')
-        collector.identities()
         code = collector.finish()
         print(json.dumps({'packet_dir': str(collector.root), 'inventory_count': len(collector.packet['inventory']), 'gaps': collector.packet['gaps']}, indent=2))
         return code

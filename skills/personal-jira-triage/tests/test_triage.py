@@ -693,25 +693,20 @@ class PacketCase(unittest.TestCase):
         self.assertFalse(any(s["kind"] == "jira_comments" for s in packet["sources"]))
         self.assertTrue(any(g["source"] == KEY + ":jira_comments" for g in packet["gaps"]))
 
-    def test_unbound_identity_sources_share_one_summary_gap_recounted_each_pass(self):
+    def test_unbound_sources_share_one_summary_gap(self):
         collector = triage.Collector(self.root / "identity-summary", 10)
-        collector.add("jira", "example.atlassian.net", "jira_issue", "DEMO-1", {"key": "DEMO-1", "fields": {}})
-        collector.gap("native_identity", "an imported source with this id keeps its own gap")
-        collector.gap("other", triage.UNBOUND + "stale")
-        collector.identities()
-        collector.add("jira", "example.atlassian.net", "jira_issue", "DEMO-2", {"key": "DEMO-2", "fields": {}})
+        own = {"source": "native_identity", "reason": "an imported source with this id keeps its own gap"}
+        collector.gap(**own)
+        for key in ("DEMO-1", "DEMO-2"):
+            collector.add("jira", "example.atlassian.net", "jira_issue", key, {"key": key, "fields": {}})
         collector.add("git", "github.com", "git_pr", "example/demo#7", {
             "number": 7, "html_url": "https://github.com/example/demo/pull/7", "head": {"sha": "head"},
             "base": {"sha": "base", "repo": {"full_name": "example/demo"}}})
-        collector.identities()
-        summary = [g for g in collector.packet["gaps"]
-                   if g["source"] == "native_identity" and g["reason"].startswith(triage.UNBOUND)]
-        self.assertEqual(len(summary), 1)
-        self.assertIn("1 git source ", summary[0]["reason"])
-        self.assertIn("2 jira sources", summary[0]["reason"])
-        self.assertIn({"source": "native_identity", "reason": "an imported source with this id keeps its own gap"},
-                      collector.packet["gaps"])
-        self.assertIn({"source": "other", "reason": triage.UNBOUND + "stale"}, collector.packet["gaps"])
+        collector.finish()
+        kept, summary = collector.packet["gaps"]
+        self.assertEqual((kept, summary["source"]), (own, "native_identity"))
+        self.assertIn("1 git source ", summary["reason"])
+        self.assertIn("2 jira sources", summary["reason"])
 
     def test_cached_imported_issue_comments_keep_original_cutoff_and_reader(self):
         self.issue["fields"]["comment"] = self.embedded_comments()
