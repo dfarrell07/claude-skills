@@ -258,7 +258,11 @@ def load_state(name):
     opening              {work directory: directory opened} for each unfinished open (see open_archive)
     """
     path = state_file(name)
-    state = json.loads(path.read_text()) if path.is_file() else {}
+    try:
+        state = json.loads(path.read_text()) if path.is_file() else {}
+    except ValueError:
+        raise Refused(f'{path}, which holds what this computer remembers of {name}, is damaged: delete it, then sync '
+                      f'{name} again (with DIR if its data is not in the default directory)')
     if in_history(state.get('pushing', {}).get('blob')):  # its push arrived, but it was stopped before it said so
         state.update(state.pop('pushing'))
         state.pop('looked', None)
