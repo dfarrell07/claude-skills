@@ -257,16 +257,18 @@ class Lifecycle(unittest.TestCase):
         self.ok('b', 'sync', 'demo')
         (self.store['a'] / 'a.md').write_text('newer\n')
         self.ok('a', 'sync', 'demo')
-        result = run(sys.executable, '-c', 'import errno, sys\n'
-                     f'sys.path.insert(0, {str(self.tmp / "b" / "private")!r})\nimport private\n'
-                     'def full(*a, **k):\n    raise OSError(errno.ENOSPC, "No space left on device")\n'
-                     'private.tarfile.TarFile.extractall = full\n'
-                     f'sys.exit(private.main(["sync", "demo", "-i", {str(self.keys[0])!r}]))\n',
-                     env=dict(os.environ, XDG_DATA_HOME=str(self.home['b'])))
-        self.assertEqual(result.returncode, 1)
-        self.assertRegex(result.stderr, r'^private.py: stopped: .*No space left on device')
-        self.assertEqual([p.name for p in self.home['b'].iterdir()], ['demo'])
-        self.assertIn('newer archive pushed elsewhere', self.ok('b', 'status'))
+        for step in ('private.tarfile.TarFile.extractall = full', 'private.now_ignored = full'):
+            with self.subTest(step=step):
+                result = run(sys.executable, '-c', 'import errno, sys\n'
+                             f'sys.path.insert(0, {str(self.tmp / "b" / "private")!r})\nimport private\n'
+                             'def full(*a, **k):\n    raise OSError(errno.ENOSPC, "No space left on device")\n'
+                             f'{step}\nsys.exit(private.main(["sync", "demo", "-i", {str(self.keys[0])!r}]))\n',
+                             env=dict(os.environ, XDG_DATA_HOME=str(self.home['b'])))
+                self.assertEqual(result.returncode, 1)
+                self.assertRegex(result.stderr, r'^private.py: stopped: .*No space left on device')
+                self.assertEqual([p.name for p in self.home['b'].iterdir()], ['demo'])
+                self.assertEqual((self.store['b'] / 'a.md').read_text(), 'alpha\n')
+                self.assertIn('newer archive pushed elsewhere', self.ok('b', 'status'))
         self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
 
     def test_a_push_that_never_arrived_is_still_a_local_change(self):
@@ -657,6 +659,63 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual((b / 'raw' / 'mine.json').read_text(), 'b only')
         aside = [p for p in self.home['b'].iterdir() if '.replaced-' in p.name]
         self.assertEqual((aside[0] / 'notes' / 'cache.tmp').read_text(), 'x')
+
+    def test_a_file_another_computer_starts_to_ignore_stays(self):
+        for name in ('directory', 'repository'):  # which a then turns into one, or already is one
+            with self.subTest(name=name):
+                a, b = self.home['a'] / name, self.home['b'] / name
+                (a / 'raw').mkdir(parents=True)
+                (a / 'raw' / ':(x) scan.pdf').write_text('scan\n')
+                (a / 'raw' / 're\u0301sume\u0301.md').write_text('mine\n')
+                (a / 'old.md').write_text('to be deleted\n')
+                if name == 'repository':
+                    git('init', '-q', cwd=a)
+                self.ok('a', 'sync', name)
+                self.ok('b', 'sync', name)
+                git('init', '-q', cwd=a)
+                (a / '.gitignore').write_text('/raw/*.pdf\nr\u00e9sum\u00e9.md\n')  # as typed; a Mac stores it as above
+                (a / 'old.md').unlink()
+                self.ok('a', 'sync', name)
+                # git minds that somebody else owns b's directory unless told which repository it is
+                other_owner = self.shim('git', f'case "$2" in {self.home["b"]}/*) '
+                                               'export GIT_TEST_ASSUME_DIFFERENT_OWNER=1;; esac')
+                self.assertIn(f'{name} now ignores raw/:(x) scan.pdf, raw/re\u0301sume\u0301.md: kept here, but',
+                              self.ok('b', 'sync', name, extra_env=other_owner))
+                self.assertEqual((b / 'raw' / ':(x) scan.pdf').read_text(), 'scan\n')
+                self.assertEqual((b / 'raw' / 're\u0301sume\u0301.md').read_text(), 'mine\n')
+                self.assertFalse((b / 'old.md').exists())
+                self.assertFalse([p for p in self.home['b'].iterdir() if '.replaced-' in p.name])
+                self.assertIn(f'{name}: up to date', self.ok('b', 'status'))
+
+    def test_a_deleted_file_that_an_ignore_rule_matches(self):
+        store = self.store['a']
+        git('init', '-q', cwd=store)
+        (store / '.gitignore').write_text('*.pdf\n')
+        for name in ('one.pdf', 'two.pdf'):
+            (store / name).write_text('scan\n')
+        git('add', '-f', '-A', cwd=store)
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (store / 'one.pdf').unlink()  # git still tracks it, so it does not count as ignored
+        git('rm', '-q', '-f', 'two.pdf', cwd=store)
+        self.ok('a', 'sync', 'demo')
+        self.assertIn('demo now ignores two.pdf: kept here', self.ok('b', 'sync', 'demo'))
+        self.assertEqual([p.name for p in self.store['b'].glob('*.pdf')], ['two.pdf'])
+        self.assertIn('demo: up to date', self.ok('b', 'status'))
+
+    def test_a_folder_that_became_a_submodule_elsewhere(self):
+        store = self.store['a']
+        git('init', '-q', cwd=store)
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (self.store['b'] / '.git' / 'hooks').mkdir()
+        (store / 'sub' / 'run.sh').unlink()
+        git('update-index', '--add', '--cacheinfo', '160000,' + '1' * 40 + ',sub', cwd=store)
+        self.ok('a', 'sync', 'demo')
+        self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
+        self.assertFalse((self.store['b'] / 'sub' / 'run.sh').exists())
+        self.assertTrue((self.store['b'] / '.git' / 'hooks').exists())
+        self.assertEqual([p.name for p in self.home['b'].iterdir()], ['demo'])
 
     def test_decomposed_names_are_sealed_where_git_composes_them(self):
         # git on macOS (core.precomposeunicode, set by git init) reports "e + accent" names as one character,
