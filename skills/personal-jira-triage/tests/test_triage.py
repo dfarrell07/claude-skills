@@ -275,23 +275,45 @@ class PacketCase(unittest.TestCase):
         self.assertTrue(report["valid"], report["errors"])
         self.assertIn("unknown native assigned status category: " + KEY, report["provisional"])
 
-    def test_import_rejects_forged_hash_and_still_records_failure(self):
-        self.source("inventory", "jira_inventory", "assigned", [])
-        self.packet["sources"][0]["sha256"] = "0" * 64
-        result, packet = self.offline_collect()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertTrue(packet["gaps"])
+    def test_unusable_import_records_are_named_gaps(self):
+        for record, reason in (
+                ({"sha256": "0" * 64}, "import raw hash mismatch"),
+                ({"raw_path": "../outside.json"}, "raw path must be relative and contained"),
+                ({"captured_at": None}, "missing source provenance"),
+                ({"complete": "true"}, "source complete must be boolean"),
+                ({"kind": "jira_history", "resource": "EXAMPLE-18"}, "unsupported native response shape for jira_history"),
+                ({"id": "identity"}, "contradictory duplicate source identity"),
+                ({"service": "git"}, "resource service/kind mismatch")):
+            with self.subTest(reason):
+                self.setUp()
+                write_json(self.root / "outside.json", self.issue)
+                self.saved("issue").update(record)
+                result, packet = self.offline_collect()
+                self.assertEqual(result.returncode, 2)
+                self.assertIn({"source": "import:" + record.get("resource", KEY), "reason": reason}, packet["gaps"])
+                self.assertEqual([s["kind"] for s in packet["sources"]], ["jira_identity", "jira_comments", "jira_metadata"])
 
-    def test_import_path_escape_is_not_read(self):
-        self.source("inventory", "jira_inventory", "assigned", [])
-        outside = self.root / "outside.json"
-        write_json(outside, self.issue)
-        source = self.saved("issue")
-        source["raw_path"] = "../outside.json"
-        source["sha256"] = hashlib.sha256(outside.read_bytes()).hexdigest()
-        result, packet = self.offline_collect()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertTrue(packet["gaps"])
+    def test_imports_that_contradict_each_other_stop_collect(self):
+        other = "https://other.example.invalid"
+        user = {"id": 77, "login": "synthetic-user"}
+        def unread(t):  # Without a reader, nothing ties the two sites to accounts.
+            t.packet["sources"].clear()
+            for name, site in (("one", SITE), ("two", other)):
+                t.source(name, "jira_inventory", "assigned", [t.issue])
+                t.update_source(name, site=site, identity_ref=None)
+        for reason, spoil in (
+                ("unsupported import manifest", lambda t: t.packet.update(sources={})),
+                ("conflicting native Jira identities", lambda t: t.source("second", "jira_identity", "second", {"accountId": "different-user"})),
+                ("conflicting native Git identities", lambda t: (t.source("git-identity", "git_identity", "user", user),
+                                                                 t.source("second", "git_identity", "second", {**user, "id": 78}))),
+                ("source authenticated identity/site mismatch", lambda t: t.update_source("metadata", site=other)),
+                ("contradictory inventory membership", unread)):
+            with self.subTest(reason):
+                self.setUp()
+                spoil(self)
+                result = self.invoke("collect", "--offline", "--imports", self.import_manifest(), "--run-dir", self.root / "stopped")
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertEqual(json.loads(result.stderr)["errors"], [reason])
 
     def native_responses(self, issues):
         responses = {}
@@ -888,15 +910,12 @@ class PacketCase(unittest.TestCase):
         self.assertEqual((destination / source["raw_path"]).read_bytes(), responses[json.dumps(LIST)]["stdout"].encode())
         self.assertIn(report, triage.rows(pages, "jira_comments"))
 
-    def test_concatenated_comment_objects_reject_offsets_missing_end_and_bad_counts(self):
+    def test_comment_stream_that_does_not_add_up_is_a_named_gap(self):
         report = {"id": "900", "body": document("An accessible comment."),
                   "author": {"accountId": "synthetic-owner"}}
         first = {"comments": [report], "startAt": 0, "maxResults": 50, "total": 1, "isLast": False}
         final = {"comments": [], "startAt": 50, "maxResults": 50, "total": 1, "isLast": True}
-        cases = ([first, {**final, "startAt": 0}], [first, {**final, "startAt": 1}],
-                 [first, {**final, "isLast": False}], [first],
-                 [{**first, "total": 2}, {**final, "total": 2}],
-                 [{**first, "total": 2}, {**final, "total": 2, "comments": [report]}])
+        cases = ([first, {**final, "startAt": 1}], [first])  # Every way is in PureContracts.
         for index, pages in enumerate(cases):
             with self.subTest(pages=pages):
                 responses, _ = self.native_responses([self.issue])
@@ -941,6 +960,23 @@ class PacketCase(unittest.TestCase):
         result, packet, _ = self.native_collect(responses)
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(any("malformed" in gap["reason"] for gap in packet["gaps"]))
+
+    def test_git_search_without_every_member_is_a_named_gap(self):
+        def page(first, count, total):
+            return {"items": [{"id": first + index} for index in range(count)], "total_count": total}
+        for reason, reply in (
+                ("unsupported Git search shape", lambda number: {"message": "Try later"}),
+                ("Git search membership count changed while paging", lambda number: page(number * 100, 100, 149 + number)),
+                ("Git search cap/incomplete coverage; split query through native imports", lambda number: page(number * 100, 100, 1001))):
+            with self.subTest(reason):
+                self.setUp()
+                collector = triage.Collector(self.root / "search", 1)
+                collector.github = lambda host, path, *query: (
+                    {"id": 77, "login": "synthetic-user"} if path == "user" else reply(int(query[-1].removeprefix("page="))), b"{}")
+                collector.native_git("github.com")
+                self.assertEqual([g for g in collector.packet["gaps"] if g["source"].startswith("git_search:")],
+                                 [{"source": "git_search:" + role, "reason": reason} for role in triage.GIT_ROLES])
+                self.assertFalse(collector.captured("git_search"))
 
     def test_github_incomplete_result_cannot_be_empty_success(self):
         responses, _ = self.native_responses([])
@@ -2080,31 +2116,6 @@ class PacketCase(unittest.TestCase):
                 if site != SITE:
                     self.assertEqual(result["audited_drafts"], [])
 
-
-    def test_per_page_comment_deficit_cannot_be_compensated_by_later_overrun(self):
-        comments = [{"id": str(number), "body": document("Accessible report " + str(number)),
-                     "author": {"accountId": "synthetic-owner"}} for number in (1, 3, 4)]
-        pages = [{"comments": comments[:1], "startAt": 0, "maxResults": 2, "total": 3, "isLast": False},
-                 {"comments": comments[1:], "startAt": 2, "maxResults": 2, "total": 3, "isLast": True}]
-        responses, _ = self.native_responses([self.issue])
-        responses[json.dumps(LIST)]["stdout"] = "\n".join(json.dumps(page) for page in pages)
-        result, packet, _ = self.native_collect(responses)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertTrue(any("jira_comments" in gap["source"] for gap in packet["gaps"]))
-
-    def test_singleton_native_comment_page_needs_total_and_initial_offset(self):
-        comment = {"id": "9", "body": document("A visible comment."), "author": {"accountId": "synthetic-owner"}}
-        cases = ({"comments": [comment], "startAt": 0, "maxResults": 50, "isLast": True},
-                 {"comments": [comment], "startAt": 50, "maxResults": 50, "isLast": True},
-                 {"comments": [comment], "total": 1, "startAt": 50, "maxResults": 50, "isLast": True})
-        for index, page in enumerate(cases):
-            with self.subTest(page=page):
-                responses, _ = self.native_responses([self.issue])
-                responses[json.dumps(LIST)]["stdout"] = json.dumps(page)
-                result, packet, _ = self.native_collect(responses, self.root / ("bad-singleton-" + str(index)))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertTrue(any("jira_comments" in gap["source"] for gap in packet["gaps"]))
-
     def test_source_identity_change_invalidates_review_even_when_native_payload_matches(self):
         self.candidate()
         self.check()
@@ -2137,7 +2148,6 @@ class PacketCase(unittest.TestCase):
         source["fingerprint"] = triage.source_fingerprint(artifact, source)
         self.check(False)
 
-
     def test_reader_principal_change_invalidates_old_reviews_for_selected_context(self):
         self.packet["scope"]["selected_context_keys"] = [KEY]
         self.candidate()
@@ -2157,18 +2167,70 @@ class PacketCase(unittest.TestCase):
 
 
 class PureContracts(unittest.TestCase):
-    def test_native_identity_and_pagination_numbers_have_exact_json_types(self):
-        cases = (("jira_identity", {"accountId": True}),
-                 ("git_identity", {"login": "synthetic-user", "id": True}),
-                 ("jira_comments", {"comments": [], "startAt": 0, "maxResults": 50, "total": False, "isLast": True}))
-        for kind, payload in cases:
-            with self.subTest(kind=kind):
-                with self.assertRaises(ValueError):
-                    triage.validate_shape(kind, payload)
+    def test_native_shapes_are_refused_by_name(self):
+        def page(start, ids, total, last, size=2):
+            return {"startAt": start, "maxResults": size, "total": total, "isLast": last,
+                    "comments": [{"id": i, "body": document("Note."), "author": {"accountId": "synthetic-owner"}} for i in ids]}
+        issue, note = {"id": "1", "key": KEY, "fields": {}}, page(0, ["1"], 1, True)["comments"][0]
+        for kind, value, reason in (
+                ("jira_worklog", {}, "unsupported resource kind"),
+                ("jira_issue", [], "native resource must be an object"),
+                ("jira_issue", {"key": KEY}, "native issue key/fields are required"),
+                ("jira_identity", {"accountId": True}, "native Jira accountId is required"),
+                ("git_identity", {"login": "synthetic-user", "id": True}, "native Git identity is required"),
+                ("git_pr", {"number": 1, "head": {"sha": "a"}}, "native PR number/head/base SHAs"),
+                ("git_checks", {}, "native checks and commit statuses must be separate lists"),
+                ("artifact_identity", " ", "artifact reader identity must retain"),
+                ("artifact", {}, "artifact capture must retain"),
+                ("jira_inventory", {"values": []}, "unsupported native response shape"),
+                ("jira_inventory", [issue, [issue]], "unsupported paginated list shape"),
+                ("jira_inventory", {"issues": [issue], "isLast": False}, "capture is incomplete"),
+                ("jira_inventory", [issue, {**issue, "id": "2"}], "repeated native inventory Jira keys"),
+                ("git_search", [{"id": True}], "missing/malformed resource identities"),
+                ("git_search", [{"id": 1}, {"id": "1"}], "missing/repeated resource identities"),
+                ("jira_history", [{"id": "1"}], "native changelog items missing"),
+                ("jira_comments", [{**note, "body": None}], "native comment body missing or malformed"),
+                ("jira_comments", {"comments": [], "startAt": 0, "total": False}, "native comment page requires total"),
+                ("jira_comments", {"comments": [], "startAt": 0}, "native comment page requires total"),
+                ("jira_comments", {"comments": [], "startAt": 50, "total": 0}, "native comment page requires total"),
+                ("jira_comments", [page(0, ["1", "2"], 3, False), page(3, ["3"], 3, True)], "missing/repeated/skipped native comment page offset"),
+                ("jira_comments", [page(0, ["1", "2"], 3, False), page(0, ["3"], 3, True)], "missing/repeated/skipped native comment page offset"),
+                ("jira_comments", [page(0, ["1", "2"], 3, False), page(2, ["3", "4"], 4, True)], "comment total changed during paging"),
+                ("jira_comments", [page(0, ["1"], 3, False), page(2, ["2"], 3, True)], "advertised rows are missing or extra"),
+                ("jira_comments", [page(0, ["1"], 3, False), page(2, ["2", "3"], 3, True)], "advertised rows are missing or extra"),
+                ("jira_comments", [page(0, ["1", "2"], 3, True), page(2, ["3"], 3, True)], "termination missing/contradictory"),
+                ("jira_comments", [page(0, ["1", "2"], 3, False), page(2, ["3"], 3, False)], "termination missing/contradictory"),
+                ("jira_comments", [page(0, ["1", "2"], 3, True)], "native comment page count does not match total")):
+            with self.subTest(reason=reason, kind=kind), self.assertRaisesRegex(ValueError, reason):
+                triage.validate_shape(kind, value)
+        for text, reason in ((" ", "empty native comment JSON stream"), ("{} {}", "multiple JSON documents only supported")):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, reason):
+                triage.decode_comments(text)
 
-    def test_empty_object_is_not_native_check_evidence(self):
-        with self.assertRaises(ValueError):
-            triage.validate_shape("git_checks", {})
+    def test_resources_and_sites_have_exact_names(self):
+        pr = {"number": 1, "html_url": "https://github.com/example/demo/pull/1", "base": {"repo": {"full_name": "example/demo"}}}
+        for kind, resource, reason in (("jira_inventory", "reporter", "assigned inventory resource must be assigned"),
+                                       ("jira_context", "assigned", "unsupported Jira context role"),
+                                       ("git_pr", "example/demo/1", "PR resource must be owner/repository#number"),
+                                       ("git_pr", "example/demo#2", "native PR/resource repository/number/host mismatch")):
+            with self.subTest(kind=kind, resource=resource), self.assertRaisesRegex(ValueError, reason):
+                triage.resource_identity(kind, resource, "github.com", pr)
+        for site in ("http://jira.example.invalid", "https://user@jira.example.invalid", SITE + "/browse", SITE + "?x=1", "https://"):
+            with self.subTest(site=site), self.assertRaisesRegex(ValueError, "exact HTTPS host"):
+                triage.jira_site(site)
+        self.assertEqual(triage.jira_site("JIRA.example.invalid/"), SITE)
+
+    def test_run_directory_is_new_private_and_outside_checkouts_and_skills(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for path in ("used/file", "clone/.git", "tool/SKILL.md", ".claude/skills/file"):
+                (root / path).parent.mkdir(parents=True)
+                (root / path).touch()
+            for path, reason in (("used", "new or empty"), ("clone/run", "outside a Git checkout"),
+                                 ("tool/run", "outside installed skill roots"), (".claude/skills/run", "outside installed skill roots")):
+                with self.subTest(path), self.assertRaisesRegex(ValueError, reason):
+                    triage.Collector(root / path, 1)
+            self.assertEqual(triage.Collector(root / "new", 1).root.stat().st_mode & 0o777, 0o700)
 
     def test_card_and_mark_links_are_evidence_and_unknown_nodes_are_preserved(self):
         adf = {"type": "doc", "version": 1, "content": [
