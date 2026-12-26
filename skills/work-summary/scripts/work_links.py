@@ -113,126 +113,80 @@ def pr_identity(url):
     return parts.netloc.casefold(), parts.path.casefold()
 
 
-def native_review_links(issue):
-    """Keep explicit GitLab MR references as context without querying that host."""
+def issue_links(issue, provider, github_host=None):
+    """The GitHub PRs (on github_host) or GitLab MRs a ticket's own fields and comments name, and where."""
     fields = (issue.get('detail') or {}).get('fields', {})
-    sources = [('description', issue['url'], fields.get('description'), issue['sensitive'], {}),
-               ('issue_link', issue['url'], fields.get('issuelinks'), issue['sensitive'], {})]
-    for source_kind in ('detail', 'full_detail'):
-        for field_id, value in (issue.get(source_kind) or {}).get('fields', {}).items():
-            if re.fullmatch(r'customfield_[1-9][0-9]*', field_id):
-                sources.append(('custom_field', issue['url'], value, issue['sensitive'],
-                                {'field_id': field_id, 'source_kind': source_kind}))
+    sources = [('description', '', fields.get('description'), issue['sensitive'], {}),
+               ('issue_link', '', fields.get('issuelinks'), issue['sensitive'], {})]
+    sources += [('custom_field', '', value, issue['sensitive'], {'field_id': field_id})
+                for field_id, value in fields.items() if re.fullmatch(r'customfield_[1-9][0-9]*', field_id)]
     native = fields.get('comment')
     comments = native.get('comments') if isinstance(native, dict) else None
-    comments = comments if isinstance(comments, list) else []
-    for comment in comments:
-        if isinstance(comment, dict) and isinstance(comment.get('id'), str):
-            sources.append(('comment', issue['url'] + '?focusedCommentId=' + quote(comment['id'], safe=''),
-                            comment.get('body'), issue['sensitive'] or bool(comment.get('visibility'))
-                            or not isinstance(comment.get('author'), dict), {}))
-    result = {}
-    for proof, evidence_url, value, sensitive, extra in sources:
+    # A comment without an author object may be a restricted projection: keep its links private.
+    sources += [('comment', '?focusedCommentId=' + quote(comment['id'], safe=''), comment.get('body'),
+                 issue['sensitive'] or bool(comment.get('visibility')) or not isinstance(comment.get('author'), dict), {})
+                for comment in (comments if isinstance(comments, list) else [])
+                if isinstance(comment, dict) and isinstance(comment.get('id'), str) and comment['id']]
+    links = {}
+    for proof, place, value, sensitive, extra in sources:
         for text, private in jira_strings(value, sensitive):
-            for provider, url, original in code_urls(text):
-                relation = {'url': url, 'source_url': original, 'provider': provider, 'proof': proof,
-                            'evidence_url': evidence_url, 'sensitive': private, **extra}
-                result[(url, proof, evidence_url, private, tuple(sorted(extra.items())))] = relation
-    return [result[key] for key in sorted(result)]
+            for found, url, _ in code_urls(text, github_host):
+                if found == provider:
+                    links[url, proof, place, private, extra.get('field_id', '')] = {
+                        'url': url, 'proof': proof, 'evidence_url': issue['url'] + place, 'sensitive': private, **extra}
+    return [links[key] for key in sorted(links)]
 
 
-def gitlab_texts(gitlab):
-    for item in gitlab.get('items', []):
-        for field in ('title', 'description'):
-            yield item, field, item['url'], item['source'].get(field) or ''
+def named_tickets(text, jira, proof, evidence_url):
+    """(key, relation) for each captured ticket the text names; a moved ticket keeps the key that was written."""
+    issues = {issue['key']: issue for issue in jira.get('issues', [])}
+    for written in sorted(confirmed_keys(text, jira.get('metadata', {}).get('site'))):
+        key = jira.get('key_aliases', {}).get(written, written)
+        if key in issues:
+            yield key, {'proof': proof, 'evidence_url': evidence_url, 'sensitive': issues[key]['sensitive'],
+                        **({} if key == written else {'source_key': written})}
 
 
 def github_items(github):
-    buckets = ('prs', 'issues', 'context_prs', 'context_issues', 'context_observations')
-    return [item for bucket in buckets for item in github.get(bucket, [])]
+    return [item for bucket in ('prs', 'issues', 'context_prs', 'context_issues') for item in github.get(bucket, [])]
 
 
 def associate_work(jira, github):
-    """Add symmetric links, retaining provenance of each explicit mention."""
+    """Link tickets and PRs both ways, each pair by the strongest place that names it."""
     issues = {issue['key']: issue for issue in jira['issues']}
-    site = jira.get('metadata', {}).get('site')
-    ticket_aliases = jira.get('key_aliases', {})
     items = github_items(github)
     canonical = {pr_identity(item['url']): item['url'] for item in reversed(items) if is_pr_url(item['url'])}
-    relations = {}
     ranks = {'github_title_key': 0, 'custom_field': 1, 'github_body_key': 2}
+    relations = {}
 
-    def relate(key, relation):
-        # Several places can name one pair; the strongest says how closely the two belong together.
-        current = relations.setdefault((key, relation['url']), relation)
+    def relate(key, url, relation):
+        current = relations.setdefault((key, url), relation)
         if ranks.get(relation['proof'], len(ranks)) < ranks.get(current['proof'], len(ranks)):
-            relations[key, relation['url']] = relation
+            relations[key, url] = relation
 
     for issue in issues.values():
-        for pr in issue.get('pr_links', []):
-            # Derived links must be rebuilt from current native observations.
-            # Reusing them would preserve obsolete or weaker inferred proofs.
-            if isinstance(pr.get('proof'), str) and pr['proof'].startswith('github_'):
-                continue
-            url = canonical.get(pr_identity(pr['url']), pr['url'])
-            relation = {**pr, 'url': url, 'sensitive': bool(pr.get('sensitive', issue['sensitive']) or issue['sensitive'])}
-            if pr['url'] != url:
-                relation['source_url'] = pr['url']
-            relate(issue['key'], relation)
+        for link in issue_links(issue, 'github', jira.get('metadata', {}).get('github_host', 'github.com')):
+            relate(issue['key'], canonical.get(pr_identity(link['url']), link['url']), link)
+    texts = [(item['url'], item.get(field), 'github_' + field + '_key', item['url'])
+             for item in items if is_pr_url(item['url']) for field in ('title', 'body')]
+    texts += [(comment['item_url'], comment['body'], 'github_comment_key', comment['url'])
+              for comment in github.get('reference_comments', []) if is_pr_url(comment['item_url'])]
+    for url, text, proof, evidence_url in texts:
+        for key, relation in named_tickets(text, jira, proof, evidence_url):
+            relate(key, url, relation)
     for item in items:
-        if not is_pr_url(item['url']):
-            continue
-        for field in ('title', 'body'):
-            for key in confirmed_keys(item.get(field), site):
-                source_key = key.upper()
-                key = ticket_aliases.get(source_key, source_key)
-                issue = issues.get(key)
-                if issue is None:
-                    continue
-                relation = {'url': item['url'], 'proof': 'github_' + field + '_key',
-                            'evidence_url': item['url'], 'sensitive': issue['sensitive']}
-                if key != source_key:
-                    relation.update(source_key=source_key, jira_source_url=f'https://{site}/browse/{source_key}')
-                relate(key, relation)
-    for comment in github.get('reference_comments', []):
-        url = canonical.get(pr_identity(comment['item_url']))
-        if url is None:
-            continue
-        for source_key in confirmed_keys(comment['body'], site):
-            key = ticket_aliases.get(source_key, source_key)
-            issue = issues.get(key)
-            if issue is not None:
-                relation = {'url': url, 'proof': 'github_comment_key', 'evidence_url': comment['url'],
-                            'sensitive': issue['sensitive']}
-                if key != source_key:
-                    relation.update(source_key=source_key, jira_source_url=f'https://{site}/browse/{source_key}')
-                relate(key, relation)
-    # The same PR may have several observed snapshots. Attach the same linked
-    # ticket context to each while leaving original fields and states intact.
-    for item in items:
-        item['jira_links'] = [{'key': key, 'url': issues[key]['url'], 'proof': proof['proof'],
-                               'evidence_url': proof['evidence_url'], 'sensitive': proof.get('sensitive', issues[key]['sensitive']),
-                               **{field: proof[field] for field in ('source_key', 'jira_source_url', 'field_id', 'source_kind') if field in proof}}
-                              for (key, url), proof in sorted(relations.items())
-                              if pr_identity(url) == pr_identity(item['url'])]
+        item['jira_links'] = [{**relations[key, url], 'key': key, 'url': issues[key]['url']}
+                              for key, url in sorted(relations) if url == item['url']]
     for issue in issues.values():
-        issue['pr_links'] = [proof for (key, url), proof in sorted(relations.items()) if key == issue['key']]
-        issue['review_links'] = native_review_links(issue)
+        issue['pr_links'] = [{**relations[key, url], 'url': url} for key, url in sorted(relations) if key == issue['key']]
+        issue['review_links'] = issue_links(issue, 'gitlab')
 
 
 def associate_gitlab(jira, gitlab):
-    issues = {issue['key']: issue for issue in jira.get('issues', [])}
-    site = jira.get('metadata', {}).get('site')
-    aliases = jira.get('key_aliases', {})
-    relations = {item['url']: {} for item in gitlab.get('items', [])}
-    for item, field, url, text in gitlab_texts(gitlab):
-        for source_key in confirmed_keys(text, site):
-            key = aliases.get(source_key, source_key)
-            if key in issues:
-                relation = {'key': key, 'url': issues[key]['url'], 'proof': 'gitlab_' + field + '_key',
-                            'evidence_url': url, 'sensitive': issues[key]['sensitive']}
-                if key != source_key:
-                    relation.update(source_key=source_key, jira_source_url=f'https://{site}/browse/{source_key}')
-                relations[item['url']].setdefault(key, relation)
+    urls = {issue['key']: issue['url'] for issue in jira.get('issues', [])}
     for item in gitlab.get('items', []):
-        item['jira_links'] = [relations[item['url']][key] for key in sorted(relations[item['url']])]
+        links = {}
+        for field in ('title', 'description'):
+            for key, relation in named_tickets(item['source'].get(field), jira, 'gitlab_' + field + '_key', item['url']):
+                links.setdefault(key, {**relation, 'key': key, 'url': urls[key]})
+        item['jira_links'] = [links[key] for key in sorted(links)]

@@ -20,14 +20,20 @@ if str(SCRIPTS) not in sys.path:
 SPEC = importlib.util.spec_from_file_location("work_summary_jira", SCRIPTS / "jira_sources.py")
 jira = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(jira)
+from work_links import issue_links  # noqa: E402
 START = datetime(2026, 1, 8, 12, tzinfo=timezone.utc)
 END = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
 ME = {"accountId": "self-id", "emailAddress": "person@example.test"}
 OTHER = {"accountId": "other-id", "emailAddress": "other@example.test"}
 
 
+def pr_links(result, index=0):
+    return issue_links(result["issues"][index], "github", result["metadata"]["github_host"])
+
+
 def linked_prs(result):
-    return sorted({link["url"] for item in result["issues"] for link in item.get("pr_links", [])})
+    return sorted({link["url"] for index in range(len(result["issues"])) for link in pr_links(result, index)})
+
 
 def issue(key="TEST-1", category="indeterminate", author=None):
     return {"key": key, "id": key.split("-")[1],
@@ -146,9 +152,8 @@ else:
         calls = [call for call in self.calls() if call[:3] == ['jira', 'workitem', 'view']]
         self.assertTrue(calls)
         self.assertTrue(all(call[call.index('--fields') + 1] == '*all' for call in calls))
-        self.assertEqual(result['issues'][0]['pr_links'], [{
-            'url': 'https://github.com/org/repo/pull/4051', 'proof': 'custom_field',
-            'field_id': 'customfield_10875', 'source_kind': 'detail',
+        self.assertEqual(pr_links(result), [{
+            'url': 'https://github.com/org/repo/pull/4051', 'proof': 'custom_field', 'field_id': 'customfield_10875',
             'evidence_url': 'https://jira.example.test/browse/TEST-1', 'sensitive': False}])
 
     def test_read_only_identity_and_native_activity_with_explicit_scope_gap(self):
@@ -184,7 +189,7 @@ else:
         self.assertEqual(by_key["OTHER-2"]["detail_status"], "not_selected")
         self.assertTrue(by_key["OTHER-2"]["sensitive"])
         self.assertEqual(by_key["OTHER-3"]["detail_status"], "ok")
-        self.assertEqual(by_key["OTHER-3"]["pr_links"][0]["url"], "https://github.com/old/project/pull/37")
+        self.assertEqual(issue_links(by_key["OTHER-3"], "github", "github.com")[0]["url"], "https://github.com/old/project/pull/37")
         self.assertEqual(sum(call[:3] == ["jira", "workitem", "view"] for call in self.calls()), 2)
         self.assertEqual(result["metadata"]["coverage"]["details"]["skipped_inactive_count"], 1)
 
@@ -207,6 +212,8 @@ else:
         updated = next(query for query in queries if "updatedBy(" in query)
         self.assertIn('updatedBy("person@example.test", "2026-01-07", "2026-01-16")', updated)
         self.assertTrue(any("assignee WAS currentUser()" in query for query in queries))
+        counted = [call[call.index("--jql") + 1] for call in self.calls() if "--count" in call]
+        self.assertEqual(sorted(query.split()[0] for query in counted), ["assignee"] * 2 + ["issuekey"] * 2)
 
     def test_missing_cli_and_failed_auth_are_unavailable(self):
         with patch.object(jira.shutil, "which", return_value=None):
@@ -214,7 +221,11 @@ else:
         self.assertEqual(result["metadata"]["status"], "unavailable")
         self.assertTrue(self.warnings)
         self.data["auth_exit"] = True
-        self.assertEqual(self.collect()["metadata"]["status"], "unavailable")
+        result = self.collect()
+        self.assertEqual(result["metadata"]["status"], "unavailable")
+        jira.add_referenced_jira(result, ["TEST-1"], START, END, self.warnings.append)
+        self.assertEqual(result["metadata"]["status"], "unavailable")
+        self.assertIn("could not be checked", self.warnings[-1])
 
     def test_jira_collection_needs_neither_git_nor_github_cli(self):
         # The fixture executable has an absolute interpreter; it is the only
@@ -422,13 +433,13 @@ else:
         self.assertEqual(linked_prs(result), ["https://github.com/example/private/pull/88",
                                               "https://github.com/example/public/pull/22"])
         self.assertEqual([event["sensitive"] for event in result["activity"]], [True, False])
-        self.assertEqual([relation["sensitive"] for relation in result["issues"][0]["pr_links"]], [True, False])
+        self.assertEqual([relation["sensitive"] for relation in pr_links(result)], [True, False])
         self.log.unlink()
         self.data["details"]["TEST-1"]["fields"]["security"] = {"id": "1", "name": "Private"}
         result = self.collect()
         self.assertTrue(all(event["sensitive"] for event in result["activity"]))
         self.assertEqual(len(linked_prs(result)), 2)
-        self.assertTrue(all(relation["sensitive"] for relation in result["issues"][0]["pr_links"]))
+        self.assertTrue(all(relation["sensitive"] for relation in pr_links(result)))
 
     def test_security_labels_and_unknown_sensitivity_never_become_public(self):
         for label in ["SecurityTracking", "CVE-2099-1234"]:
@@ -501,7 +512,7 @@ else:
         result = self.collect()
         self.assertEqual(linked_prs(result), ["https://github.com/org/private/pull/4", "https://github.com/org/private/pull/66"]
                          + [f"https://github.com/org/repo/pull/{n}" for n in (1, 2, 3)])
-        self.assertEqual(result["issues"][0]["pr_links"], [
+        self.assertEqual(pr_links(result), [
             {"url": "https://github.com/org/private/pull/4", "proof": "comment", "evidence_url": "https://jira.example.test/browse/TEST-1?focusedCommentId=8", "sensitive": True},
             {"url": "https://github.com/org/private/pull/66", "proof": "issue_link", "evidence_url": "https://jira.example.test/browse/TEST-1", "sensitive": True},
             {"url": "https://github.com/org/repo/pull/1", "proof": "description", "evidence_url": "https://jira.example.test/browse/TEST-1", "sensitive": False},
@@ -515,7 +526,7 @@ else:
         with patch.dict(os.environ, {"GH_HOST": "git.example.test"}):
             result = self.collect()
         self.assertEqual(linked_prs(result), ["https://git.example.test/team/repo/pull/7"])
-        self.assertEqual(result["issues"][0]["pr_links"][0]["proof"], "description")
+        self.assertEqual(pr_links(result)[0]["proof"], "description")
 
     def test_collection_and_referenced_activity_sort_mixed_precision_chronologically(self):
         self.data["details"]["TEST-1"] = detail(issue(), [
@@ -543,8 +554,6 @@ else:
         self.assertEqual(item["roles"], ["referenced_by_github"])
         self.assertEqual(item["detail_status"], "ok")
         self.assertEqual(len(result["activity"]), 2)
-        self.assertEqual(result["metadata"]["inventory_count"], 1)
-        self.assertEqual(result["metadata"]["issue_count"], 2)
         before = len(self.calls())
         jira.add_referenced_jira(result, ["MENTIONED-2"], START, END, self.warnings.append)
         self.assertEqual(self.calls()[before:], [["jira", "auth", "status"]])
@@ -649,7 +658,7 @@ else:
         result = self.collect()
         self.assertEqual([event["comment_id"] for event in result["activity"]], ["good"])
         self.assertEqual(result["issues"][0]["detail"]["fields"]["comment"]["comments"], original)
-        self.assertEqual([(link["url"], link["sensitive"]) for link in result["issues"][0]["pr_links"]],
+        self.assertEqual([(link["url"], link["sensitive"]) for link in pr_links(result)],
                          [("https://github.com/org/repo/pull/5", True)])
         self.assertTrue(any("the comments that were read are kept" in warning for warning in self.warnings))
 

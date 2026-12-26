@@ -7,8 +7,12 @@ import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from references import referenced_keys  # noqa: E402
-from work_links import associate_work  # noqa: E402
+from references import item_texts, named_keys  # noqa: E402
+from work_links import associate_work, github_items, issue_links  # noqa: E402
+
+
+def referenced_keys(github, site):
+    return sorted(named_keys(item_texts(github, github_items(github)), site))
 
 
 class WorkLinksTest(unittest.TestCase):
@@ -26,30 +30,34 @@ class WorkLinksTest(unittest.TestCase):
         self.assertEqual(data['github']['prs'][0]['jira_links'][0]['key'], 'TEST-123')
         self.assertEqual(data['jira']['issues'][0]['pr_links'][0]['url'], data['github']['prs'][0]['url'])
 
-    def test_authenticated_custom_field_counterparts_keep_exact_native_field_provenance(self):
-        from jira_sources import _custom_pr_links
-        from work_links import native_review_links
+    def test_custom_fields_link_prs_and_mrs_and_name_the_field(self):
         data = self.capture()
-        issue = data['jira']['issues'][0]
-        pr = data['github']['prs'][0]
+        issue, pr = data['jira']['issues'][0], data['github']['prs'][0]
         pr['title'] = 'Repair checks'
         mr = 'https://gitlab.example.test/team/project/-/merge_requests/7'
-        issue['full_detail'] = {'fields': {'customfield_123': {
-            'content': [{'text': pr['url'], 'marks': [{'attrs': {'href': mr}}]}]}}}
-        issue['pr_links'] = _custom_pr_links(issue, issue['full_detail']['fields'], 'full_detail', 'github.com')
+        issue['detail']['fields']['customfield_123'] = {
+            'content': [{'text': pr['url'], 'marks': [{'attrs': {'href': mr}}]}]}
         associate_work(data['jira'], data['github'])
-        relation = pr['jira_links'][0]
-        self.assertEqual((relation['field_id'], relation['source_kind']), ('customfield_123', 'full_detail'))
-        review = native_review_links(issue)[0]
-        self.assertEqual((review['url'], review['field_id'], review['source_kind']),
-                         (mr, 'customfield_123', 'full_detail'))
+        for relation, url in ((pr['jira_links'][0], issue['url']), (issue['pr_links'][0], pr['url']),
+                              (issue['review_links'][0], mr)):
+            self.assertEqual((relation['url'], relation['proof'], relation['field_id']), (url, 'custom_field', 'customfield_123'))
+        self.assertEqual((len(issue['pr_links']), len(issue['review_links'])), (1, 1))
+
+    def test_prs_in_ticket_text_are_those_of_the_configured_github_host(self):
+        data = self.capture()
+        issue, pr = data['jira']['issues'][0], data['github']['prs'][0]
+        pr.update(url='https://git.example.test/org/repo/pull/42', title='Repair checks')
+        data['jira']['metadata']['github_host'] = 'git.example.test'
+        issue['detail']['fields']['description'] = pr['url'] + ' https://github.com/org/repo/pull/42'
+        associate_work(data['jira'], data['github'])
+        self.assertEqual([link['url'] for link in issue['pr_links']], [pr['url']])
+        self.assertEqual([link['key'] for link in pr['jira_links']], ['TEST-123'])
 
     def test_null_comment_list_is_read_as_no_comments(self):
-        from work_links import native_review_links
         issue = self.capture()['jira']['issues'][0]
         for native in ({'comments': None}, 'text', [1], 5):
             issue['detail'] = {'fields': {'comment': native}}
-            self.assertEqual(native_review_links(issue), [])
+            self.assertEqual(issue_links(issue, 'gitlab'), [])
 
     def test_moved_native_jira_key_links_canonical_ticket_and_retains_original_reference(self):
         data = self.capture()
@@ -59,7 +67,6 @@ class WorkLinksTest(unittest.TestCase):
         relation = data['github']['prs'][0]['jira_links'][0]
         self.assertEqual(relation['key'], 'TEST-123')
         self.assertEqual(relation['source_key'], 'OLD-7')
-        self.assertEqual(relation['jira_source_url'], 'https://jira.example.test/browse/OLD-7')
 
     def test_moved_key_in_a_github_comment_links_the_canonical_ticket(self):
         data = self.capture()
@@ -85,7 +92,6 @@ class WorkLinksTest(unittest.TestCase):
         relation = gitlab['items'][0]['jira_links'][0]
         self.assertEqual(relation['url'], 'https://jira.example.test/browse/NEW-3')
         self.assertEqual(relation['source_key'], 'OLD-2')
-        self.assertEqual(relation['jira_source_url'], 'https://jira.example.test/browse/OLD-2')
 
     def test_code_urls_accept_only_https_pr_and_mr_links(self):
         from work_links import code_urls
@@ -181,6 +187,7 @@ class WorkLinksTest(unittest.TestCase):
         item = data['github']['prs'].pop()
         item['url'] = 'https://github.com/org/pull/issues/42'
         data['github']['issues'] = [item]
+        data['github']['reference_comments'] = [{'item_url': item['url'], 'url': item['url'] + '#issuecomment-1', 'body': 'TEST-123'}]
         associate_work(data['jira'], data['github'])
         self.assertEqual(data['jira']['issues'][0]['pr_links'], [])
 
@@ -189,7 +196,6 @@ class WorkLinksTest(unittest.TestCase):
         url = data['github']['prs'][0]['url']
         issue = data['jira']['issues'][0]
         issue['detail']['fields']['description'] = 'Change: ' + url
-        issue['pr_links'] = [{'url': url, 'proof': 'description', 'evidence_url': issue['url']}]
         data['github']['prs'] = []
         associate_work(data['jira'], data['github'])
         self.assertEqual(len(issue['pr_links']), 1)
@@ -200,10 +206,8 @@ class WorkLinksTest(unittest.TestCase):
         pr['title'] = 'No ticket key here'
         original_url = 'https://github.com/ORG/Repo/pull/42'
         issue['detail']['fields']['description'] = original_url
-        issue['pr_links'] = [{'url': original_url, 'proof': 'description', 'evidence_url': issue['url']}]
         associate_work(data['jira'], data['github'])
         self.assertEqual(issue['pr_links'][0]['url'], pr['url'])
-        self.assertEqual(issue['pr_links'][0]['source_url'], original_url)
         self.assertEqual(pr['jira_links'][0]['key'], issue['key'])
 
     def test_native_gitlab_mr_references_keep_href_comment_and_private_proof(self):
@@ -215,10 +219,9 @@ class WorkLinksTest(unittest.TestCase):
         associate_work(data['jira'], data['github'])
         links = issue['review_links']
         self.assertEqual(len(links), 2)
-        self.assertEqual(links[0]['provider'], 'gitlab')
         self.assertTrue(any(link['proof']=='comment' and link['sensitive'] for link in links))
         self.assertTrue(any(link['proof']=='description' and not link['sensitive'] for link in links))
-        self.assertTrue(any(link['source_url'].endswith('#note_1') and not link['url'].endswith('#note_1') for link in links))
+        self.assertFalse(any('#' in link['url'] for link in links))
 
     def test_native_mr_links_reject_unsafe_identity_and_keep_nested_label_privacy(self):
         for label in ('security-review','CVE-2099-1234'):
@@ -253,7 +256,7 @@ class WorkLinksTest(unittest.TestCase):
             self.assertEqual(pr['jira_links'], [])
             self.assertEqual(referenced_keys(data['github'], 'jira.example.test'), [])
 
-    def test_matching_jira_url_and_bare_branch_keys_are_supported(self):
+    def test_matching_jira_url_is_supported(self):
         data = self.capture()
         pr = data['github']['prs'][0]
         pr['title'], pr['body'] = '', '[ticket](https://jira.example.test/browse/TEST-123)'
@@ -262,14 +265,14 @@ class WorkLinksTest(unittest.TestCase):
     def test_lowercase_product_paths_and_branches_are_discovery_only(self):
         samples = [('body', 'branch product-5-support'), ('body', 'branch product-5-tekton'),
                    ('body', 'plans/product-5-0-rollout.md'), ('body', 'plans/PRODUCT-5-0-rollout.md'),
-                   ('body', 'product-5.0 rollout'), ('title', 'product-5 support')]
+                   ('body', 'product-5.0 rollout'), ('body', 'PRODUCT-5.0 rollout'), ('title', 'product-5 support')]
         for field, text in samples:
             with self.subTest(field=field, text=text):
                 data = self.capture()
                 issue, pr = data['jira']['issues'][0], data['github']['prs'][0]
                 issue.update(key='PRODUCT-5', url='https://jira.example.test/browse/PRODUCT-5',
                              title='Unrelated old disk validation work')
-                pr.update(title='', body='', head_ref='')
+                pr.update(title='', body='')
                 pr[field] = text
                 expected = [] if '.0' in text or '-5-0' in text else ['PRODUCT-5']
                 self.assertEqual(referenced_keys(data['github'], 'jira.example.test'), expected)
@@ -293,49 +296,26 @@ class WorkLinksTest(unittest.TestCase):
                 data = self.capture()
                 issue, pr = data['jira']['issues'][0], data['github']['prs'][0]
                 issue.update(key='ACM-123', url='https://jira.example.test/browse/ACM-123')
-                pr.update(title='', body='', head_ref='')
+                pr.update(title='', body='')
                 pr[field] = text
                 associate_work(data['jira'], data['github'])
                 self.assertEqual(pr['jira_links'][0]['key'], 'ACM-123')
 
-    def test_native_jira_backreference_confirms_lowercase_branch_and_preserves_proof(self):
+    def test_a_ticket_that_names_the_pr_links_it_and_linking_twice_changes_nothing(self):
         for proof in ('description', 'comment'):
             with self.subTest(proof=proof):
                 data = self.capture()
                 issue, pr = data['jira']['issues'][0], data['github']['prs'][0]
-                pr.update(title='', body='', head_ref='fix/test-123-checks')
+                pr.update(title='', body='')
                 if proof == 'description':
                     issue['detail']['fields']['description'] = pr['url']
                     evidence = issue['url']
                 else:
                     issue['detail']['fields']['comment']['comments'] = [{'id': '7', 'body': pr['url']}]
                     evidence = issue['url'] + '?focusedCommentId=7'
-                issue['pr_links'] = [
-                    {'url': pr['url'], 'proof': 'github_head_ref_key', 'evidence_url': pr['url'], 'sensitive': False},
-                    {'url': pr['url'], 'proof': proof, 'evidence_url': evidence, 'sensitive': False}]
                 associate_work(data['jira'], data['github'])
                 self.assertEqual(pr['jira_links'][0]['proof'], proof)
                 self.assertEqual(issue['pr_links'][0]['evidence_url'], evidence)
-                before = copy.deepcopy(data)
-                associate_work(data['jira'], data['github'])
-                self.assertEqual(data, before)
-
-    def test_stale_lowercase_or_numeric_derived_proof_is_rejected_and_rebuilt(self):
-        for field, text in [('head_ref', 'product-5-support'), ('body', 'plans/product-5-0-rollout.md'),
-                            ('body', 'PRODUCT-5-0 rollout'), ('body', 'PRODUCT-5.0 rollout')]:
-            with self.subTest(field=field, text=text):
-                data = self.capture()
-                issue, pr = data['jira']['issues'][0], data['github']['prs'][0]
-                issue.update(key='PRODUCT-5', url='https://jira.example.test/browse/PRODUCT-5')
-                pr.update(title='', body='', head_ref='')
-                pr[field] = text
-                issue['pr_links'] = [{'url': pr['url'], 'proof': 'github_' + field + '_key',
-                                      'evidence_url': pr['url'], 'sensitive': False}]
-                pr['jira_links'] = [{'key': issue['key'], 'url': issue['url'], 'proof': 'github_' + field + '_key',
-                                     'evidence_url': pr['url'], 'sensitive': False}]
-                associate_work(data['jira'], data['github'])
-                self.assertEqual(issue['pr_links'], [])
-                self.assertEqual(pr['jira_links'], [])
                 before = copy.deepcopy(data)
                 associate_work(data['jira'], data['github'])
                 self.assertEqual(data, before)
@@ -367,13 +347,13 @@ class WorkLinksTest(unittest.TestCase):
         self.assertEqual(pr['jira_links'], [])
 
     def test_version_tokens_do_not_seed_or_pair_a_real_ticket_with_the_same_prefix(self):
-        for field in ('title', 'body', 'head_ref'):
+        for field in ('title', 'body'):
             for text in ('VERSION-4.20', 'version-4.20.1', 'fix/version-4.20-next'):
                 with self.subTest(field=field, text=text):
                     data = self.capture()
                     issue, pr = data['jira']['issues'][0], data['github']['prs'][0]
                     issue.update(key='VERSION-4', url='https://jira.example.test/browse/VERSION-4')
-                    pr.update(title='', body='', head_ref='')
+                    pr.update(title='', body='')
                     pr[field] = text
                     self.assertEqual(referenced_keys(data['github'], 'jira.example.test'), [])
                     associate_work(data['jira'], data['github'])

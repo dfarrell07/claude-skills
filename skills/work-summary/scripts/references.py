@@ -6,7 +6,7 @@ references in old or unrelated items are context, not reasons to crawl further.
 """
 
 from evidence import progress
-from work_links import (associate_gitlab, code_urls, discovery_keys, github_items, gitlab_texts, native_review_links)
+from work_links import associate_gitlab, code_urls, discovery_keys, github_items, issue_links
 
 
 def active_items(github):
@@ -23,10 +23,8 @@ def item_texts(github, items):
     return texts
 
 
-def referenced_keys(github, site=None, items=None):
-    """Ticket keys named by the given items (default: all selected) and their discussion."""
-    items = github_items(github) if items is None else items
-    return sorted({key for text in item_texts(github, items) for key in discovery_keys(text, site)})
+def named_keys(texts, site):
+    return {key for text in texts for key in discovery_keys(text, site)}
 
 
 def active_tickets(jira):
@@ -39,26 +37,24 @@ def active_tickets(jira):
     return [issue for issue in jira.get('issues', []) if issue['key'] in commented or roles & set(issue.get('roles', []))]
 
 
-def follow_references(jira, github, read_tickets, read_gitlab, read_history=None):
+def follow_references(jira, github, read_tickets, read_gitlab, read_history):
     site = jira.get('metadata', {}).get('site')
-    items = active_items(github)
-    texts = item_texts(github, items)
-    keys = referenced_keys(github, site, items)
+    texts = item_texts(github, active_items(github))
+    keys = sorted(named_keys(texts, site))
     if keys:
         progress(f"references: reading {len(keys)} tickets named by your work")
         read_tickets(keys)
     tickets = active_tickets(jira)
-    if read_history is not None:
-        progress(f"references: reading public history for {len(tickets)} active tickets")
-        read_history(tickets)
-    targets = {link['url'] for issue in tickets for link in native_review_links(issue) if link['provider'] == 'gitlab'}
+    progress(f"references: reading public history for {len(tickets)} active tickets")
+    read_history(tickets)
+    targets = {link['url'] for issue in tickets for link in issue_links(issue, 'gitlab')}
     targets.update(url for text in texts for provider, url, _ in code_urls(text) if provider == 'gitlab')
     if targets:
         progress(f"references: reading {len(targets)} GitLab MRs")
     gitlab = read_gitlab(sorted(targets))
     known = {issue['key'] for issue in jira.get('issues', [])}
-    mr_keys = sorted({key for _, _, _, text in gitlab_texts(gitlab)
-                      for key in discovery_keys(text, site)} - known - set(keys))
+    mr_texts = [item['source'].get(field) or '' for item in gitlab.get('items', []) for field in ('title', 'description')]
+    mr_keys = sorted(named_keys(mr_texts, site) - known - set(keys))
     if mr_keys:
         read_tickets(mr_keys)
     associate_gitlab(jira, gitlab)

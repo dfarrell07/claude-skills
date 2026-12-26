@@ -20,7 +20,6 @@ sys.dont_write_bytecode = True
 from evidence import (  # noqa: E402
     HOST, command, decode_json, integer, iso, require, timestamp,
 )
-from work_links import code_urls, jira_strings  # noqa: E402
 
 
 KEY = re.compile(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*\Z")
@@ -88,22 +87,7 @@ def _normalize(row, site):
             "title": fields["summary"], "status": status["name"],
             "status_category": status["statusCategory"]["key"], "roles": [],
             "sensitive": True, "sensitivity_verified": False, "updated_at": None,
-            "detail_status": "not_selected", "pr_links": [], "source": row}
-
-
-def _custom_pr_links(item, fields, source_kind, github_host):
-    result = {}
-    for field_id, value in fields.items():
-        if not re.fullmatch(r'customfield_[1-9][0-9]*', field_id):
-            continue
-        for text, private in jira_strings(value, item.get('sensitive', True)):
-            for provider, url, _ in code_urls(text, github_host):
-                if provider != 'github':
-                    continue
-                row = {'url': url, 'proof': 'custom_field', 'field_id': field_id,
-                       'source_kind': source_kind, 'evidence_url': item['url'], 'sensitive': private}
-                result[url, field_id, private] = row
-    return list(result.values())
+            "detail_status": "not_selected", "source": row}
 
 
 def _detail_items(result, selected, start, end, warn, preloaded=None):
@@ -193,27 +177,10 @@ def _detail_items(result, selected, start, end, warn, preloaded=None):
             complete = False  # older comments are missing and may fall inside the window
         if not complete:
             gap("One ticket's comments could not all be read; the comments that were read are kept.")
-        sources = [("description", item["url"], fields.get("description"), item["sensitive"]),
-                   ("issue_link", item["url"], fields.get("issuelinks"), item["sensitive"])]
-        # A comment without an author object may be a restricted projection: keep its links private.
-        sources += [("comment", item["url"] + "?focusedCommentId=" + quote(comment["id"], safe=""),
-                     comment.get("body"), item["sensitive"] or bool(comment.get("visibility"))
-                     or not isinstance(comment.get("author"), dict))
-                    for comment in comments]
-        proofs = set()
-        for proof, evidence_url, source, sensitive in sources:
-            for text, source_sensitive in jira_strings(source, sensitive):
-                for provider, url, _ in code_urls(text, metadata.get("github_host", "github.com")):
-                    if provider == "github":
-                        proofs.add((url, proof, evidence_url, source_sensitive))
-        item["pr_links"] = [{"url": url, "proof": proof, "evidence_url": evidence_url, "sensitive": sensitive}
-                            for url, proof, evidence_url, sensitive in sorted(proofs)]
-        custom = _custom_pr_links(item, fields, 'detail', metadata.get('github_host', 'github.com'))
-        item['pr_links'].extend(custom)
 
 
 def collect_jira(start, end, warn):
-    """Return private issue evidence, verified comment activity, and PR URLs.
+    """Return private issue evidence and verified comment activity.
 
     ``metadata.site`` is the authenticated hostname; ``user`` is its auth email.
     ``account_id`` is correlated only through complete currentUser() assignment

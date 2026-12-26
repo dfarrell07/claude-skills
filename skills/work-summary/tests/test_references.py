@@ -13,7 +13,7 @@ MR = 'https://gitlab.example.test/group/project/-/merge_requests/5'
 
 
 def pr(number, body, author='me'):
-    return {'repo': 'org/repo', 'number': number, 'title': f'Change {number}', 'body': body, 'head_ref': '',
+    return {'repo': 'org/repo', 'number': number, 'title': f'Change {number}', 'body': body,
             'url': f'https://github.com/org/repo/pull/{number}', 'state': 'open', 'author_login': author}
 
 
