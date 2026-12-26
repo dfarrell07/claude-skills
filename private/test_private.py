@@ -489,6 +489,17 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('opened demo', self.ok('a', 'sync', 'demo'))
         self.assertIn('demo: up to date', self.ok('a', 'status'))
 
+    def test_a_damaged_memory_is_named(self):
+        self.ok('a', 'sync', 'demo')
+        path = self.tmp / 'a' / '.git' / 'private' / 'demo.json'
+        for damaged in ('', path.read_text()[:-9]):
+            path.write_text(damaged)
+            for command in (('status',), ('sync', 'demo'), ('seal', 'demo', '--force'), ('open', 'demo')):
+                message = self.refused('a', *command)
+                self.assertRegex(message, rf'^private.py: \S*{path}, which holds .* is damaged: delete it.*\n$')
+        path.unlink()
+        self.assertIn('matches the archive', self.ok('a', 'sync', 'demo'))
+
     def test_status_shows_the_others_when_one_directory_is_refused(self):
         self.ok('a', 'sync', 'demo')
         first = self.home['a'] / 'alpha'
