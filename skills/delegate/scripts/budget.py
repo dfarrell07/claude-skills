@@ -994,7 +994,7 @@ def collect(target, now):
 RECORDED_FRESH_H = knob("RECORDED_FRESH_H", 36, 1, 168,
     "a recorded weekly figure this young, if it shows the week under-used, makes the account ok to spend")
 RUN_COST_USD = knob("RUN_COST_USD", 0.75, 0.01, 50.0,
-    "dollars a delegated run on a work account counts as against the shared budget until a new figure includes it")
+    "dollars a delegated work run counts against the shared budget until a new figure includes it")
 USED_FILE = ".local/state/delegate/used.json"
 RUNS_DIR = ".cache/delegate/runs"  # delegate-cli's RUNS: one folder per run, named by its UTC start, holding a plan.json
 

@@ -28,6 +28,7 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | Name | Default | Range | What it limits |
 | --- | --- | --- | --- |
 | `ADVICE_SURGE_RUNS` | 3 | 1..8 | runs at once `delegate advice` suggests on one of your own accounts that is surging |
+| `ANCHOR_FLOOR` | 30 | 0..90 | percent of the anchor account's week that delegate never spends (every other account goes first) |
 | `CACHE_TTL` | 300 | 10..86400 | seconds a usage reading is reused |
 | `ERROR_TTL` | 60 | 5..3600 | seconds a failed usage reading is reused before it is retried |
 | `FAIL_TTL` | 600 | 10..86400 | seconds before a failed model listing is tried again |
@@ -53,7 +54,6 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `PROBE_TIMEOUT` | 45 | 5..300 | seconds a Claude usage probe may take before the account reads as not answering |
 | `RATIO_HALVE_AT` | 300 | 20..100000 | learned usage sums halve past this, so a plan change shows within a few windows |
 | `RECORDED_FRESH_H` | 36 | 1..168 | a recorded weekly figure this young, if it shows the week under-used, makes the account ok to spend |
-| `RUN_COST_USD` | 0.75 | 0.01..50.0 | dollars a delegated work run counts against the shared budget until a new figure includes it |
 | `RESET_5H_BELOW` | 10 | 5..50 | 5h reset: worth a click when the window has this percent left or less |
 | `RESET_FABLE_BELOW` | 10 | 1..50 | Fable reset: worth a click when the Fable share has this percent left or less |
 | `RESET_FABLE_CAP` | 50 | 10..100 | percent of a week the Fable share may spend (Anthropic: up to 50%) |
@@ -64,10 +64,10 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `RESET_RAMP_DAYS` | 14 | 2..60 | your own account: a banked reset is mild urgency until this many days before it expires |
 | `RESET_WEEKLY_BELOW` | 10 | 1..50 | weekly reset: worth a click when the week has this percent left or less |
 | `RESET_WINDOW_WEEK` | 8.0 | 1.0..30.0 | percent of a week one full 5h window spends (measured 7 to 11 on Opus; plan figure 15) |
+| `RUN_COST_USD` | 0.75 | 0.01..50.0 | dollars a delegated work run counts against the shared budget until a new figure includes it |
 | `SHARED_5H_MAX_USED` | 20 | 0..95 | percent of a 5h window used above which the owner of a shared account is taken to be working |
 | `SHARED_5H_SPARE_USED` | 60 | 0..95 | percent of a 5h window up to which a spare run on a shared account may start |
 | `SHARED_LAPSE_HOURS` | 36 | 0..36 | hours before a shared account's week resets in which what is left lapses and may be used |
-| `ANCHOR_FLOOR` | 30 | 0..90 | percent of the anchor's (claude:personal) week never spent: at or below it, `reserved` |
 | `SHARED_LAPSE_KEEP_5H` | 5 | 5..50 | percent of each 5h window kept for the owner of a shared account in a lapse (not below 5) |
 | `SHARED_MARGIN` | 10 | 0..50 | points above the pacing line that personal content may still run on a shared account |
 | `SHARED_PROBE_MAX_AGE` | 120 | 10..3600 | seconds a shared account's reading is reused, and older ones read as stale |

@@ -151,17 +151,12 @@ class Cli(unittest.TestCase):
 
 
 class Documented(unittest.TestCase):
-    def test_every_knob_is_in_the_reference_with_its_default_and_range(self):
+    def test_the_reference_table_is_what_limits_markdown_prints(self):
         limits.load_all()
+        want = [f"| `{x['name']}` | {x['default']} | {x['min']}..{x['max']} | {x['doc']} |" for x in limits.rows()]
         with open(DOC) as f:
-            text = f.read()
-        for name, k in limits.KNOBS.items():
-            row = re.search(rf"^\| `{name}` \|(.*)$", text, re.M)
-            self.assertTrue(row, f"{name} is missing from references/limits.md")
-            self.assertIn(f"{k.default}", row.group(1), name)
-            self.assertIn(f"{k.lo}..{k.hi}", row.group(1), name)
-        for name in re.findall(r"^\| `([A-Z0-9_]+)` \|", text, re.M):
-            self.assertIn(name, limits.KNOBS, f"{name} is documented but not a knob")
+            got = [ln for ln in f.read().splitlines() if ln.startswith("| `")]
+        self.assertEqual(got, want, "references/limits.md differs from `limits.py markdown`: paste its output over the table")
 
 
 if __name__ == "__main__":
