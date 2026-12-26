@@ -330,20 +330,18 @@ def adf_links(value):
 
 
 def adf_text(value):
+    """The words a reader sees in an ADF document, run together; links are in adf_links."""
     if isinstance(value, list):
         return ''.join(adf_text(x) for x in value)
     if not isinstance(value, dict):
         return ''
     if value.get('type') == 'text':
         return value.get('text', '')
-    if value.get('type') in {'inlineCard', 'blockCard'}:
-        return value.get('attrs', {}).get('url', '')
     if value.get('type') == 'mention':
         return value.get('attrs', {}).get('text', '')
-    if value.get('type') == 'hardBreak':
-        return '\n'
-    text = adf_text(value.get('content', []))
-    return text + ('\n' if value.get('type') in {'paragraph', 'heading', 'listItem', 'tableCell', 'tableHeader', 'tableRow'} else '')
+    if value.get('type') in {'hardBreak', 'inlineCard', 'blockCard'}:  # Jira shows nothing nested in these
+        return ''
+    return adf_text(value.get('content', []))
 
 
 def valid_adf(value):
@@ -358,6 +356,35 @@ def valid_adf(value):
             return False
         return 'content' not in v or (isinstance(v['content'], list) and all(node(n) for n in v['content']))
     return isinstance(value, dict) and value.get('type') == 'doc' and type(value.get('version')) is int and value['version'] == 1 and isinstance(value.get('content'), list) and node(value)
+
+
+def patched_adf(document, patches):
+    """A copy of the document with exactly the declared changes: existing text replaced, or new content appended."""
+    result = json.loads(json.dumps(document))
+    if not patches:
+        raise ValueError('ADF changes require explicit exact patches')
+    for patch in patches:
+        path = patch['path']
+        if not (isinstance(path, list) and len(path) % 2 == 1 and path[-1] in {'text', 'content'}
+                and all(name == 'content' for name in path[:-1:2])
+                and all(type(index) is int and index >= 0 for index in path[1::2])):
+            raise ValueError('ADF patch path must traverse only content children with nonnegative integer indices')
+        node, last = result, path[-1]
+        for part in path[:-1]:
+            node = node[part]
+        if patch.get('op') == 'append':
+            if last != 'content' or not isinstance(node[last], list):
+                raise ValueError('append target must be ADF content list')
+            if adf_links(patch['value']) & adf_links(result):
+                raise ValueError('existing content link appended again')
+            node[last].append(patch['value'])
+        else:
+            if last != 'text' or node.get('type') != 'text' or not isinstance(patch.get('value'), str):
+                raise ValueError('ADF replacements only change existing text values; attrs/marks/unknown nodes preserved')
+            if patch.get('op') != 'replace' or node[last] != patch['old']:
+                raise ValueError('ADF exact old text mismatch')
+            node[last] = patch['value']
+    return result
 
 
 def source_id(service, site, kind, resource):
@@ -1005,53 +1032,29 @@ def check(directory):
                 require(field in {'summary', 'description'} or field.startswith('customfield_'), 'unsupported field mutation: ' + field)
                 require(field in fields, 'field missing from native baseline: ' + field)
                 require(value != fields.get(field), 'no-op field mutation: ' + field)
+                fieldmeta = ((metadata.get('editmeta') or {}).get('fields') or {}).get(field) or {}
                 if field == 'summary':
                     require(isinstance(value, str) and bool(value.strip()), 'invalid summary')
                 elif field == 'description' or field.startswith('customfield_'):
                     require(valid_adf(value), 'only native ADF description/link changes supported')
-                    require(adf_links(fields.get(field)) <= adf_links(value), 'existing content link removed')
-                    # Agent must declare exact changed nodes, preserving the rest structurally.
-                    patches = draft.get('adf_changes', {}).get(field, [])
-                    expected = json.loads(json.dumps(fields.get(field)))
-                    if expected in (None, ''):
-                        if field.startswith('customfield_'):
-                            fieldmeta = metadata.get('editmeta', {}).get('fields', {}).get(field, {})
-                            schema = fieldmeta.get('schema', {})
-                            require(schema.get('type') == 'string' and schema.get('custom') == 'com.atlassian.jira.plugin.system.customfieldtypes:textarea' and 'set' in fieldmeta.get('operations', []), 'empty custom ADF field requires editable native textarea metadata')
-                        expected = {'type': 'doc', 'version': 1, 'content': []}
-                    try:
-                        require(bool(patches), 'ADF changes require explicit exact patches')
-                        for patch in patches:
-                            cursor = expected
-                            path = patch['path']
-                            valid_path = (isinstance(path, list) and bool(path) and len(path) % 2 == 1
-                                          and path[-1] in {'text', 'content'}
-                                          and all(path[index] == 'content' and type(path[index + 1]) is int
-                                                  and path[index + 1] >= 0 for index in range(0, len(path) - 1, 2)))
-                            require(valid_path, 'ADF patch path must traverse only content children with nonnegative integer indices')
-                            if not valid_path:
-                                continue
-                            for part in path[:-1]:
-                                cursor = cursor[part]
-                            last = path[-1]
-                            if patch.get('op') == 'append':
-                                require(last == 'content' and isinstance(cursor[last], list), 'append target must be ADF content list')
-                                require(not (adf_links(patch['value']) & adf_links(expected)), 'existing content link appended again')
-                                cursor[last].append(patch['value'])
-                            else:
-                                require(last == 'text' and cursor.get('type') == 'text' and isinstance(patch.get('value'), str), 'ADF replacements only change existing text values; attrs/marks/unknown nodes preserved')
-                                require(patch.get('op') == 'replace' and cursor[last] == patch['old'], 'ADF exact old text mismatch')
-                                cursor[last] = patch['value']
-                        require(expected == value, 'ADF diff exceeds declared exact patches')
-                    except (KeyError, IndexError, TypeError) as e:
+                    old = fields.get(field)
+                    require(adf_links(old) <= adf_links(value), 'existing content link removed')
+                    schema = fieldmeta.get('schema', {})
+                    textarea = schema.get('type') == 'string' and schema.get('custom') == 'com.atlassian.jira.plugin.system.customfieldtypes:textarea'
+                    if old in (None, ''):
+                        old = {'type': 'doc', 'version': 1, 'content': []}
+                        require(field == 'description' or textarea and 'set' in fieldmeta.get('operations', []),
+                                'empty custom ADF field requires editable native textarea metadata')
+                    if audited and field != 'description':
+                        require(valid_adf(fields.get(field)) or textarea, 'custom field lacks native ADF/textarea support')
+                    try:  # The agent declares exactly which nodes change, so everything else is shown to be preserved.
+                        require(patched_adf(old, draft.get('adf_changes', {}).get(field)) == value, 'ADF diff exceeds declared exact patches')
+                    except ValueError as e:
+                        errors.append(str(e))
+                    except (LookupError, TypeError) as e:
                         errors.append('invalid ADF patch: ' + str(e))
                 if audited:
-                    fieldmeta = metadata.get('editmeta', {}).get('fields', {}).get(field, {})
                     require('set' in fieldmeta.get('operations', []), 'field not editable in native metadata')
-                    if field.startswith('customfield_'):
-                        schema = fieldmeta.get('schema', {})
-                        supported = schema.get('type') == 'string' and schema.get('custom') == 'com.atlassian.jira.plugin.system.customfieldtypes:textarea'
-                        require(valid_adf(fields.get(field)) or supported, 'custom field lacks native ADF/textarea support')
             for field in draft.get('preserved_fields', []):
                 require(field not in changes, 'preserved field included in mutation')
             permission = 'EDIT_ISSUES'
