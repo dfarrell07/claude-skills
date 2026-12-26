@@ -1007,6 +1007,28 @@ class Lifecycle(unittest.TestCase):
         self.store['a'].joinpath('a.md').write_text('newer\n')
         self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo', key=3))
 
+    def test_the_way_back_to_an_older_version(self):
+        self.ok('a', 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('a bad edit\n')
+        self.ok('a', 'sync', 'demo')
+        undo = self.ok('a', 'squash').splitlines()[-1]
+        git('gc', '-q', '--prune=now', cwd=self.tmp / 'a')
+        self.assertEqual(run('sh', '-c', undo).returncode, 0)
+        self.assertIn('private-data: 2 commits', self.ok('a', 'status'))
+        self.assertIn('demo: up to date', self.ok('a', 'status'))
+        # The README's commands, with a key file for the YubiKey and the tool itself for make
+        steps = (HERE / 'README.md').read_text().partition('## Getting an older version back')[2].split('```')[1]
+        commit = git('rev-parse', 'origin/private-data~1', cwd=self.tmp / 'a').strip()
+        for name, value in (('sh\n', ''), ('make private-', f'{sys.executable} private/private.py '), ('NAME', 'demo'),
+                            ('COMMIT', commit), ('OLD', str(self.tmp / 'old')),
+                            ('age-plugin-yubikey --identity', f'cat {self.keys[0]}')):
+            self.assertIn(name, steps)
+            steps = steps.replace(name, value)
+        result = run('sh', '-ec', steps, cwd=self.tmp / 'a')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'commit {commit}', result.stdout)
+        self.assertEqual((self.tmp / 'old' / 'data' / 'a.md').read_text(), 'alpha\n')
+
     def test_rekey_after_swapping_one_age_key_for_another(self):
         # Same number of keys, and a header does not name plain age keys: only resealing shuts the old one out.
         self.ok('a', 'sync', 'demo')
