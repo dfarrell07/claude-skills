@@ -3,6 +3,7 @@ import json
 import contextlib
 import io
 import os
+import re
 import subprocess
 import shutil
 import sys
@@ -312,6 +313,11 @@ class Shared(unittest.TestCase):
                   "ANTIGRAVITY_AGENT"):
             self.assertNotIn(k, env)
         self.assertEqual((env["KEEP_ME"], env["CODEX_HOME"]), ("1", "/h"))
+
+    def test_a_probe_and_a_run_drop_the_same_variables(self):
+        with open(os.path.join(HERE, "..", "scripts", "delegate.sh")) as f:
+            (runs,) = re.findall(r"compgen -e \| grep -E '(\^\(.*?\))'", f.read())
+        self.assertEqual(sorted(b.STRIP.pattern[2:-1].split("|")), sorted(runs[2:-1].split("|")))
 
 
 class Run(unittest.TestCase):

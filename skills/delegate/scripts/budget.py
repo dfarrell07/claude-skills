@@ -508,11 +508,14 @@ def kicks(tool, pools, now, shared=False, family="gemini"):
 
 # What of the caller's environment never reaches a probe or a child (delegate.sh strips the same): Claude Code's
 # messaging socket, token and session ids; Anthropic, Codex/OpenAI and agy credentials and session markers that would
-# switch the account a CLI uses; the user's SSH agent and GitHub tokens (children never push or comment).
+# switch the account a CLI uses; the user's SSH agent, GitHub and package registry tokens (children never push or publish).
 STRIP = re.compile(r"^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$"
                    r"|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$"
                    r"|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GITHUB_PERSONAL_ACCESS_TOKEN$"
-                   r"|GITLAB_TOKEN$|GL_TOKEN$)")
+                   r"|GITLAB_TOKEN$|GL_TOKEN$|NPM_TOKEN$|NODE_AUTH_TOKEN$|YARN_NPM_AUTH_TOKEN$|CARGO_REGISTRY_TOKEN$"
+                   r"|GEM_HOST_API_KEY$|TWINE_|PYPI_TOKEN$|HF_TOKEN$|HUGGING_FACE_HUB_TOKEN$"
+                   r"|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_.*[Aa][Uu][Tt][Hh]|CARGO_REGISTRIES_.*_TOKEN$|POETRY_PYPI_TOKEN_"
+                   r"|UV_PUBLISH_TOKEN$|REGISTRY_AUTH_FILE$)")
 
 
 def child_env(extra=None):
