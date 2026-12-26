@@ -1078,19 +1078,25 @@ OWN_SCARCE_LEFT = knob("OWN_SCARCE_LEFT", 10, 0, 50,
     "percent of your own week left at or below which built-in subagents are refused (haiku excepted)")  # the own week is nearly used up
 
 
+def own_reading(now):
+    """-> (account, cache entry, pools) of the calling Claude session's own account from a recent cached reading (no
+    request), or None: not a Claude session, another person's account, no reading, a stale one or one with no pools."""
+    cli_name, own = b.caller()
+    c = b.load_cache().get(own) if cli_name == "claude" and own in b.TARGETS and not b.TARGETS[own].other else None
+    if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
+        return None
+    pools = b.from_json(c["pools"])
+    return None if isinstance(pools, str) else (own, c, pools)
+
+
 def own_scarce(now):
     """-> why, when the calling Claude session's own weekly pool is nearly used up (a recent cached reading; no
     request), else None. Then built-in subagents are refused while delegate has room (subagent_steer), and nothing
     advises them (builtin_fallback, behind_note)."""
-    cli_name, own = b.caller()
-    if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other:
+    got = own_reading(now)
+    if not got:
         return None
-    c = b.load_cache().get(own)
-    if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
-        return None
-    pools = b.from_json(c["pools"])
-    if isinstance(pools, str):
-        return None
+    own, _, pools = got
     for p in (b.fresh(p, now) for p in pools):
         if p.model is None and p.window == b.WEEK and p.reset and p.reset > now and p.left <= OWN_SCARCE_LEFT:
             return (f"your own {own} week is {100 - p.left:.0f}% used ({p.left:.0f}% left, resets in {b.until(p.reset, now)})")
@@ -1126,18 +1132,15 @@ def behind_note(now, group=None, floor=None, alone=True):
     close to pace or better (`floor`, default NUDGE_PACE; no window near its floor), ahead of that account, and no personal target
     delegate could take has more. Built-in Opus subagents then take the work, and the own pool does not count as tight
     (nudge_parts), though it is "hold" below pace 1.00. None otherwise, and when a run's group cannot use that account."""
-    cli_name, own = b.caller()
-    if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other or own_scarce(now):
+    reading = own_reading(now)
+    if not reading or own_scarce(now):
         return None
     if (group or resolve_content(None)) != "open":  # as in own_instead: the hooks ask with no group, this session's own class counts
         return None
+    own, _, pools = reading
     held = [(t, got) for t in sorted(METERED_TARGETS)  # the budget is shared: name an account the phase routes to
             if b.work_routable(t, now) and (not group or t in b.group_targets(group)) and (got := b.recorded(t, now)) and got[0] in ("hold", "blocked")]
-    c = b.load_cache().get(own)
-    if not held or not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
-        return None
-    pools = b.from_json(c["pools"])
-    if isinstance(pools, str):
+    if not held:
         return None
     verdict, r, deciding = b.judge(own, pools, now, own)
     t, (_, theirs, why) = held[0]
@@ -1157,22 +1160,15 @@ def own_spare(now, group=None):
     """A note for a panel when the calling Claude session's own pool is well ahead of pace: a built-in subagent on the
     other Claude model then adds a reviewer from a pool that would otherwise lapse. None otherwise (and never for
     another person's account or a stale reading)."""
-    cli_name, own = b.caller()
-    if cli_name != "claude" or not own or own not in b.TARGETS or b.TARGETS[own].other:
-        return None
-    if group not in (None, "open"):
+    got = own_reading(now)
+    if not got or group not in (None, "open"):
         return None
     note = behind_note(now, group)
     if note:
         return note
     if own_scarce(now):
         return None
-    c = b.load_cache().get(own)
-    if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
-        return None
-    pools = b.from_json(c["pools"])
-    if isinstance(pools, str):
-        return None
+    own, _, pools = got
     verdict, r, _ = b.judge(own, pools, now, own)
     if verdict != "ok" or r is None or r < SPARE_PACE:
         return None
@@ -1626,16 +1622,10 @@ def nudge_line(now, alone=True):
 def nudge_parts(now):
     """-> (what is tight, verdict, pace, [the accounts with room, as one text] or []) when the calling Claude session's own
     pool is behind pace; None otherwise."""
-    _, own = b.caller()
-    if not own:
+    got = own_reading(now)
+    if not got:
         return None
-    cache, stamp = b.load_cache(), now.timestamp()
-    c = cache.get(own)
-    if not c or stamp - c.get("at", 0) > NUDGE_MAX_AGE:
-        return None
-    pools = b.from_json(c["pools"])
-    if isinstance(pools, str):
-        return None
+    own, _, pools = got
     verdict, r, why = b.judge(own, pools, now, own)
     scarce = own_scarce(now)
     if not scarce and (not (verdict in ("hold", "blocked") or (r is not None and r < NUDGE_PACE)) or behind_note(now)):
@@ -1648,7 +1638,7 @@ def nudge_parts(now):
                  + (f" with {b.until(pool.reset, now)} to reset" if pool.reset else "") + ", behind pace")
     else:  # blocked, or near a floor: judge's own reason says which limit
         tight = f"your {own} pool is {verdict}: {why}"
-    names = []
+    cache, names = b.load_cache(), []
     for t, x in decision_room(now).items():
         # Another person's account takes one read-only run at a time (spare_line names it when it lapses), and a work account
         # behind pace one now and then: neither is a reason to refuse this session its own subagents.
@@ -1774,13 +1764,11 @@ def spare_line(now):
 def own_lapse_line(now):
     """-> one line when this Claude session's own account will lose quota at its weekly reset (budget.surge, which no
     pick reports for the caller's own), else None. Cached reading only."""
-    tool, own = b.caller()
-    mine_here = tool == "claude" and own in b.TARGETS and not b.TARGETS[own].other
-    c = mine_here and b.load_cache().get(own)
-    if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE or own_scarce(now):  # scarce: the gate refuses subagents
+    got = own_reading(now)
+    if not got or own_scarce(now):  # scarce: the gate refuses subagents
         return None
-    pools = b.from_json(c["pools"])
-    if isinstance(pools, str) or b.judge(own, pools, now, own)[0] != "ok":
+    own, c, pools = got
+    if b.judge(own, pools, now, own)[0] != "ok":
         return None
     mine = [p for p in pools if p.model is None]
     why = b.surge(mine, now, b.ratio_of(c.get("ratio") or {}, mine), (c.get("ratio") or {}).get("on"))
