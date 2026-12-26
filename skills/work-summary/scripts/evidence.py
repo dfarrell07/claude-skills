@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from urllib.parse import urlsplit
 
 
@@ -50,6 +51,12 @@ def timestamp(value):
 
 def iso(value):
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def one_line(value):
+    """Untrusted text without line breaks, control or invisible formatting characters."""
+    return ' '.join(''.join(' ' if unicodedata.category(char) in {'Cc', 'Cf', 'Cs'} else char
+                            for char in str(value)).split())
 
 
 def unique_object(pairs):

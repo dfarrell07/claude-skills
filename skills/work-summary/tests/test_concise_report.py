@@ -222,6 +222,7 @@ class ConciseReportTest(unittest.TestCase):
         source['github']['activity']=[{'item_url':pr['url'],'repo':pr['repo'],'number':pr['number'],
             'actor':'person','action':'review_comment','at':'2026-01-12T12:00:00Z',
             'url':pr['url']+'#discussion_r1','id':1,'body':'Native review'}]
+        source['github']['activity'].append({**source['github']['activity'][0],'item_url':pr['url']+'99'})  # not captured
         report=ws.render(source)
         self.assertTrue(report.startswith('- Discussed: '))
         self.assertNotIn(issue['url'],report)
@@ -307,6 +308,10 @@ class ConciseReportTest(unittest.TestCase):
             'path':repo,'common_dir':repo+'/.git','paths':[repo],'status':'ok','identities':['me@example.test']}])
         source['commits']={repo:[{'hash':'a'*40,'message':'Fix local edge case',
             'author_email':'me@example.test','committed_at':'2026-01-12T12:00:00Z'}]}
+        # A clone with the same commit, or with work from another week, adds no line.
+        source['commits'][repo+'-copy']=copy.deepcopy(source['commits'][repo])
+        source['commits'][repo+'-old']=[{**source['commits'][repo][0],'hash':'b'*40,'committed_at':'2025-01-12T12:00:00Z'}]
+        source['metadata']['repositories'] += [{'path':repo+end,'identities':['me@example.test']} for end in ('-copy','-old')]
         report=ws.render(source)
         self.assertEqual(report,'- Local change in checker: Fix local edge case')
         self.assertNotIn('/private',report)
@@ -446,7 +451,7 @@ class ConciseReportTest(unittest.TestCase):
         enriched=self.enrich(source)
         theme=enriched['analysis']['themes'][0]
         report=ws.render(enriched)
-        self.assertEqual(ws.display_urls(source,theme),[theme['items'][0]['url']])
+        self.assertEqual(ws.display_urls(theme),[theme['items'][0]['url']])
         self.assertNotIn(issue['url'],report)
         self.assertNotIn(mr,report)
         theme['items']=[]

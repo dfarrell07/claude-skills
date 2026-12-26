@@ -1,20 +1,19 @@
 """Compact, cite-ready digest of personal window evidence for writing an analysis.
 
-Captures hold inventories, observations and diagnostics and run to tens of megabytes. The agent needs only the work with verified personal activity in the
-window, the identities to cite and the links each citation makes selectable.
+Captures hold inventories, observations and diagnostics and run to tens of megabytes. The
+agent needs only the work with verified personal activity in the window, the identities to
+cite and the links each citation makes selectable.
 Long windows group that work into workstreams so a quarter stays readable.
 """
 
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-import json
 from pathlib import Path
 import re
-import unicodedata
 
-from evidence import timestamp
+from evidence import one_line, timestamp
 from jira_public_history import public_field_events
-from work_links import KEY, github_items
+from work_links import KEY, direct_urls, github_items, work_urls
 
 
 # Personal timeline actions that show work rather than notification or bookkeeping.
@@ -37,8 +36,7 @@ cited URLs and the "related" URLs listed under them.'''
 
 def text(value, limit=120):
     """One line of untrusted text with control characters removed."""
-    value = ''.join(' ' if unicodedata.category(char) in {'Cc', 'Cf', 'Cs'} else char for char in str(value))
-    value = ' '.join(value.split())
+    value = one_line(value)
     return value if len(value) <= limit else value[:limit - 1] + '…'
 
 
@@ -120,10 +118,7 @@ def cite(item):
 
 class Digest:
     def __init__(self, data):
-        # Imported here: work_summary imports this module for its render mode.
-        from work_summary import work_urls
-
-        self.data, self._work_urls, self._cache = data, work_urls, {}
+        self.data = data
         self.metadata = metadata = data['metadata']
         self.start, self.end = timestamp(metadata['since_at']), timestamp(metadata['to_at'])
         self.long = (self.end - self.start).days > LONG_WINDOW_DAYS
@@ -148,15 +143,8 @@ class Digest:
         except ValueError:
             return False
 
-    def urls(self, topic):
-        key = json.dumps(topic, sort_keys=True)
-        if key not in self._cache:
-            self._cache[key] = self._work_urls(self.data, topic)
-        return self._cache[key]
-
-    def related(self, topic):
-        own = {item['url'] for field in ('items', 'jira') for item in topic.get(field, [])}
-        return [url for url in self.urls(topic) if url not in own]
+    def related(self, **cited):
+        return [url for url in work_urls(self.data, cited) if url not in direct_urls(cited)]
 
     def own(self, item):
         return (item.get('author_login') or '').casefold() == self.login
@@ -282,7 +270,7 @@ class Digest:
             latest = self.latest_note(url)
             if latest:
                 section.append(f'  - your latest note: {latest}')
-            related = self.related({'items': [cite(item)]})
+            related = self.related(items=[cite(item)])
             if related:
                 section.append('  - related: ' + self.capped(related))
         lines = [f"## GitHub: your PRs and issues ({sum(1 for u in self.events if self.own(self.items[u]))})"]
@@ -384,7 +372,7 @@ class Digest:
                 author = '' if self.own(item) else f" (author: {item.get('author_login') or 'unknown'})"
                 lines.append(f"- [{self.state(item)}] {members[0]} \"{text(item['title'], 90)}\"{author}: "
                              f"{self.actions(members[0])}")
-            related = list(dict.fromkeys(link for url in urls for link in self.related({'items': [cite(self.items[url])]})))
+            related = list(dict.fromkeys(link for url in urls for link in self.related(items=[cite(self.items[url])])))
             if related:
                 lines.append('- related: ' + self.capped(related, 12))
         return lines + self.passive_line()
@@ -418,7 +406,7 @@ class Digest:
                          f"{counted(name for name, _ in events[key])} ({span(when for _, when in events[key])})")
             if key in notes and not ticket['sensitive']:
                 lines.append(f'  - your latest note: {notes[key]}')
-            related = self.related({'items': [], 'jira': [{'key': key, 'url': ticket['url']}]})
+            related = self.related(jira=[{'key': key, 'url': ticket['url']}])
             if related:
                 lines.append('  - related: ' + self.capped(related))
         if not events:
@@ -491,7 +479,7 @@ class Digest:
         # repository. Directory names, host-only URLs and extra remotes prove nothing.
         same = {}
 
-        def root(key):
+        def origin(key):
             while same.setdefault(key, key) != key:
                 key = same[key]
             return key
@@ -503,10 +491,7 @@ class Digest:
                 for remote in identities.get(repo, {}).get('remotes', [])
                 if remote.get('name') == 'origin' and remote.get('repo')]
             for link in links:
-                same[root(repo)] = root(first.setdefault(link, repo))
-
-        def origin(repo):
-            return root(repo)
+                same[origin(repo)] = origin(first.setdefault(link, repo))
 
         # The same work shows up in many clones and worktrees (same hash) and as amended, rebased or
         # cherry-picked copies in one repository (new hash; same author, authored time and subject).
@@ -533,19 +518,11 @@ class Digest:
         kept = {repo: sorted(rows, key=lambda entry: entry['committed_at'], reverse=True)
                 for repo, rows in kept.items()}
 
-        groups, home = {}, {}
-        for repo, own in kept.items():
-            # Clones, worktrees and scratch copies of one repository fold into one entry.
-            groups.setdefault(origin(repo), []).append((repo, own, remotes_of(repo)))
-            home[repo] = origin(repo)
-        # Checkouts whose commits were all counted elsewhere are listed under that repository.
-        for repo, own in found.items():
-            if repo not in kept:
-                shared = Counter(home[by_work[work(*by_hash[entry['hash']])][0]] for entry in own)
-                target = shared.most_common(1)[0][0] if shared else None
-                if target is None:
-                    continue
-                groups[target].append((repo, own, remotes_of(repo)))
+        # Clones, worktrees and scratch copies of one repository fold into one entry, also those
+        # whose commits were all counted in another.
+        groups = {}
+        for repo in found:
+            groups.setdefault(origin(repo), []).append((repo, kept.get(repo, []), remotes_of(repo)))
 
         def personal(remotes):
             # Remotes only under the user's own account usually hold side projects or forks.
@@ -619,10 +596,6 @@ class Digest:
                     if len(entries) > limit:
                         lines.append(f"    - (+{len(entries) - limit} more commits; "
                                      f"jq '.commits[\"{path}\"]' data.json lists them)")
-            related = list(dict.fromkeys(url for path, entries, _ in rows for url in self.urls(
-                {'items': [], 'commits': [{'repo': path, 'hash': entry['hash']} for entry in entries]})))
-            if related:
-                lines.append('  - related: ' + ' '.join(related))
         if self.long and len(ordered) > 25:
             lines.append(f'- (+{len(ordered) - 25} more repositories in data.json commits)')
         if len(lines) == 1:
