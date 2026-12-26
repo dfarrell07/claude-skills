@@ -2,6 +2,7 @@
 """Offline lifecycle tests for private.py: two computers (clones of a scratch bare remote), throwaway age keys."""
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -421,6 +422,23 @@ class Lifecycle(unittest.TestCase):
                 (self.store['a'] / 'b.md').write_text(f'from b before {mode}\n')
                 self.ok('a', 'seal', 'demo', '--force')
                 self.ok('b', 'sync', 'demo')
+
+    def test_an_old_copy_never_takes_the_place_of_an_archive_that_is_gone(self):
+        for computer in 'ab':
+            self.ok(computer, 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('newer\n')
+        self.ok('a', 'sync', 'demo')
+        git('push', '-q', 'origin', ':private-data', cwd=self.tmp / 'a')
+        self.assertIn('demo: no archive on origin/private-data any more', self.ok('b', 'status'))
+        for computer in 'ab':
+            self.assertIn('archive is gone from origin/private-data', self.refused(computer, 'sync', 'demo'))
+        self.ok('a', 'seal', 'demo')  # the computer with the newest copy, as sync says
+        self.ok('b', 'sync', 'demo')
+        self.assertEqual((self.store['b'] / 'a.md').read_text(), 'newer\n')
+        git('push', '-q', 'origin', ':private-data', cwd=self.tmp / 'a')  # on purpose this time
+        remembered = re.search(r'on purpose, delete (\S+) to forget demo here', self.refused('b', 'sync', 'demo'))
+        Path(remembered[1]).unlink()
+        self.assertEqual(self.ok('b', 'status'), 'no archives on origin/private-data\n')
 
     def test_empty_directory_counts_as_absent(self):
         self.ok('a', 'sync', 'demo')

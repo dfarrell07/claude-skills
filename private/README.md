@@ -40,6 +40,12 @@ guarantees:
   kept someone else's list; adding your key to their list does not (see
   Keys).
 - `seal` refuses to replace an archive this computer has not seen.
+- `sync` refuses to bring back an archive that is gone from the branch, since
+  this computer's copy may be an old one. If nobody removed it on purpose, run
+  `make private-seal NAME=<name>` on the computer with the newest copy. If
+  someone did, delete the file that `sync` names, on each computer: it then
+  forgets the name, `status` no longer lists it, and a later `sync` of that
+  name would seal it anew.
 - `open` refuses to replace data that was never sealed.
 - When both sides changed, `sync` lists the changed files and stops. To
   resolve it, run `make private-open NAME=<name> DIR=<new dir>` to get the
