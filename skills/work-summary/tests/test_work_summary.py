@@ -8,8 +8,9 @@ import shutil
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
+
+from builders import GitSandbox
 
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -17,23 +18,12 @@ COLLECT = SKILL / "scripts/work-summary.sh"
 RENDER = SKILL / "scripts/render-report.sh"
 
 
-class WorkSummaryTest(unittest.TestCase):
+class WorkSummaryTest(GitSandbox):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="work-summary-test.")
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
-        self.home = self.root / "home"
-        self.home.mkdir()
+        super().setUp()
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        self.env = {
-            **os.environ,
-            "HOME": str(self.home),
-            "PATH": f"{self.bin}:{os.environ['PATH']}",
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": str(self.home / ".gitconfig"),
-            "GH_LOG": str(self.root / "gh.log"),
-        }
+        self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}", GH_LOG=str(self.root / "gh.log"))
         # Tests never use host credentials or the real GitHub CLI.
         gh = self.bin / "gh"
         gh.write_text(f"#!{sys.executable}\n" + r'''
@@ -118,21 +108,6 @@ print(json.dumps({"total_count": total, "incomplete_results": mode == "incomplet
             cwd=self.home, env=self.env, text=True, capture_output=True, check=check,
         )
 
-    def git(self, repo, *args):
-        return subprocess.run(
-            ["git", "-C", str(repo), *args], env=self.env,
-            text=True, capture_output=True, check=True,
-        ).stdout.strip()
-
-    def repo(self, relative, message="Fix checks", email="me@example.test"):
-        repo = self.home / relative
-        repo.mkdir(parents=True)
-        self.git(repo, "init", "-q")
-        self.git(repo, "config", "user.name", "Test User")
-        self.git(repo, "config", "user.email", email)
-        self.git(repo, "commit", "--allow-empty", "-qm", message)
-        return repo
-
     def capture(self, *roots, days="7"):
         return json.loads(self.run_script(COLLECT, days, *roots).stdout)
 
@@ -194,7 +169,7 @@ print(json.dumps({"total_count": total, "incomplete_results": mode == "incomplet
         self.env.update(GIT_AUTHOR_DATE="2000-01-01T00:00:00Z", GIT_COMMITTER_DATE="2000-01-01T00:00:00Z")
         self.git(repo, "commit", "--allow-empty", "-qm", "Old")
         messages = [c["message"] for c in self.capture(repo)["commits"][str(repo)]]
-        self.assertEqual(messages, ["Fix checks"])
+        self.assertEqual(messages, ["Initial"])
 
     def test_partial_and_unavailable_sources_stay_visible(self):
         for failure, status in [("auth", "unavailable"), ("identity", "unavailable"), ("prs", "partial"), ("issues", "partial")]:

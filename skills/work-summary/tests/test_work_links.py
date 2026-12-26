@@ -7,6 +7,7 @@ import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from builders import capture, pull, ticket  # noqa: E402
 from references import item_texts, named_keys  # noqa: E402
 from work_links import associate_work, github_items, issue_links  # noqa: E402
 
@@ -17,12 +18,8 @@ def referenced_keys(github, site):
 
 class WorkLinksTest(unittest.TestCase):
     def capture(self):
-        issue = {'key': 'TEST-123', 'url': 'https://jira.example.test/browse/TEST-123', 'sensitive': False,
-                 'detail': {'fields': {'description': '', 'issuelinks': [], 'comment': {'comments': []}}}}
-        pr = {'url': 'https://github.com/org/repo/pull/42', 'title': 'TEST-123: repair checks', 'body': ''}
-        return {'metadata': {'github_host': 'github.com'},
-                'github': {'prs': [pr], 'issues': []},
-                'jira': {'metadata': {'site': 'jira.example.test'}, 'issues': [issue]}}
+        return capture(prs=[pull(42, title='TEST-123: repair checks')],
+                       tickets=[ticket('TEST-123', fields={'issuelinks': [], 'comment': {'comments': []}})])
 
     def test_native_key_reference_links_both_directions(self):
         data = self.capture()
@@ -105,7 +102,7 @@ class WorkLinksTest(unittest.TestCase):
             ('gitlab', 'https://gitlab.example.test/a/b/-/merge_requests/3')])
         self.assertEqual([provider for provider, _, _ in code_urls(text)], ['gitlab'])
 
-    def test_code_urls_edges_are_pinned(self):
+    def test_which_links_count_as_a_pr_or_mr(self):
         from work_links import code_urls, confirmed_keys, discovery_keys, jira_strings
         def found(text):
             return [url for _, url, _ in code_urls(text, 'github.com')]
@@ -119,7 +116,15 @@ class WorkLinksTest(unittest.TestCase):
                          'https://gitlab.example.test/a/b/-/merge_requests/3x',
                          'https://github.com/o%20x/r/pull/5', 'https://gitlab.example.test/a/b/merge_requests/3',
                          'https://gitlab.example.test/a/-/merge_requests/3',
-                         'https://bad_host.test/a/b/-/merge_requests/3'):
+                         'https://bad_host.test/a/b/-/merge_requests/3',
+                         'http://git.example.test/a/b/-/merge_requests/3',
+                         'https://user:password@git.example.test/a/b/-/merge_requests/3',
+                         'https://git.example.test／evil/a/b/-/merge_requests/3',
+                         'https://git.example.test：443/a/b/-/merge_requests/3',
+                         'https://git.example.test:0/a/b/-/merge_requests/3',
+                         'https://git.example.test:65536/a/b/-/merge_requests/3',
+                         'https://git.example.test/a/../b/-/merge_requests/3',
+                         'https://git.example.test/a/%2e%2e/b/-/merge_requests/3'):
             with self.subTest(rejected=rejected):
                 self.assertEqual(found(rejected), [])
         self.assertEqual(found('https://GitLab.Example.test/a/b/-/merge_requests/3'),
@@ -180,7 +185,7 @@ class WorkLinksTest(unittest.TestCase):
         relation = data['jira']['issues'][0]['pr_links'][0]
         self.assertEqual(relation['proof'], 'github_comment_key')
         self.assertEqual(relation['evidence_url'], comment['url'])
-        self.assertNotIn('activity', data['github'])
+        self.assertEqual(data['github']['activity'], [])
 
     def test_issue_in_a_repository_named_pull_is_not_a_pr_link(self):
         data = self.capture()
@@ -223,7 +228,7 @@ class WorkLinksTest(unittest.TestCase):
         self.assertTrue(any(link['proof']=='description' and not link['sensitive'] for link in links))
         self.assertFalse(any('#' in link['url'] for link in links))
 
-    def test_native_mr_links_reject_unsafe_identity_and_keep_nested_label_privacy(self):
+    def test_an_mr_named_in_a_linked_ticket_is_private_when_its_labels_are(self):
         for label in ('security-review','CVE-2099-1234'):
             data = self.capture()
             issue = data['jira']['issues'][0]
@@ -231,20 +236,6 @@ class WorkLinksTest(unittest.TestCase):
                 'description':'https://git.example.test/group/project/-/merge_requests/17'}}}]
             associate_work(data['jira'], data['github'])
             self.assertTrue(issue['review_links'][0]['sensitive'])
-        for url in ('http://git.example.test/group/project/-/merge_requests/17',
-                    'https://user:password@git.example.test/group/project/-/merge_requests/17',
-                    'https://git.example.test／evil/group/project/-/merge_requests/17',
-                    'https://git.example.test：443/group/project/-/merge_requests/17',
-                    'https://git.example.test:0/group/project/-/merge_requests/17',
-                    'https://git.example.test:65536/group/project/-/merge_requests/17',
-                    'https://git.example.test/group/../project/-/merge_requests/17',
-                    'https://git.example.test/group/%2e%2e/project/-/merge_requests/17',
-                    'https://git.example.test/group/project/-/merge_requests/17suffix'):
-            data = self.capture()
-            issue = data['jira']['issues'][0]
-            issue['detail']['fields']['description'] = url
-            associate_work(data['jira'], data['github'])
-            self.assertEqual(issue['review_links'], [])
 
     def test_foreign_jira_url_does_not_become_bare_key(self):
         for text in ('https://other-jira.example/browse/TEST-123',

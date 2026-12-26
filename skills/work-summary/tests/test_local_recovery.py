@@ -1,48 +1,28 @@
 """Recover retained committed work and inspect owned metadata without mutation."""
 
 from datetime import datetime, timedelta, timezone
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from builders import GitSandbox  # noqa: E402
 import evidence  # noqa: E402
 import local_sources  # noqa: E402
 
 
-class LocalRecoveryTest(unittest.TestCase):
+class LocalRecoveryTest(GitSandbox):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='work-summary-recovery-test.')
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
-        self.env = {**os.environ, 'HOME': str(self.root), 'GIT_CONFIG_NOSYSTEM': '1',
-                    'GIT_CONFIG_GLOBAL': str(self.root / 'empty-config')}
-        for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
-                    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-                    'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'):
-            self.env.pop(key, None)
-        environment = patch.dict(evidence.GIT_ENV, {**self.env, 'GIT_TERMINAL_PROMPT': '0',
-                                 'GIT_ALLOW_PROTOCOL': '', 'GIT_NO_LAZY_FETCH': '1'}, clear=True)
-        environment.start()
-        self.addCleanup(environment.stop)
-
-    def git(self, repo, *args):
-        return subprocess.run(['git', '--no-optional-locks', '-C', str(repo), *args],
-                              env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+        super().setUp()
+        self.isolate_collector()
 
     def stale(self, ref_format=None):
         repo, tree = self.root / 'repo', self.root / 'gone'
-        repo.mkdir()
-        self.git(repo, 'init', '-q', '--initial-branch=main', *(['--ref-format=' + ref_format] if ref_format else []))
-        self.git(repo, 'config', 'user.name', 'Fixture Author')
-        self.git(repo, 'config', 'user.email', 'fixture@example.test')
-        self.git(repo, 'commit', '--allow-empty', '-qm', 'Shared history')
+        self.repo(repo, 'Shared history', init=['--ref-format=' + ref_format] if ref_format else [])
         initial = self.git(repo, 'rev-parse', 'HEAD')
         self.git(repo, 'worktree', 'add', '--detach', str(tree), initial)
         self.git(tree, 'commit', '--allow-empty', '-qm', 'Retained former work')
@@ -132,7 +112,7 @@ class LocalRecoveryTest(unittest.TestCase):
                     if row['path'] == str(tree))['recovered_heads']
 
     def reflog_line(self, old, new):
-        return f'{old} {new} Fixture Author <fixture@example.test> 1700000000 +0000\tentry\n'
+        return f'{old} {new} Test User <me@example.test> 1700000000 +0000\tentry\n'
 
     def test_reftable_stale_worktree_reflog_is_read_through_git(self):
         try:
@@ -220,7 +200,7 @@ class LocalRecoveryTest(unittest.TestCase):
         shutil.rmtree(bare / 'worktrees')
         (bare / 'config').unlink()
         self.assertEqual(self.git(bare, 'rev-parse', '--is-bare-repository'), 'true')
-        data, _ = self.capture(self.root, author_emails=('fixture@example.test',))
+        data, _ = self.capture(self.root, author_emails=('me@example.test',))
         entry = next(row for row in data['metadata']['repositories'] if row['path'] == str(bare))
         self.assertTrue(entry['bare'])
         self.assertEqual(entry['status'], 'ok')
@@ -236,7 +216,7 @@ class LocalRecoveryTest(unittest.TestCase):
         self.git(self.root / 'one', 'worktree', 'add', '-q', '--detach', str(self.root / 'tree'))
 
         # A global identity, as on most computers, must not look like that of a path that is no repository.
-        (self.root / 'empty-config').write_text('[user]\n\temail = everywhere@example.test\n')
+        (self.home / '.gitconfig').write_text('[user]\n\temail = everywhere@example.test\n')
 
         def shown(name):
             return subprocess.run(['bash', '-c', script], capture_output=True, text=True,
@@ -247,7 +227,7 @@ class LocalRecoveryTest(unittest.TestCase):
         (self.root / 'plain').mkdir()
         self.assertEqual(shown('plain'), '')
         self.git(self.root / 'two', 'config', '--unset', 'user.email')
-        (self.root / 'empty-config').unlink()
+        (self.home / '.gitconfig').unlink()
         self.assertIn('refs/heads/', shown('two'))  # no identity at all: the refs still show
 
 

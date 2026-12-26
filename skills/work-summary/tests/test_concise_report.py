@@ -15,6 +15,8 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
+import builders  # noqa: E402
+from builders import checkout, commit, event, pull, ticket  # noqa: E402
 import gitlab_api  # noqa: E402
 import work_summary as ws  # noqa: E402
 from work_links import associate_work  # noqa: E402
@@ -27,23 +29,17 @@ class ConciseReportTest(unittest.TestCase):
     def test_native_own_field_change_supports_tracker_update_without_delivery_claim(self):
         data = self.capture()
         data['github']['prs'] = []
-        site = 'jira.example.test'
-        native = {'id': '123', 'key': 'TEST-123', 'self': f'https://{site}/rest/api/3/issue/123',
-                  'fields': {'summary': 'Prepare release', 'status': {'name': 'Active',
-                             'statusCategory': {'key': 'indeterminate'}}}}
-        item = {'key': 'TEST-123', 'url': f'https://{site}/browse/TEST-123', 'title': 'Prepare release',
-                'roles': ['assigned'], 'sensitive': False, 'status': 'Active',
-                'status_category': 'indeterminate', 'source': native}
-        jira = {'metadata': {'status': 'ok', 'site': site, 'account_id': 'native-person',
-                            'identity_verified': True}, 'issues': [item], 'activity': []}
+        item = ticket('TEST-123', 'Prepare release', roles=['assigned'], source={'id': '123', 'key': 'TEST-123'})
+        jira = data['jira']
+        jira['metadata'].update(account_id='native-person', identity_verified=True)
+        jira['issues'] = [item]
         def read(url):
-            self.assertEqual(url, f'https://{site}/rest/api/3/issue/123/changelog?maxResults=100&startAt=0')
+            self.assertEqual(url, f'https://{builders.SITE}/rest/api/3/issue/123/changelog?maxResults=100&startAt=0')
             return {'startAt': 0, 'maxResults': 100, 'isLast': True, 'total': 1, 'values': [{
                         'id': '77', 'created': '2026-01-12T12:00:00Z',
                         'author': {'accountId': 'native-person'},
                         'items': [{'field': 'status', 'fromString': 'New', 'toString': 'Active'}]}]}, url
         jira['metadata']['public_history'] = ws.collect_public_history(jira, self.fail, reader=read)
-        data['jira'] = jira
         ws.validate(data)
         self.assertEqual(ws.render(data), '- Updated tracker: Prepare release\n  - ' + item['url'])
         jira['metadata']['account_id'] = 'another-person'
@@ -71,15 +67,9 @@ class ConciseReportTest(unittest.TestCase):
         self.assertIn('  - ' + url, ws.render(enriched))
 
     def capture(self):
-        item = {'repo':'org/repo', 'number':7, 'url':'https://github.com/org/repo/pull/7',
-                'title':'Repair the edge case', 'body':'', 'state':'merged',
-                'created_at':'2026-01-10T12:00:00Z', 'updated_at':'2026-01-11T12:00:00Z',
-                'closed_at':'2026-01-11T12:00:00Z', 'merged_at':'2026-01-11T12:00:00Z'}
-        return {'metadata':{'days':7, 'since_date':'2026-01-08', 'to_date':'2026-01-15',
-                'since_at':'2026-01-08T12:00:00Z', 'to_at':'2026-01-15T12:00:00Z',
-                'repos_searched':0, 'repos_with_commits':0, 'github_host':'github.com',
-                'github_user':'person', 'github_status':'ok', 'local_status':'ok', 'warnings':[]},
-                'github':{'prs':[item], 'issues':[]}, 'commits':{}}
+        item = pull(7, merged_at='2026-01-11T12:00:00Z', title='Repair the edge case',
+                    created_at='2026-01-10T12:00:00Z', updated_at='2026-01-11T12:00:00Z')
+        return builders.capture(prs=[item], since_at='2026-01-08T12:00:00Z', to_at='2026-01-15T12:00:00Z')
 
     def reference(self, item):
         return {key:item[key] for key in ('repo','number','url')}
@@ -92,13 +82,9 @@ class ConciseReportTest(unittest.TestCase):
         return enriched
 
     def add_jira(self, data, sensitive=False):
-        pr = data['github']['prs'][0]
-        issue = {'key':'TEST-123', 'url':'https://jira.example.test/browse/TEST-123',
-                 'title':'Native ticket', 'status':'Active', 'status_category':'indeterminate',
-                 'roles':['assigned'], 'sensitive':sensitive,
-                 'detail':{'fields':{'description':pr['url'], 'comment':{'comments':[]}}}}
-        data['jira'] = {'metadata':{'status':'ok', 'site':'jira.example.test'},
-                        'issues':[issue], 'activity':[]}
+        issue = ticket('TEST-123', fields={'description':data['github']['prs'][0]['url'], 'comment':{'comments':[]}},
+                       roles=['assigned'], sensitive=sensitive)
+        data['jira']['issues'] = [issue]
         associate_work(data['jira'],data['github'])
         return issue
 
@@ -135,9 +121,8 @@ class ConciseReportTest(unittest.TestCase):
         pr['title'] = 'Fix https://jira.example.test/browse/TITLE-3'
         pr['body'] = 'Context ' + ticket
         source['github']['reference_comments'] = [{
-            'item_url': pr['url'], 'repo': pr['repo'], 'number': pr['number'], 'kind': 'issue_comment', 'id': 42,
-            'node_id': None, 'url': pr['url'] + '#issuecomment-42', 'body': 'See https://jira.example.test/browse/OTHER-1',
-            'author_login': 'another-author', 'created_at': '2025-01-01T00:00:00Z', 'updated_at': '2025-01-02T00:00:00Z'}]
+            'item_url': pr['url'], 'url': pr['url'] + '#issuecomment-42', 'author_login': 'another-author',
+            'body': 'See https://jira.example.test/browse/OTHER-1'}]
         source['jira'] = {'metadata': {'status': 'unavailable', 'site': ''}, 'issues': [], 'activity': []}
         original = copy.deepcopy(source)
         enriched = self.enrich(source)
@@ -221,9 +206,7 @@ class ConciseReportTest(unittest.TestCase):
         pr.update(merged_at='2025-01-01T00:00:00Z',closed_at='2025-01-01T00:00:00Z')
         issue=self.add_jira(source)
         self.assertEqual(ws.render(source),'No supported work found in the available evidence.')
-        source['github']['activity']=[{'item_url':pr['url'],'repo':pr['repo'],'number':pr['number'],
-            'actor':'person','action':'review_comment','at':'2026-01-12T12:00:00Z',
-            'url':pr['url']+'#discussion_r1','id':1,'body':'Native review'}]
+        source['github']['activity']=[event(pr,'review_comment','2026-01-12T12:00:00Z')]
         source['github']['activity'].append({**source['github']['activity'][0],'item_url':pr['url']+'99'})  # not captured
         report=ws.render(source)
         self.assertTrue(report.startswith('- Discussed: '))
@@ -235,21 +218,18 @@ class ConciseReportTest(unittest.TestCase):
         source=self.capture()
         pr=source['github']['prs'][0]
         def report(author, *actions):
-            source['github']={'prs':[],'issues':[],'context_prs':[{**pr,'author_login':author}],'activity':[
-                {'item_url':pr['url'],'repo':pr['repo'],'number':pr['number'],'actor':'person','action':action,
-                 'at':f'2026-01-11T12:00:0{number}Z','url':pr['url'],'id':number,'body':''}
-                for number,action in enumerate(actions,1)]}
+            source['github'].update(prs=[],context_prs=[{**pr,'author_login':author}],activity=[
+                event(pr,action,f'2026-01-11T12:00:0{number}Z') for number,action in enumerate(actions,1)])
             return ws.render(source).splitlines()[0]
         self.assertEqual(report('teammate','merged','closed'),"- Merged teammate's PR: "+pr['title'])
         self.assertEqual(report('teammate','review','merged','closed'),"- Merged teammate's PR: "+pr['title'])
         self.assertEqual(report('teammate','review'),'- Reviewed: '+pr['title'])
-        self.assertEqual(report('Person','review'),'- Discussed: '+pr['title'])
+        self.assertEqual(report('Me','review'),'- Discussed: '+pr['title'])
         # Merging someone else's PR later in the week does not outrank opening your own.
         report('teammate','merged','closed')
-        own={**pr,'number':8,'url':pr['url']+'8','title':'Own change','author_login':'person','state':'open','merged_at':None}
+        own=pull(8,title='Own change')
         source['github']['prs']=[own]
-        source['github']['activity'].append({'item_url':own['url'],'repo':own['repo'],'number':8,'actor':'person',
-            'action':'opened','at':'2026-01-10T12:00:00Z','url':own['url'],'id':8,'body':''})
+        source['github']['activity'].append(event(own,'opened','2026-01-10T12:00:00Z'))
         self.assertEqual(ws.render(source).splitlines()[0],'- Opened: Own change')
 
     def test_passive_native_actor_events_are_context_until_substantive_work_exists(self):
@@ -260,16 +240,11 @@ class ConciseReportTest(unittest.TestCase):
                  'review_requested','review_request_removed','cross-referenced','labeled','unknown_action']
         for action in passive:
             with self.subTest(action=action):
-                source['github']['activity']=[{'item_url':pr['url'],'repo':pr['repo'],
-                    'number':pr['number'],'actor':'person','action':action,
-                    'at':'2026-01-12T12:00:00Z','url':pr['url'],'id':1,'body':''}]
+                source['github']['activity']=[event(pr,action,'2026-01-12T12:00:00Z')]
                 original=copy.deepcopy(source)
                 self.assertEqual(ws.render(source),'No supported work found in the available evidence.')
                 self.assertEqual(source,original)
-        source['github']['activity'].append({'item_url':pr['url'],'repo':pr['repo'],
-            'number':pr['number'],'actor':'person','action':'issue_comment',
-            'at':'2026-01-12T13:00:00Z','url':pr['url']+'#issuecomment-2',
-            'id':2,'body':'Explained the proposed implementation'})
+        source['github']['activity'].append(event(pr,'issue_comment','2026-01-12T13:00:00Z'))
         report=ws.render(source)
         self.assertEqual(report,'- Discussed: '+pr['title']+'\n  - '+pr['url'])
         self.assertEqual(len(source['github']['activity']),2)
@@ -306,14 +281,11 @@ class ConciseReportTest(unittest.TestCase):
         source=self.capture()
         source['github']['prs']=[]
         repo='/private/work/checker'
-        source['metadata'].update(repos_searched=1,repos_with_commits=1,repositories=[{
-            'path':repo,'common_dir':repo+'/.git','paths':[repo],'status':'ok','identities':['me@example.test']}])
-        source['commits']={repo:[{'hash':'a'*40,'message':'Fix local edge case',
-            'author_email':'me@example.test','committed_at':'2026-01-12T12:00:00Z'}]}
+        source['commits']={repo:[commit('a','Fix local edge case',committed_at='2026-01-12T12:00:00Z')]}
         # A clone with the same commit, or with work from another week, adds no line.
         source['commits'][repo+'-copy']=copy.deepcopy(source['commits'][repo])
         source['commits'][repo+'-old']=[{**source['commits'][repo][0],'hash':'b'*40,'committed_at':'2025-01-12T12:00:00Z'}]
-        source['metadata']['repositories'] += [{'path':repo+end,'identities':['me@example.test']} for end in ('-copy','-old')]
+        source['metadata']['repositories'] = [checkout(repo+end) for end in ('','-copy','-old')]
         report=ws.render(source)
         self.assertEqual(report,'- Local change in checker: Fix local edge case')
         self.assertNotIn('/private',report)
@@ -333,13 +305,9 @@ class ConciseReportTest(unittest.TestCase):
     def local_capture(self):
         source=self.capture()
         source['github']['prs']=[]
-        source['metadata'].update(github_status='unavailable',warnings=['No remote tools'],
-            repos_searched=1,repos_with_commits=1,repositories=[{
-                'path':'/private/checker','common_dir':'/private/checker/.git',
-                'paths':['/private/checker'],'status':'ok','identities':['me@example.test']}])
-        source['jira']={'metadata':{'status':'unavailable','site':''},'issues':[],'activity':[]}
-        source['commits']={'/private/checker':[{'hash':'b'*40,'message':'Fix local behavior',
-            'author_email':'me@example.test','committed_at':'2026-01-12T12:00:00Z'}]}
+        source['metadata'].update(github_status='unavailable',repositories=[checkout('/private/checker')])
+        source['jira']['metadata']['status']='unavailable'
+        source['commits']={'/private/checker':[commit('b','Fix local behavior',committed_at='2026-01-12T12:00:00Z')]}
         return source
 
     def test_urls_in_local_commit_subjects_are_not_selectable_links(self):

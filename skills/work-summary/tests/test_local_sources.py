@@ -5,17 +5,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-import evidence  # noqa: E402
+from builders import GitSandbox  # noqa: E402
 import local_sources  # noqa: E402
 
 
-class LocalSourcesTest(unittest.TestCase):
+class LocalSourcesTest(GitSandbox):
     def test_nested_remote_projects_preserve_provider_route_without_credentials(self):
         result = local_sources.remote_info('origin', 'https://user:secret@gitlab.example.test/group/team/project.git')
         self.assertEqual(result, {'name': 'origin', 'host': 'gitlab.example.test', 'repo': 'group/team/project'})
@@ -23,40 +22,15 @@ class LocalSourcesTest(unittest.TestCase):
             self.assertIsNone(local_sources.remote_info('origin', 'git@gitlab.example.test:' + path)['repo'])
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='work-summary-local-test.')
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
-        self.home = self.root / 'home'
-        self.home.mkdir()
-        self.env = {**os.environ, 'HOME': str(self.home), 'GIT_CONFIG_NOSYSTEM': '1',
-                    'GIT_CONFIG_GLOBAL': str(self.home / '.gitconfig')}
-        for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
-                    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-                    'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'):
-            self.env.pop(key, None)
-        environment = patch.dict(evidence.GIT_ENV, {**self.env, 'GIT_TERMINAL_PROMPT': '0',
-                                 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': ''}, clear=True)
-        environment.start()
-        self.addCleanup(environment.stop)
-
-    def git(self, repo, *args):
-        return subprocess.run(['git', '--no-optional-locks', '-C', str(repo), *args],
-                              capture_output=True, text=True, check=True, env=self.env).stdout.strip()
-
-    def repo(self, path):
-        path.mkdir(parents=True)
-        self.git(path, 'init', '-q', '--initial-branch=main')
-        self.git(path, 'config', 'user.name', 'Own Author')
-        self.git(path, 'config', 'user.email', 'own@example.test')
-        self.git(path, 'commit', '--allow-empty', '-qm', 'Initial')
-        return path
+        super().setUp()
+        self.isolate_collector()
 
     def capture(self, root):
         end = datetime.now(timezone.utc).replace(microsecond=0)
         return local_sources.collect_local([str(root)], end - timedelta(days=7), end, lambda message: None)
 
     def test_symlink_cannot_bypass_state_directory_exclusions(self):
-        home = self.root / 'home'
+        home = self.home
         for name in ('.ssh', '.aws', '.docker'):
             self.repo(home / name / 'private-repository')
             (home / ('workspace-' + name[1:])).symlink_to(home / name, target_is_directory=True)
@@ -270,10 +244,10 @@ class LocalSourcesTest(unittest.TestCase):
 
     def test_an_address_spelled_with_other_capitals_is_the_same_author(self):
         repo = self.repo(self.root / 'repository')
-        self.git(repo, '-c', 'user.email=Own@Example.test', 'commit', '--allow-empty', '-qm', 'Older spelling')
+        self.git(repo, '-c', 'user.email=Me@Example.test', 'commit', '--allow-empty', '-qm', 'Older spelling')
         data = self.capture(repo)
         self.assertEqual([commit['message'] for commit in data['commits'][str(repo)]], ['Older spelling', 'Initial'])
-        self.assertEqual(data['metadata']['repositories'][0]['identities'], ['Own@Example.test', 'own@example.test'])
+        self.assertEqual(data['metadata']['repositories'][0]['identities'], ['Me@Example.test', 'me@example.test'])
 
     def test_old_unverified_backup_alias_is_not_credited(self):
         repo = self.repo(self.root / 'repository')
@@ -304,7 +278,7 @@ class LocalSourcesTest(unittest.TestCase):
         self.git(repo, 'commit', '--allow-empty', '-qm', 'Third')
         shallow = self.root / 'shallow'
         self.git(self.root, 'clone', '-q', '--depth=2', 'file://' + str(repo), str(shallow))
-        self.git(shallow, 'config', 'user.email', 'own@example.test')
+        self.git(shallow, 'config', 'user.email', 'me@example.test')
         end = datetime.now(timezone.utc).replace(microsecond=0)
         for start, expected in ((end - timedelta(days=7), 1), (end + timedelta(days=1), 0)):
             with self.subTest(start=start):
@@ -317,7 +291,7 @@ class LocalSourcesTest(unittest.TestCase):
                  'commit', '--allow-empty', '-qm', 'Other work')
         others = self.root / 'others'
         self.git(self.root, 'clone', '-q', '--depth=1', 'file://' + str(repo), str(others))
-        self.git(others, 'config', 'user.email', 'own@example.test')
+        self.git(others, 'config', 'user.email', 'me@example.test')
         self.git(others, 'remote', 'set-url', 'origin', 'https://github.com/Org/Project.git')
         second = self.repo(self.root / 'second')
         now = datetime.now(timezone.utc)
@@ -345,15 +319,15 @@ class LocalSourcesTest(unittest.TestCase):
 
     def test_mailmap_cannot_change_attribution(self):
         repo = self.repo(self.root / 'repository')
-        (repo / '.mailmap').write_text('Other Author <other@example.test> <own@example.test>\n')
+        (repo / '.mailmap').write_text('Other Author <other@example.test> <me@example.test>\n')
         data = self.capture(repo)
         commits = data['commits'][str(repo)]
-        self.assertEqual({commit['author_email'] for commit in commits}, {'own@example.test'})
+        self.assertEqual({commit['author_email'] for commit in commits}, {'me@example.test'})
 
     def test_a_commit_that_is_not_valid_utf8_keeps_the_rest_of_the_repository(self):
         repo = self.repo(self.root / 'repository')
         for ref, author, email, when in (('refs/tags/v0.1', b'J\xf4rg', b'other@example.test', '946684800'),
-                                         ('refs/heads/latin', b'Own Author', b'own@example.test',
+                                         ('refs/heads/latin', b'Test User', b'me@example.test',
                                           str(int(datetime.now(timezone.utc).timestamp()) - 60))):
             header = b'%s <%s> %s +0100' % (author, email, when.encode())
             raw = b'tree %s\nauthor %s\ncommitter %s\n\ncaf\xe9 fix\n' % (

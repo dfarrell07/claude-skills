@@ -7,13 +7,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / 'scripts'))
+from builders import GitSandbox  # noqa: E402
 from reporting_window import endpoint, resolve_window  # noqa: E402
 from github_sources import Github  # noqa: E402
 from work_summary import collect, render, validate  # noqa: E402
@@ -116,20 +116,13 @@ class ReportingWindowTest(unittest.TestCase):
         self.assertEqual(data['context_prs'][0]['merged_at'], '2026-04-03T00:00:00Z')
 
 
-class ReportingWindowCliTest(unittest.TestCase):
+class ReportingWindowCliTest(GitSandbox):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='work-summary-window.')
-        self.addCleanup(temporary.cleanup)
-        # macOS exposes temporary directories through /var -> /private/var;
-        # collector repository identities deliberately use canonical paths.
-        self.root = Path(temporary.name).resolve()
-        self.home = self.root / 'home'
-        self.home.mkdir()
+        super().setUp()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        self.env = {**os.environ, 'HOME': str(self.home), 'PATH': str(self.bin) + os.pathsep + os.environ['PATH'],
-                    'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': str(self.home / '.gitconfig'),
-                    'GH_LOG': str(self.root / 'gh.log'), 'GH_HOST': 'github.com'}
+        self.env.update(PATH=str(self.bin) + os.pathsep + os.environ['PATH'], GH_LOG=str(self.root / 'gh.log'),
+                        GH_HOST='github.com')
         gh = self.bin / 'gh'
         gh.write_text('#!' + sys.executable + '\n' + '''
 from datetime import datetime
@@ -173,21 +166,20 @@ print(json.dumps(value))
         return subprocess.run(['bash', str(SKILL / 'scripts/work-summary.sh'), *args], cwd=self.home,
                               env=self.env, text=True, capture_output=True)
 
-    def git(self, repo, *args, dates=None):
-        return subprocess.run(['git', '-C', str(repo), *args], env={**self.env, **(dates or {})},
-                              check=True, text=True, capture_output=True).stdout.strip()
-
-    def test_cli_exact_quarter_real_git_boundaries(self):
+    def dated_repo(self, *commits):
+        """A repository holding (message, date) commits by the user."""
         repo = self.home / 'repo'
         repo.mkdir()
         self.git(repo, 'init', '-q')
         self.git(repo, 'config', 'user.name', 'Test User')
         self.git(repo, 'config', 'user.email', 'me@example.test')
-        dates = ['2025-12-31T23:59:59Z', '2026-01-01T00:00:00Z',
-                 '2026-03-31T23:59:59Z', '2026-04-01T00:00:00Z']
-        for index, date in enumerate(dates):
-            self.git(repo, 'commit', '--allow-empty', '-qm', f'Event {index}',
-                     dates={'GIT_AUTHOR_DATE': date, 'GIT_COMMITTER_DATE': date})
+        for message, date in commits:
+            self.git(repo, 'commit', '--allow-empty', '-qm', message, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+        return repo
+
+    def test_cli_exact_quarter_real_git_boundaries(self):
+        repo = self.dated_repo(('Event 0', '2025-12-31T23:59:59Z'), ('Event 1', '2026-01-01T00:00:00Z'),
+                               ('Event 2', '2026-03-31T23:59:59Z'), ('Event 3', '2026-04-01T00:00:00Z'))
         result = self.run_collect('--since', '2026-01-01T00:00:00Z', '--until', '2026-04-01T00:00:00Z',
                                   '--root', str(repo), '--root', str(self.home))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -216,14 +208,7 @@ print(json.dumps(value))
                 self.assertFalse((self.root / 'gh.log').exists())
 
     def test_explicit_symlink_roots_preserve_canonical_repository_identity(self):
-        repo = self.home / 'repo'
-        repo.mkdir()
-        self.git(repo, 'init', '-q')
-        self.git(repo, 'config', 'user.name', 'Test User')
-        self.git(repo, 'config', 'user.email', 'me@example.test')
-        self.git(repo, 'commit', '--allow-empty', '-qm', 'Quarter accomplishment',
-                 dates={'GIT_AUTHOR_DATE': '2026-02-01T00:00:00Z',
-                        'GIT_COMMITTER_DATE': '2026-02-01T00:00:00Z'})
+        repo = self.dated_repo(('Quarter accomplishment', '2026-02-01T00:00:00Z'))
         alias = self.root / 'home-alias'
         alias.symlink_to(self.home, target_is_directory=True)
         result = self.run_collect('--since', '2026-01-01T00:00:00Z', '--until', '2026-04-01T00:00:00Z',
