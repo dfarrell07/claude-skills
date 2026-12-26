@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, getproxies, proxy_bypass
 
 from evidence import HOST, decode_json, integer, require, timestamp
 
@@ -114,14 +114,14 @@ def resolve(host, timeout=5):
     worker.join(timeout)
     if not outcome:
         raise URLError(f'name lookup for {host} timed out')
-    if isinstance(outcome[0], OSError):
+    if isinstance(outcome[0], Exception):
         raise URLError(outcome[0])
 
 
 def _lookup(host):
     try:
         return socket.getaddrinfo(host, 443)
-    except OSError as error:
+    except (OSError, UnicodeError) as error:  # UnicodeError: no host can have this name
         return error
 
 
@@ -137,7 +137,8 @@ class PublicReader:
         if host in self.unreachable:
             raise URLError('host unreachable earlier in this run')
         try:
-            if self.read is public_get:
+            # A proxy looks the name up itself, and may be the only one that can.
+            if self.read is public_get and (not getproxies().get('https') or proxy_bypass(host)):
                 resolve(host)
             response = self.read(url)
         except (URLError, OSError) as error:

@@ -25,7 +25,7 @@ from capabilities import collect_local_safely, empty_local  # noqa: E402
 from github_sources import Github  # noqa: E402
 from jira_sources import collect_jira, add_referenced_jira  # noqa: E402
 from work_links import associate_work, code_urls, direct_urls, github_items, issue_links, work_urls  # noqa: E402
-from gitlab_api import collect_gitlab, public_get, verified_aliases  # noqa: E402
+from gitlab_api import collect_gitlab, verified_aliases  # noqa: E402
 from jira_public_history import collect_public_history, public_field_events  # noqa: E402
 from references import follow_references  # noqa: E402
 from reporting_window import resolve_window  # noqa: E402
@@ -109,12 +109,6 @@ def collect(days_text, roots, now=None, *, since=None, until=None):
                           'issues': [], 'activity': []})
 
     progress(f"Jira: {len(jira.get('issues', []))} tickets; following links between tickets, PRs and MRs")
-    public_cache = {}
-
-    def read_public(url):
-        if url not in public_cache:
-            public_cache[url] = public_get(url)
-        return public_cache[url]
     history_warnings = set()
 
     def read_history(tickets):
@@ -140,7 +134,6 @@ def collect(days_text, roots, now=None, *, since=None, until=None):
         jira, github,
         lambda keys: add_referenced_jira(jira, keys, start, end, warn),
         lambda urls: collect_gitlab(urls, warn, verified_emails=verified_aliases(local['metadata'], jira),
-                                    read=read_public,
                                     trusted_hosts=trusted_gitlab_hosts(local['metadata'], jira, github, github_user)),
         read_history), no_references)
     phase("Linking tickets and PRs", lambda: associate_work(jira, github), lambda: None)

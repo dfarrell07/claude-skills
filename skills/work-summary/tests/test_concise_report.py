@@ -11,10 +11,12 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import URLError
 
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
+import gitlab_api  # noqa: E402
 import work_summary as ws  # noqa: E402
 from work_links import associate_work  # noqa: E402
 from capabilities import empty_local  # noqa: E402
@@ -613,6 +615,21 @@ class ConciseReportTest(unittest.TestCase):
                 source=ws.collect('7',[])
                 self.assertEqual(source['jira']['metadata']['status'],status)
                 self.assertEqual('partly read' in ws.render(source),status=='partial')
+
+    def test_a_gitlab_host_whose_name_lookup_stalls_costs_a_bounded_wait(self):
+        jira={'metadata':{'status':'ok','site':'jira.example.test','coverage':{'updated_by':{'status':'ok'}}},'activity':[],
+              'issues':[{'key':'ACM-1','url':'https://jira.example.test/browse/ACM-1','title':'T','sensitive':False,
+                         'roles':['updated_by'],'source':{},
+                         'detail':{'fields':{'customfield_1':'https://gitlab.off.test/team/repo/-/merge_requests/1'}}}]}
+        with patch.dict(os.environ,{'GH_HOST':'invalid@host'}), \
+             patch.object(ws,'collect_local_safely',return_value=(empty_local(),'ok',{'status':'ok'})), \
+             patch.object(ws,'collect_jira',return_value=jira), \
+             patch.object(gitlab_api,'getproxies',return_value={}), \
+             patch.object(gitlab_api,'resolve',side_effect=URLError('name lookup timed out')) as resolve, \
+             patch('urllib.request.OpenerDirector.open',side_effect=AssertionError('unbounded read')):
+            source=ws.collect('7',[])
+        resolve.assert_called_once_with('gitlab.off.test')
+        self.assertEqual(source['gitlab']['metadata']['status'],'partial')
 
     def test_local_collection_is_told_where_the_user_has_pull_requests(self):
         def discover(ledger,github):
