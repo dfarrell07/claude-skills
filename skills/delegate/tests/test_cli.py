@@ -1050,7 +1050,7 @@ class Pick(unittest.TestCase):
                         self.gaps = {"codex:work": gap}
                         cli.slot_held = lambda t, k=0: t in busy and k == 0
                         d = cli.explain("open", NOW, kind="review")
-                        picked, _ = cli.pick_for_run("open", 0, NOW, False, False, False, None, skip=(), kind="review")
+                        picked, _ = cli.pick_for_run("open", 0, NOW, False, False, None, skip=(), kind="review")
                         ok = [t for t, x in d["accounts"].items() if x["state"] == "ok"]
                         self.assertEqual(bool(d["targets"]), bool(ok), d)
                         self.assertTrue(set(d["targets"]) <= set(ok), d)
@@ -1873,7 +1873,7 @@ class Retry(unittest.TestCase):
         b.invalidate = self.voided.append
         self.next = ["agy:personal"]
         self.plan = {"group": "open", "effort": None, "keep_model": True,
-                     "repick": {"exclude_agy": False, "guessed": True}}
+                     "repick": {"exclude_agy": False}}
 
     def test_a_retry_chooses_under_the_pick_lock_and_counts_a_work_account_it_moves_to(self):
         d = tempfile.mkdtemp()
@@ -1907,7 +1907,6 @@ class Retry(unittest.TestCase):
         self.assertEqual(self.voided, ["codex:personal"])
         (args, kw) = self.picks[0]
         self.assertEqual(kw["skip"], {"codex:personal"})
-        self.assertTrue(args[5])  # guessed content still keeps another person's account out
         self.assertFalse(self.ran[1][1])  # DELEGATE_MODEL names the first target's model, not the next one's
 
     def test_a_repick_never_lands_on_a_run_the_caller_should_do_itself(self):
@@ -2346,7 +2345,7 @@ class KindPick(unittest.TestCase):
                        row("codex:personal", r=1.0)])
 
     def pick(self, kind):
-        return cli.pick_for_run("open", 0, NOW, False, False, False, kind=kind)
+        return cli.pick_for_run("open", 0, NOW, False, False, kind=kind)
 
     def test_before_the_quota_is_spent_the_kind_changes_nothing(self):
         for kind in ("lookup", "review", "audit"):
@@ -2400,7 +2399,7 @@ class KindPick(unittest.TestCase):
             pass
         seen, calls = [], []
 
-        def pick_for_run(group, n, now, ex, write, guessed, effort=None, skip=(), kind=None):
+        def pick_for_run(group, n, now, ex, write, effort=None, skip=(), kind=None):
             calls.append(set(skip))
             return (picks[len(calls) - 1], []) if len(calls) <= len(picks) else ([], [])
 
@@ -2462,7 +2461,7 @@ class Spill(unittest.TestCase):
         cli.pick_for_run = lambda *a, **k: self.picks.append((a, k)) or (self.next, [])
         self.next = ["codex:personal2"]
         self.plan = {"group": "open", "effort": None, "keep_model": True, "lapse_only": True,
-                     "spill": {"exclude_agy": False, "guessed": False}}
+                     "spill": {"exclude_agy": False}}
 
     def test_a_margin_refusal_moves_to_another_persons_account_without_the_lapse_rule(self):
         res = cli.run_retrying("/r", 1, "claude:personal2", self.plan)
@@ -2478,7 +2477,7 @@ class Spill(unittest.TestCase):
         del self.plan["spill"]
         self.assertFalse(cli.run_retrying("/r", 1, "claude:personal2", self.plan)["ok"])
         self.assertEqual(self.picks, [])
-        self.plan["spill"] = {"exclude_agy": False, "guessed": False}
+        self.plan["spill"] = {"exclude_agy": False}
         self.next = []
         res = cli.run_retrying("/r", 1, "claude:personal2", self.plan)
         self.assertFalse(res["ok"])
@@ -2486,10 +2485,10 @@ class Spill(unittest.TestCase):
 
     def test_spill_pick_names_the_first_account_with_room_and_none_otherwise(self):
         now = datetime.now(timezone.utc)
-        self.assertEqual(cli.spill_pick("personal", now, False, False, None, "audit", {"claude:personal2": "x"}), "codex:personal2")
+        self.assertEqual(cli.spill_pick("personal", now, False, None, "audit", {"claude:personal2": "x"}), "codex:personal2")
         self.assertIn("claude:personal2", self.picks[0][1]["skip"])
         self.next = []
-        self.assertIsNone(cli.spill_pick("open", now, False, False, None, "audit", {}))
+        self.assertIsNone(cli.spill_pick("open", now, False, None, "audit", {}))
 
     def test_spill_needs_named_other_person_accounts_and_no_write(self):
         run = lambda *x: subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "run", "--group", "work",
@@ -2637,14 +2636,14 @@ class Scheduled(unittest.TestCase):
 
     def test_the_fixture_would_use_another_persons_account_without_the_mark(self):
         del os.environ["DELEGATE_SCHEDULED"]
-        got, _ = cli.pick_for_run("open", 3, NOW, False, False, False, kind="review")
+        got, _ = cli.pick_for_run("open", 3, NOW, False, False, kind="review")
         self.assertTrue(self.OTHERS & set(got), got)
 
     def test_run_never_reads_or_picks_one(self):
-        got, _ = cli.pick_for_run("open", 3, NOW, False, False, False, kind="review")
+        got, _ = cli.pick_for_run("open", 3, NOW, False, False, kind="review")
         self.assertEqual(set(got), {"codex:personal"})
         self.assertEqual(cli.pick_for_run("open", 0, NOW, False, False, False, kind="review")[0], ["codex:personal"])
-        self.assertIsNone(cli.spill_pick("open", NOW, False, False, None, "review", {}))
+        self.assertIsNone(cli.spill_pick("open", NOW, False, None, "review", {}))
         self.assertFalse(self.OTHERS & set(self.asked), self.asked)
 
     def test_pick_leaves_them_out_without_own_only(self):
