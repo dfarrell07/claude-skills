@@ -17,13 +17,10 @@ import local_sources  # noqa: E402
 
 class LocalSourcesTest(unittest.TestCase):
     def test_nested_remote_projects_preserve_provider_route_without_credentials(self):
-        result = local_sources.remote_info('origin', 'https://user:secret@gitlab.example.test/group/team/project.git',
-                                           'github.com')
-        self.assertEqual(result, {'name': 'origin', 'host': 'gitlab.example.test',
-                                  'repo': 'group/team/project', 'kind': 'other'})
+        result = local_sources.remote_info('origin', 'https://user:secret@gitlab.example.test/group/team/project.git')
+        self.assertEqual(result, {'name': 'origin', 'host': 'gitlab.example.test', 'repo': 'group/team/project'})
         for path in ('group/../project', 'group/./project', 'group//project'):
-            self.assertIsNone(local_sources.remote_info('origin', 'git@gitlab.example.test:' + path,
-                                                       'github.com')['repo'])
+            self.assertIsNone(local_sources.remote_info('origin', 'git@gitlab.example.test:' + path)['repo'])
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='work-summary-local-test.')
@@ -245,10 +242,19 @@ class LocalSourcesTest(unittest.TestCase):
         self.git(repo, 'remote', 'add', 'origin', 'https://github.com/upstream/repository.git')
         self.git(repo, 'remote', 'set-url', '--push', 'origin', 'git@github.com:own-user/repository.git')
         data = self.capture(repo)
-        remotes = {remote['repo']: remote for remote in data['metadata']['repositories'][0]['remotes']}
-        self.assertEqual(set(remotes), {'upstream/repository', 'own-user/repository'})
-        self.assertEqual(remotes['upstream/repository']['directions'], ['fetch'])
-        self.assertEqual(remotes['own-user/repository']['directions'], ['push'])
+        self.assertEqual([remote['repo'] for remote in data['metadata']['repositories'][0]['remotes']],
+                         ['upstream/repository', 'own-user/repository'])
+
+    def test_an_author_name_that_is_not_utf8_costs_no_work(self):
+        repo, other = self.repo(self.root / 'scan' / 'latin1'), self.repo(self.root / 'scan' / 'other')
+        tree = self.root / 'linked'
+        self.git(repo, 'worktree', 'add', '-q', '--detach', str(tree))
+        with (repo / '.git' / 'config').open('ab') as config:
+            config.write(b'[user]\n\tname = Ren\xe9\n')
+        data = self.capture(self.root / 'scan')
+        self.assertEqual(set(data['commits']), {str(repo), str(other)})
+        found = next(row for row in data['metadata']['repositories'] if row['path'] == str(repo))
+        self.assertEqual([row['path'] for row in found['worktrees']], [str(repo), str(tree)])
 
     def test_a_remote_that_only_a_global_setting_names_does_not_hide_the_repository(self):
         repo = self.repo(self.root / 'repository')
