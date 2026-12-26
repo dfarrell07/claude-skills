@@ -6,8 +6,7 @@ references in old or unrelated items are context, not reasons to crawl further.
 """
 
 from evidence import progress
-from work_links import (associate_gitlab, code_urls, discovery_keys, github_items, github_reference_comments,
-                        gitlab_texts, native_review_links)
+from work_links import (associate_gitlab, code_urls, discovery_keys, github_items, gitlab_texts, native_review_links)
 
 
 def active_items(github):
@@ -20,7 +19,7 @@ def active_items(github):
 def item_texts(github, items):
     urls = {item['url'] for item in items}
     texts = [item.get(field) or '' for item in items for field in ('title', 'body')]
-    texts += [comment['body'] for comment in github_reference_comments(github) if comment.get('item_url') in urls]
+    texts += [comment['body'] for comment in github.get('reference_comments', []) if comment['item_url'] in urls]
     return texts
 
 

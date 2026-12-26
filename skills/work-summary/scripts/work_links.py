@@ -66,18 +66,6 @@ def jira_strings(value, sensitive=False):
             yield from jira_strings(child, sensitive)
 
 
-def github_reference_comments(github):
-    """Yield saved discussion bodies and identity-bound current native bodies."""
-    yield from github.get('reference_comments', [])
-    for record in github.get('reference_reviews', []):
-        source = record['source']
-        yield {'item_url': record['item_url'], 'repo': record['repo'], 'number': record['number'],
-               'kind': 'review', 'id': source['id'], 'node_id': source.get('node_id'),
-               'url': source['html_url'], 'body': source['body'] or '',
-               'author_login': (source['user'] or {}).get('login'),
-               'author_node_id': (source['user'] or {}).get('node_id'), 'submitted_at': source['submitted_at']}
-
-
 def _url_keys(text, site, confirmed=False):
     """An explicit authority is stronger evidence than a project-name heuristic."""
     explicit = set()
@@ -206,7 +194,7 @@ def associate_work(jira, github):
                 if key != source_key:
                     relation.update(source_key=source_key, jira_source_url=f'https://{site}/browse/{source_key}')
                 relate(key, relation)
-    for comment in github_reference_comments(github):
+    for comment in github.get('reference_comments', []):
         url = canonical.get(pr_identity(comment['item_url']))
         if url is None:
             continue
