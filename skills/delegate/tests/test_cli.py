@@ -4584,6 +4584,15 @@ class NudgeParts(NudgeFixture, unittest.TestCase):
         del self.cache["claude:personal"]
         self.assertIsNone(cli.nudge_parts(NOW))
 
+    def test_only_a_claude_session_on_its_own_account_is_told_about_its_pool(self):
+        self.assertIsNotNone(cli.nudge_parts(NOW))
+        b.caller = lambda: ("codex", "claude:personal")  # codex in a Claude shell spends the codex pool, not this one
+        self.assertIsNone(cli.nudge_parts(NOW))
+        b.caller = lambda: ("claude", "claude:personal2")  # another person's account is not "your pool"
+        self.cache["claude:personal2"] = self.cache["claude:personal"]
+        self.verdicts["claude:personal2"] = ("hold", 0.55, "week")
+        self.assertIsNone(cli.nudge_parts(NOW))
+
     def test_a_limit_with_no_pool_named_gives_judges_reason(self):
         self.verdicts["claude:personal"] = ("blocked", None, "5h window at 5%, under the 25% floor")
         tight = cli.nudge_parts(NOW)[0]
