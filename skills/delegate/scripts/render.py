@@ -125,26 +125,25 @@ def summary(x, now, pools=None):
     v, why = x["verdict"], (x.get("why") or "").strip()
     pools = pools if pools is not None else x.get("pools")
     pools = pools if isinstance(pools, list) else []
-    win = lambda n: plain_window(n)
     m = re.match(r"^(.+?) (\d+)% <= (\d+)% floor, rolls over in (.+)$", why)
     if m:
         n, left, keep, t = m.groups()
-        return (f"Paused: its {win(n)} has {left}% left and delegate keeps the last {keep}% unspent, so it sends no "
+        return (f"Paused: its {plain_window(n)} has {left}% left and delegate keeps the last {keep}% unspent, so it sends no "
                 f"work until that window refills {_when(n, pools, now, t)}.")
     m = re.match(r"^(.+?) (\d+)% near its (\d+)% floor, rolls over in (.+)$", why)
     if m:
         n, left, keep, t = m.groups()
-        return (f"On hold: its {win(n)} is down to {left}%, close to the last {keep}% delegate keeps unspent, so it "
+        return (f"On hold: its {plain_window(n)} is down to {left}%, close to the last {keep}% delegate keeps unspent, so it "
                 f"is used only when no other account has room, until that window refills {_when(n, pools, now, t)}.")
     m = re.match(r"^(.+?) empty, resets in (.+)$", why)
     if m:
         n, t = m.groups()
-        return f"Paused: its {win(n)} is used up, so it is usable again when it resets {_when(n, pools, now, t)}."
+        return f"Paused: its {plain_window(n)} is used up, so it is usable again when it resets {_when(n, pools, now, t)}."
     m = re.match(r"^surge: (.+?) (\d+)% left, resets in (.+?); its (\w+) windows can spend about (\d+)% by then.*"
                  r"use each down to (\d+)%$", why)
     if m:
         n, left, t, short, can, keep = m.groups()
-        return (f"Use it hard: its {win(n)} has {left}% left and resets in {t}, and its {plain_window(short)}s can spend "
+        return (f"Use it hard: its {plain_window(n)} has {left}% left and resets in {t}, and its {plain_window(short)}s can spend "
                 f"only about {can}% of the week by then even run down to {keep}% left, so delegate uses each that far.")
     if why == "shared: no complete weekly reading":
         return ("Not used: it is another person's account and its weekly usage could not be read in full, so delegate "
@@ -155,32 +154,32 @@ def summary(x, now, pools=None):
     m = re.match(r"^shared lapse: (.+?) (\d+)% used, keeping (\d+)% left$", why)
     if m:
         n, used, keep = m.groups()
-        return (f"Paused: another person's account with quota about to lapse, but its {win(n)} is {used}% used and "
+        return (f"Paused: another person's account with quota about to lapse, but its {plain_window(n)} is {used}% used and "
                 f"delegate keeps {keep}% for the owner; work resumes when that window has room.")
     m = re.match(r"^shared lapse: (.+?) does not lapse and is (\d+)% used$", why)
     if m:
         n, used = m.groups()
-        return (f"Paused: another person's account; its {win(n)} is {used}% used and does not run out soon, so it is "
+        return (f"Paused: another person's account; its {plain_window(n)} is {used}% used and does not run out soon, so it is "
                 "left for the owner.")
     m = re.match(r"^shared lapse: (.+?) (\d+)% used, (.+?): use each 5h window down to (\d+)% left", why)
     if m:
         n, used, what, keep = m.groups()
-        return (f"Use it: another person's account whose {win(n)} is {used}% used and {what}, so delegate runs each "
+        return (f"Use it: another person's account whose {plain_window(n)} is {used}% used and {what}, so delegate runs each "
                 f"5-hour window down to {keep}% left before it lapses.")
     m = re.match(r"^shared: owner active \((.+?) (\d+)% used\)(?:, rolls over in (.+))?$", why)
     if m:
         n, used, t = m.groups()
-        return (f"Paused: another person's account and its owner is using it (its {win(n)} is {used}% used), so "
+        return (f"Paused: another person's account and its owner is using it (its {plain_window(n)} is {used}% used), so "
                 + (f"delegate waits until that window refills {_when(n, pools, now, t)}." if t else "delegate waits."))
     m = re.match(r"^shared: (.+?) (\d+)% used > (\d+)% share so far$", why)
     if m:
         n, used, cap = m.groups()
-        return (f"Paused: another person's account whose {win(n)} is {used}% used, past the {cap}% share delegate may "
+        return (f"Paused: another person's account whose {plain_window(n)} is {used}% used, past the {cap}% share delegate may "
                 "take by now; it resumes as the share grows with the window.")
     m = re.match(r"^shared: (.+?) (\d+)% used of a (\d+)% share so far$", why)
     if m:
         n, used, cap = m.groups()
-        return (f"Available: another person's account; its {win(n)} is {used}% used, inside the {cap}% share delegate "
+        return (f"Available: another person's account; its {plain_window(n)} is {used}% used, inside the {cap}% share delegate "
                 "may take by now.")
     m = re.match(r"^anchor reserve: week (\d+)% left <= the (\d+)% floor kept for sessions and the scheduler, resets in (.+)$", why)
     if m:
@@ -207,9 +206,9 @@ def summary(x, now, pools=None):
             "reserved": "Held back"}.get(v)
     if word:
         if v in ("ok", "spare") and why and x.get("r") is not None:
-            return f"Available: delegate can send it work, paced on its {win(why)}."
+            return f"Available: delegate can send it work, paced on its {plain_window(why)}."
         if v == "hold" and why and "%" not in why:
-            return (f"On hold: it has used more of its {win(why)} than an even spend would by now, so delegate rests "
+            return (f"On hold: it has used more of its {plain_window(why)} than an even spend would by now, so delegate rests "
                     "it until the target catches up.")
         if v == "stale":
             return "Available, but its usage reading is old; delegate reads it again before sending work."
