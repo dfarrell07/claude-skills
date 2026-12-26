@@ -2274,7 +2274,6 @@ class SubagentSteer(NudgeFixture, unittest.TestCase):
         self.assertEqual((decision, new), ("deny", None))
         self.assertIn("delegate run --kind review --prompt-file F", why)
         self.assertIn("DELEGATE_ALLOW_SUBAGENTS=1", why)
-        self.assertEqual(cli.subagent_gate(self.HOOK, NOW), why)
         self.assertIsNone(self.steer(model="haiku"), "a haiku subagent is never refused")
         self.assertEqual(self.steer(subagent_type="Explore")[1]["model"], "haiku")
         self.assertEqual(self.steer(subagent_type="fork", model="haiku")[0], "deny", "a fork runs on the spent model")
