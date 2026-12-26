@@ -196,18 +196,20 @@ def archives():
 
 
 def read_archive(name):
-    blob = archives().get(name)
-    return git('cat-file', 'blob', blob).stdout if blob else None
+    return git('cat-file', 'blob', archives()[name]).stdout
+
+
+def store(cipher):
+    """Write ciphertext to the clone's object store; its blob id identifies the archive from here on."""
+    return git('hash-object', '-w', '--stdin', data=cipher).stdout.decode().strip()
 
 
 def publish(changes, message, squash=False, again='the same command'):
-    """Commit {name: ciphertext} onto the branch (or, squashing, its current tree alone) and push it.
+    """Commit {name: blob id} onto the branch (or, squashing, its current tree alone) and push it.
 
     again: what to run after a push that failed."""
     base, entries = head(), tree_entries()
-    for name, cipher in changes.items():
-        blob = git('hash-object', '-w', '--stdin', data=cipher).stdout.decode().strip()
-        entries[f'{name}{SUFFIX}'] = f'100644 blob {blob}'
+    entries.update({f'{name}{SUFFIX}': f'100644 blob {blob}' for name, blob in changes.items()})
     tree = git('mktree', '-z', data=b''.join(f'{m}\t{p}\0'.encode() for p, m in sorted(entries.items())))
     who = git('var', 'GIT_COMMITTER_IDENT').stdout.decode().rsplit(' ', 2)[0]
     message += f'\n\nSigned-off-by: {who}\n'
@@ -248,42 +250,41 @@ def wait_for_others():
 
 
 def load_state(name):
+    """What this computer remembers of NAME, {} for nothing:
+
+    blob, dir, manifest  the archive it last sealed or opened, the directory it syncs and the files both held then
+    pushing              the same three for a seal that has not been recorded as pushed
+    looked               the archive last opened elsewhere to look at or merge, until the next seal or sync
+    opening              for each unfinished open [what it left behind, directory opened, whether that is whole again]
+    """
     path = state_file(name)
-    pushing = path.with_suffix('.pushing')
-    if (pushing.is_file() and not (path.is_file() and path.stat().st_mtime_ns > pushing.stat().st_mtime_ns)
-            and in_history(json.loads(pushing.read_text())['blob'])):
-        os.replace(pushing, path)  # a seal stopped after its push arrived and before it was recorded
-    return json.loads(path.read_text()) if path.is_file() else {}
+    state = json.loads(path.read_text()) if path.is_file() else {}
+    if in_history(state.get('pushing', {}).get('blob')):  # its push arrived, but it was stopped before it said so
+        state.update(state.pop('pushing'))
+        state.pop('looked', None)
+    return state
 
 
-def save_state(name, archive, folder, manifest, pushing=None):
-    """Remember the archive this computer last sealed or opened; pushing: one about to be pushed, as blob id."""
+def update_state(name, **changes):
+    """Replace these values in what is remembered of NAME; None or [] forgets one."""
     path = state_file(name)
-    write_whole(path.with_suffix('.pushing') if pushing else path, json.dumps({
-        'archive': archive, 'blob': pushing or archives().get(name), 'dir': str(folder), 'manifest': manifest}))
-    if not pushing:
-        path.with_suffix('.pushing').unlink(missing_ok=True)
-        looked_file(name).unlink(missing_ok=True)
-
-
-def write_whole(path, text):
+    state = {k: v for k, v in {**load_state(name), **changes}.items() if v not in (None, [])}
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     with os.fdopen(fd, 'w') as stream:
-        stream.write(text)
+        json.dump(state, stream)
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(tmp, path)
 
 
+def synced_with(name, folder, manifest):
+    """Remember that folder, holding manifest, matches the archive on the branch."""
+    update_state(name, blob=archives()[name], dir=str(folder), manifest=manifest, pushing=None, looked=None)
+
+
 def leftovers(name):
-    """[left behind, directory being opened, whether that is whole again] for each copy that an interrupted open
-    of NAME was still using."""
-    path = state_file(name).with_suffix('.opening')
-    return [e for e in (json.loads(path.read_text()) if path.is_file() else []) if os.path.lexists(e[0])]
-
-
-def note_leftovers(name, entries):
-    write_whole(state_file(name).with_suffix('.opening'), json.dumps(entries))
+    """The entries of opening that are still there."""
+    return [e for e in load_state(name).get('opening', []) if os.path.lexists(e[0])]
 
 
 def refuse_moved_aside(name, folder):
@@ -293,11 +294,6 @@ def refuse_moved_aside(name, folder):
             raise Refused(f'an interrupted open moved {folder} to {path} and stopped before the new copy was in place, '
                           f'so {folder} may hold only what was written since: move back what you need, delete the '
                           f'moved copy and repeat this command')
-
-
-def looked_file(name):
-    """Holds the SHA-256 of the archive last opened elsewhere to look at or merge, until the next seal or sync."""
-    return state_file(name).with_suffix('.looked')
 
 
 def resolve_dir(name, folder, state):
@@ -693,7 +689,7 @@ def seal(name, folder=None, force=False, identity=None):
     recipients, state = recipients_of(), load_state(name)
     pushed_recipients(recipients)
     holds_a_recipient(recipients, identity)
-    folder, current = resolve_dir(name, folder, state), read_archive(name)
+    folder, current = resolve_dir(name, folder, state), archives().get(name)
     refuse_moved_aside(name, folder)
     if not folder.is_dir() or folder.is_symlink() or is_empty(folder):
         raise Refused(f'{folder}: not a directory with data in it')
@@ -701,42 +697,41 @@ def seal(name, folder=None, force=False, identity=None):
     if switching and not force:
         raise Refused(f'this computer syncs {name} with {state["dir"]}: pass --force (FORCE=1) to seal {folder} '
                       f'instead and sync with it from now on')
-    unseen = current is not None and state.get('archive') != sha256(current)
+    unseen = current is not None and state.get('blob') != current
     if unseen and switching:
         raise Refused(f'the pushed {name} archive is newer than this computer\'s: sync {state["dir"]} first, '
                       f'then switch')
     if unseen and not force:
         raise Refused(f'the pushed {name} archive is not the one this computer last opened or sealed: run sync, '
                       f'or pass --force (FORCE=1) to replace it')
-    looked = looked_file(name)
-    if unseen and looked.is_file() and looked.read_text() != sha256(current):
-        looked.unlink()
+    if unseen and state.get('looked', current) != current:
+        update_state(name, looked=None)
         raise Refused(f'the pushed {name} archive changed since you opened it: open it elsewhere again and merge '
                       f'that too, or repeat this command to replace it anyway')
     if current is not None and not force:
-        check_header(name, current, recipients)
+        check_header(name, read_archive(name), recipients)
     data, manifest = pack(folder)
     try:
         verify_tar(data)
     except Refused as error:
         raise Refused(f'{folder} cannot be sealed, as no computer could open it: {error}. Rename or move it out')
     cipher = encrypt(data, recipients)
-    blob = git('hash-object', '--stdin', data=cipher).stdout.decode().strip()
-    save_state(name, sha256(cipher), folder, manifest, pushing=blob)
-    publish({name: cipher}, f'private: seal {name}', again='sync')
-    save_state(name, sha256(cipher), folder, manifest)
+    blob = store(cipher)
+    update_state(name, pushing={'blob': blob, 'dir': str(folder), 'manifest': manifest})
+    publish({name: blob}, f'private: seal {name}', again='sync')
+    synced_with(name, folder, manifest)
     report('sealed and pushed', name, folder, cipher, manifest, recipients)
 
 
 def open_archive(name, folder=None, force=False, identity=None, adopt=False):
     if not hasattr(tarfile, 'data_filter'):
         raise Refused('this Python lacks safe tar extraction: use Python 3.12+ (or 3.10.12+, 3.11.4+)')
-    state, cipher = load_state(name), read_archive(name)
+    state, blob = load_state(name), archives().get(name)
     folder = resolve_dir(name, folder, state)
     # Opening anywhere but the synced directory is only a look; with none yet, only sync or the default adopt one
     synced = state['dir'] == str(folder) if state.get('dir') else adopt or folder == resolve_dir(name, None, {})
     refuse_committable(folder)
-    if cipher is None:
+    if blob is None:
         raise Refused(f'no {name} archive on {REMOTE}/{BRANCH}')
     local = None
     if os.path.lexists(folder) and not is_empty(folder):
@@ -748,6 +743,7 @@ def open_archive(name, folder=None, force=False, identity=None, adopt=False):
             raise Refused(f'{folder} has data this computer has not sealed '
                           f'({describe(changes) or "it is not where this computer syncs " + name}): run sync, '
                           f'or pass --force (FORCE=1) to set it aside')
+    cipher = read_archive(name)
     data = decrypt(name, cipher, identity)
     manifest = verify_tar(data)
     folder.parent.mkdir(parents=True, exist_ok=True)
@@ -755,7 +751,7 @@ def open_archive(name, folder=None, force=False, identity=None, adopt=False):
     aside, earlier = None, leftovers(name)
     previous = folder.with_name(f'{folder.name}.replaced-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}')
     try:
-        note_leftovers(name, [*earlier, *([str(p), str(folder), False] for p in (staging, previous))])
+        update_state(name, opening=[*earlier, *([str(p), str(folder), False] for p in (staging, previous))])
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
             tar.extractall(staging, filter='data')
         if manifest_of(staging / 'data') != manifest:
@@ -773,11 +769,11 @@ def open_archive(name, folder=None, force=False, identity=None, adopt=False):
                 os.rename(aside, folder)
             raise
         earlier = [[path, opened, whole or opened == str(folder)] for path, opened, whole in earlier]
-        note_leftovers(name, [*earlier, *([str(p), str(folder), True] for p in (staging, previous))])
+        update_state(name, opening=[*earlier, *([str(p), str(folder), True] for p in (staging, previous))])
     finally:
         shutil.rmtree(staging)  # holds no user files: they move only after the swap
     if synced:
-        save_state(name, sha256(cipher), folder, manifest)
+        synced_with(name, folder, manifest)
     if aside:
         reasons = []
         if force and local is not None:
@@ -801,16 +797,16 @@ def open_archive(name, folder=None, force=False, identity=None, adopt=False):
             shutil.rmtree(aside)  # it matched the archive this computer last sealed or opened, still in history
     if (folder / '.git').is_dir() and not (folder / '.git' / 'config').exists():
         (folder / '.git' / 'config').write_text(MINIMAL_CONFIG)
-    note_leftovers(name, earlier)
+    update_state(name, opening=earlier)
     report('opened', name, folder, cipher, manifest)
     if not synced:
-        write_whole(looked_file(name), sha256(cipher))
+        update_state(name, looked=blob)
         print(f'  this computer still syncs {name} with {state.get("dir") or resolve_dir(name, None, {})}')
 
 
 def assess(name, folder=None):
-    """(folder, state, cipher, local, pulled, edited) for NAME on this computer."""
-    state, cipher = load_state(name), read_archive(name)
+    """(folder, state, blob, local, pulled, edited) for NAME on this computer."""
+    state, blob = load_state(name), archives().get(name)
     folder = resolve_dir(name, folder, state)
     for path, opened, _ in leftovers(name):
         print(f'{name}: an open was interrupted (unless it is still running) and left '
@@ -819,38 +815,38 @@ def assess(name, folder=None):
                  if '.replaced-' in Path(path).name else f'an unfinished copy at {path}: delete it'))
     present = folder.is_dir() and not is_empty(folder)
     local = manifest_of(folder) if present else None
-    pulled = cipher is not None and state.get('archive') != sha256(cipher)
+    pulled = blob is not None and state.get('blob') != blob
     edited = present and content(local) != content(state.get('manifest'))
-    return folder, state, cipher, local, pulled, edited
+    return folder, state, blob, local, pulled, edited
 
 
 def sync(name, folder=None, identity=None):
-    folder, state, cipher, local, pulled, edited = assess(name, folder)
+    folder, state, blob, local, pulled, edited = assess(name, folder)
     if state.get('dir') and str(folder) != state['dir']:
         raise Refused(f'this computer syncs {name} with {state["dir"]}: sync without DIR, or switch with '
                       f'seal {name} {folder} --force')
-    if cipher is None and local is None:
+    if blob is None and local is None:
         raise Refused(f'neither a {name} archive nor data in {folder} exists')
-    if cipher is None and state:
+    if blob is None and state.get('blob'):
         raise Refused(f'the {name} archive is gone from {REMOTE}/{BRANCH}, and {folder} may be older than it was. If '
                       f'it was removed on purpose, delete {state_file(name)} to forget {name} here. If not, run make '
                       f'private-seal NAME={name} on the computer with the newest copy')
     if local is None:
         return open_archive(name, folder, identity=identity, adopt=True)
-    if cipher is None or (edited and not pulled):
+    if blob is None or (edited and not pulled):
         return seal(name, folder, identity=identity)
     if not pulled and not edited:
         print(f'{name}: up to date ({folder})')
         return
-    if pulled and not edited and state:
+    if pulled and not edited and state.get('blob'):
         return open_archive(name, folder, identity=identity, adopt=True)
-    manifest = verify_tar(decrypt(name, cipher, identity))  # first sync here, or both changed
+    manifest = verify_tar(decrypt(name, read_archive(name), identity))  # first sync here, or both changed
     if content(manifest) == content(local):
-        save_state(name, sha256(cipher), folder, manifest)
+        synced_with(name, folder, manifest)
         print(f'{name}: up to date ({folder} matches the archive)')
         return
-    if state and content(manifest) == content(state.get('manifest')):  # resealed (rekey), same content
-        save_state(name, sha256(cipher), folder, state['manifest'])
+    if state.get('blob') and content(manifest) == content(state['manifest']):  # resealed (rekey), same content
+        synced_with(name, folder, state['manifest'])
         return seal(name, folder, identity=identity)
     raise Refused(f'{name}: the archive and {folder} both changed ({describe(changed_files(manifest, local))}). '
                   f'Open the archive elsewhere (make private-open NAME={name} DIR=<new dir>), merge it into '
@@ -859,20 +855,21 @@ def sync(name, folder=None, identity=None):
 
 
 def status():
-    names = set(archives()) | {p.stem for p in state_file('x').parent.glob('*.json')}
+    known = {p.stem for p in state_file('x').parent.glob('*.json')}
+    names = set(archives()) | {name for name in known if load_state(name).get('blob')}
     if not names:
         print(f'no archives on {REMOTE}/{BRANCH}')
     refused = []
     for name in sorted(names):
         try:
-            folder, state, cipher, local, pulled, edited = assess(name)
+            folder, state, blob, local, pulled, edited = assess(name)
         except (Refused, OSError) as error:  # one directory must not hide what the others need
             refused.append(name)
             print(f'{name}: sync would refuse: {error}')
             continue
-        if cipher is None:
+        if blob is None:
             word = f'no archive on {REMOTE}/{BRANCH} any more: run sync for what to do'
-        elif not state:
+        elif not state.get('blob'):
             word = 'not opened on this computer: run sync'
         elif local is None:
             word = 'no data on this computer: run sync to open it'
@@ -880,7 +877,7 @@ def status():
             word = {(False, False): 'up to date', (True, False): 'newer archive pushed elsewhere: run sync',
                     (False, True): 'local changes: run sync to seal',
                     (True, True): 'archive and local copy both changed: run sync for details'}[pulled, edited]
-        print(f'{name}: {word} ({len(cipher or b"")} bytes; {folder})')
+        print(f'{name}: {word} ({len(read_archive(name)) if blob else 0} bytes; {folder})')
     if head():
         objects = git('rev-list', '--objects', head()).stdout.decode().split('\n')
         sizes = git('cat-file', '--batch-check=%(objectsize)', data=''.join(o.split(' ')[0] + '\n' for o in objects
@@ -893,19 +890,19 @@ def status():
 
 
 def verify(name, identity=None):
-    cipher, recipients = read_archive(name), recipients_of()
-    if cipher is None:
+    if name not in archives():
         raise Refused(f'no {name} archive on {REMOTE}/{BRANCH}')
+    cipher, recipients = read_archive(name), recipients_of()
     check_header(name, cipher, recipients)
     report('verified', name, f'{REMOTE}/{BRANCH}', cipher, verify_tar(decrypt(name, cipher, identity)),
            recipients)
 
 
 def rekey(identity=None):
-    recipients, changes, before = recipients_of(), {}, {}
+    recipients, before, changes = recipients_of(), archives(), {}
     pushed_recipients(recipients)
-    for name, blob in sorted(archives().items()):
-        cipher = git('cat-file', 'blob', blob).stdout
+    for name in sorted(before):
+        cipher = read_archive(name)
         try:
             check_header(name, cipher, recipients)
             if all(map(recipient_tag, recipients)):
@@ -915,13 +912,13 @@ def rekey(identity=None):
             pass
         data = decrypt(name, cipher, identity)
         verify_tar(data)
-        changes[name], before[name] = encrypt(data, recipients), sha256(cipher)
+        changes[name] = store(encrypt(data, recipients))
     if changes:
         publish(changes, f'private: rekey {", ".join(sorted(changes))} to {fingerprint(recipients)}')
-        for name, cipher in changes.items():
+        for name in changes:
             state = load_state(name)
-            if state.get('archive') == before[name]:
-                save_state(name, sha256(cipher), state['dir'], state['manifest'])
+            if state.get('blob') == before[name]:
+                synced_with(name, state['dir'], state['manifest'])
             print(f'{name}: resealed to {len(recipients)} keys and pushed')
     print(f'recipients fingerprint {fingerprint(recipients)}')
 
@@ -947,8 +944,8 @@ def check():
     for path, meta in tree_entries().items():
         if not (path.endswith(SUFFIX) and NAME.fullmatch(path[:-len(SUFFIX)]) and meta.split()[1] == 'blob'):
             raise Refused(f'{BRANCH}: {path}: only <name>{SUFFIX} files belong there')
-    for name, blob in archives().items():
-        check_header(name, git('cat-file', 'blob', blob).stdout, recipients)
+    for name in archives():
+        check_header(name, read_archive(name), recipients)
     print(f'private/ OK; {len(archives())} fetched archives sealed to recipients '
           f'(fingerprint {fingerprint(recipients)})')
 
