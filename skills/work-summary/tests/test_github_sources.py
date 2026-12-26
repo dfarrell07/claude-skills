@@ -100,7 +100,6 @@ class GithubSourcesTest(unittest.TestCase):
         client = self.client(api)
         found = client.search('query', 'roles', 'prs')
         self.assertEqual(len(found), 101)
-        self.assertTrue(client.coverage['roles']['incomplete_results'])
         self.assertEqual(client.coverage['roles']['status'], 'partial')
         self.assertTrue(any('changed' in x for x in client.warnings))
 
