@@ -7,7 +7,7 @@ help:
 	@echo "  unit-test     - Run offline skill tests"
 	@echo "  triage-test   - Run offline personal Jira triage tests"
 	@echo "  jira-test     - Run offline jira.sh tests"
-	@echo "  interview-test - Run offline career-advocate interview tests"
+	@echo "  interview-test - Run offline career-advocate tests"
 	@echo "  shellcheck    - Check bash scripts with shellcheck"
 	@echo "  markdownlint  - Check markdown files with markdownlint"
 	@echo "  yamllint      - Check YAML files with yamllint"
@@ -41,6 +41,7 @@ jira-test:
 
 interview-test:
 	@python3 skills/career-advocate/tests/test_interview.py
+	@PYTHONDONTWRITEBYTECODE=1 python3 skills/career-advocate/tests/test_workflow_authorship.py
 
 shellcheck:
 	@echo "Running shellcheck..."
