@@ -67,8 +67,8 @@ class Refused(Exception):
     pass
 
 
-def git(*args, data=None, ok=(0,), cwd=None):
-    result = subprocess.run(['git', '-C', str(cwd or HERE), *args], input=data, capture_output=True)
+def git(*args, data=None, ok=(0,), cwd=None, env=None):
+    result = subprocess.run(['git', '-C', str(cwd or HERE), *args], input=data, capture_output=True, env=env)
     if result.returncode not in ok:
         command = next(a for i, a in enumerate(args) if a != '-c' and (i == 0 or args[i - 1] != '-c'))
         raise Refused(f'git {command}: {result.stderr.decode(errors="replace").strip()[:300]}')
@@ -360,9 +360,14 @@ def selection(folder):
         raise Refused(f'{folder} is a git repository with {" and ".join(odd)}, which would not survive the trip')
     # Case counts even on a Mac, where git init turns that off: the disk and the copies on other computers go by it
     out = git(*SAFE_GIT, '-c', 'core.ignorecase=false', 'ls-files', '-z', '--cached', '--others',
-              '--exclude-standard', cwd=folder).stdout
+              '--exclude-standard', cwd=folder, env={**os.environ, 'LC_ALL': 'C'})
+    # git only warns about a directory or .gitignore that it cannot read, and goes on without it
+    unread = [line for line in out.stderr.decode(errors='replace').splitlines()
+              if 'could not open directory' in line or 'unable to access' in line]
+    if unread:
+        raise Refused(f'{folder}: git cannot list all of it: {describe(unread, 3)}')
     keep = set()
-    for path in os.fsdecode(out).split('\0')[:-1]:
+    for path in os.fsdecode(out.stdout).split('\0')[:-1]:
         path = composed(path.rstrip('/'))
         while path and path not in keep:
             keep.add(path)

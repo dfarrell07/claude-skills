@@ -89,6 +89,14 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         return result.stderr
 
+    def shim(self, program, script):
+        """An environment where a shell script runs before program does, which it can also call as $REAL."""
+        folder = self.tmp / 'shim'
+        folder.mkdir(exist_ok=True)
+        (folder / program).write_text(f'#!/bin/sh\nREAL={shutil.which(program)}\n{script}\nexec $REAL "$@"\n')
+        os.chmod(folder / program, 0o755)
+        return {'PATH': f'{folder}:{os.environ["PATH"]}'}
+
     def branch_files(self):
         return git('--git-dir', str(self.tmp / 'remote.git'), 'ls-tree', '--name-only', 'private-data',
                    cwd=self.tmp).split()
@@ -709,6 +717,33 @@ class Lifecycle(unittest.TestCase):
         self.ok('a', 'sync', 'demo')
         self.assertIn('opened demo', self.ok('b', 'sync', 'demo'))
         self.assertEqual((self.store['b'] / 'scan.pdf').read_text(), 'scan\n')
+
+    def test_only_what_git_cannot_read_stops_a_seal(self):
+        git('init', '-q', cwd=self.store['a'])
+        for n, (warning, stops) in enumerate((('some option is deprecated', False),
+                                              ("could not open directory 'sub/': Permission denied", True),
+                                              ("unable to access '.gitignore': Permission denied", True))):
+            with self.subTest(warning=warning):
+                (self.store['a'] / 'a.md').write_text(f'{n}\n')
+                says = self.shim('git', 'case " $* " in *" ls-files "*) [ "$LC_ALL" = C ] && '
+                                        f'echo "warning: {warning}" >&2 || echo "auf Deutsch" >&2;; esac')
+                result = self.tool('a', 'sync', 'demo', extra_env={**says, 'LC_ALL': 'de_DE.UTF-8'})
+                self.assertIn(f'git cannot list all of it: warning: {warning}' if stops else 'sealed and pushed',
+                              result.stderr if stops else result.stdout, result)
+
+    def test_a_folder_git_cannot_read_is_not_taken_for_a_deleted_one(self):
+        store = self.store['a']
+        git('init', '-q', cwd=store)
+        self.ok('a', 'sync', 'demo')
+        os.chmod(store / 'sub', 0)
+        self.addCleanup(os.chmod, store / 'sub', 0o700)
+        if os.access(store / 'sub', os.R_OK):
+            self.skipTest('root can read every folder')
+        self.assertIn("git cannot list all of it: warning: could not open directory 'sub/'",
+                      self.refused('a', 'sync', 'demo'))
+        self.assertIn('demo: sync would refuse', self.tool('a', 'status').stdout)
+        os.chmod(store / 'sub', 0o700)
+        self.assertIn('up to date', self.ok('a', 'sync', 'demo'))
 
     def test_git_config_and_hooks_never_travel(self):
         store = self.store['a']
