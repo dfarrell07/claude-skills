@@ -29,6 +29,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -290,18 +291,34 @@ def resolve_dir(name, folder, state):
 
 
 def refuse_committable(folder):
-    """Plaintext must never land where a git repository would pick it up."""
+    """Plaintext must never land where a git repository would pick it up: neither folder nor the copies that _open
+    keeps beside it."""
     try:
         folder.resolve().relative_to(HERE.parent)
         raise Refused(f'{folder} is inside this repository: open outside it')
     except ValueError:
         pass
+    folder = folder.parent.resolve() / folder.name  # git takes no path that reaches its work tree through a link
     probe = folder.parent
     while not probe.exists():
         probe = probe.parent
     top = git(*SAFE_GIT, 'rev-parse', '--show-toplevel', cwd=probe, ok=(0, 128)).stdout.decode().strip()
-    if top and git(*SAFE_GIT, 'check-ignore', '-q', str(folder), cwd=top, ok=(0, 1)).returncode:
-        raise Refused(f'{folder} is inside the git work tree {top}, which would track it: open elsewhere')
+    if not top:
+        return
+    beside = [(folder.name, ''), (f'.{folder.name}.', '*'), (f'{folder.name}.replaced-', '*')]
+    tracked = [(name, rest) for name, rest in beside if git(
+        *SAFE_GIT, 'check-ignore', '-q', str(folder.with_name(name + rest)), cwd=top, ok=(0, 1)).returncode]
+    if tracked:
+        inside = Path('/', git('rev-parse', '--show-prefix', cwd=probe).stdout.decode().rstrip('\n'),
+                      folder.parent.relative_to(probe))
+        lines = [re.sub(r'([\\*?[])', r'\\\1', str(inside / name)) + rest for name, rest in tracked]
+        what = 'it' if tracked[0] == beside[0] else 'the copies an open keeps beside it'
+        # An ignore line does nothing for files that are already in the index
+        listed = git('--literal-pathspecs', *SAFE_GIT, 'ls-files', '--', str(folder), cwd=top).stdout
+        command = ['git', '-C', top, 'rm', '-r', '--cached', str(folder)]
+        untrack = f'. Git tracks files there already: also run {shlex.join(command)}' if listed else ''
+        raise Refused(f'{folder} is inside the git work tree {top}, which would track {what}: add '
+                      f'{" and ".join(lines)} to {top}/.gitignore, or open elsewhere{untrack}')
 
 
 # Plaintext: one walk serves seal, change detection and replacing, so their file sets always agree

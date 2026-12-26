@@ -56,7 +56,10 @@ guarantees:
   you delete it. That may be the only copy of edits that were never sealed and
   of ignored files, so compare before you delete. If the new copy was not in
   place yet, nothing is sealed until you do.
-- Plaintext never opens where a git repository would track it.
+- Plaintext never opens where a git repository would track it. Inside another
+  work tree, `open` and `sync` need its `.gitignore` to cover the directory
+  and the copies they keep beside it (`.<name>.*` and `<name>.replaced-*`),
+  and name the lines to add.
 - A rejected push changes nothing, and says what to run again.
 
 ## Data directories that are git repositories

@@ -469,8 +469,52 @@ class Lifecycle(unittest.TestCase):
         other = self.tmp / 'other'
         git('init', '-q', str(other), cwd=self.tmp)
         self.assertIn('would track it', self.refused('b', 'open', 'demo', str(other / 'sub')))
-        (other / '.gitignore').write_text('sub\n')
+        self.assertEqual([p.name for p in other.iterdir()], ['.git'])
+        (other / '.gitignore').write_text('*\n')
         self.ok('b', 'open', 'demo', str(other / 'sub'))
+
+    def test_open_names_the_ignore_lines_an_enclosing_work_tree_needs(self):
+        # An open also keeps plaintext beside the directory: the unfinished copy, and the previous one set aside.
+        self.ok('a', 'sync', 'demo')
+        other = self.tmp / 'other'
+        look, ignore = other / 'my [data]' / 'demo', (other / '.gitignore').resolve()  # /var is a link on a Mac
+        git('init', '-q', str(other), cwd=self.tmp)
+        lines = [r'/my \[data]/demo', r'/my \[data]/.demo.*', r'/my \[data]/demo.replaced-*']
+        for have, what in enumerate(('it', 'the copies an open keeps beside it', 'the copies an open keeps beside it')):
+            ignore.write_text('\n'.join(lines[:have]) + '\n')
+            message = self.refused('b', 'open', 'demo', str(look))
+            self.assertIn(f'would track {what}: add {" and ".join(lines[have:])} to {ignore}, or open', message)
+            self.assertFalse(look.parent.exists())
+        ignore.write_text('\n'.join(lines) + '\n')
+        self.ok('b', 'open', 'demo', str(look))
+        (look / 'a.md').write_text('mine\n')
+        self.ok('b', 'open', 'demo', str(look), '--force')
+        self.assertEqual(len([p for p in look.parent.iterdir() if '.replaced-' in p.name]), 1)
+        self.assertEqual(git('status', '--porcelain', cwd=other), '?? .gitignore\n')
+
+    def test_open_reaches_an_enclosing_work_tree_through_a_link(self):
+        self.ok('a', 'sync', 'demo')
+        other, link = self.tmp / 'other', self.tmp / 'link'
+        git('init', '-q', str(other), cwd=self.tmp)
+        (other / 'share').mkdir()
+        link.symlink_to(other / 'share')
+        self.assertIn('would track it: add /share/demo', self.refused('b', 'open', 'demo', str(link / 'demo')))
+        (other / '.gitignore').write_text('/share/\n')
+        self.ok('b', 'open', 'demo', str(link / 'demo'))
+
+    def test_open_says_how_to_untrack_files_an_enclosing_work_tree_already_has(self):
+        self.ok('a', 'sync', 'demo')
+        other = (self.tmp / 'other').resolve()
+        look = other / 'demo'
+        git('init', '-q', str(other), cwd=self.tmp)
+        look.mkdir()
+        (look / 'a.md').write_text('old\n')
+        git('add', '.', cwd=other)
+        (other / '.gitignore').write_text('*\n')
+        message = self.refused('b', 'open', 'demo', str(look), '--force')
+        self.assertIn(f'run git -C {other} rm -r --cached {look}', message)
+        git('rm', '-rq', '--cached', str(look), cwd=other)
+        self.ok('b', 'open', 'demo', str(look), '--force')
 
     def test_first_sync_conflict_recipe_keeps_the_merge(self):
         self.ok('a', 'sync', 'demo')
