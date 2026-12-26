@@ -163,7 +163,6 @@ SHARED_5H_SPARE_USED = knob("SHARED_5H_SPARE_USED", 60, 0, 95,
 SHARED_BASE, SHARED_TOP = 25, 90  # percent of the week: a personal share open from the start, and the line's end
 SHARED_MARGIN = knob("SHARED_MARGIN", 10, 0, 50,
     "points above the pacing line that personal content may still run on a shared account")  # points above the line that personal content may still run, "ok" rather than "spare"
-WINDOW_WEEK_PCT = 15  # percent of the week one whole 5h window can spend: the most any window can add
 # Lapse: in the last SHARED_LAPSE_HOURS before a shared account's week resets, what is left lapses whoever it belongs to,
 # so the caps above (the line, the owner-active test) stop: any content may use each 5h window down to
 # SHARED_LAPSE_KEEP_5H percent left, and the account is picked first. delegate-cli then lets the run use the best model.

@@ -423,7 +423,7 @@ def loud_idle(x, j, judged, live):
     return bool(longer) and any(w["state"] == "under" for w in longer)
 
 
-def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None, routes=None):
+def attention(accounts, unauth, judged, now, b=None, banked=None, routes=None):
     """(target, text) that need action: a login, a failed reading, quota that will lapse. routes: the decision's accounts, so
     that quota no run will spend now is said to be that."""
     out = [(x["target"], f"needs a login: {x['verdict']}") for x in unauth]

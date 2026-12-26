@@ -313,7 +313,6 @@ def tier_chain(target, tier, fallbacks=(), now=None):
     (another person's, in a scheduled call); a list with no recognised model names gives [], and delegate.sh then uses
     its static list."""
     now = now or time.time()
-    tool, account = target.split(":", 1)
     if not budget.available(target):
         return []  # another person's account: never for a timer's call
     if tier not in TIERS:

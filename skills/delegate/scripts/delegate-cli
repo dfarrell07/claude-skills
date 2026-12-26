@@ -1715,12 +1715,6 @@ def subagent_steer(hook, now):
     return ("note", None, hot) if hot else None
 
 
-def subagent_gate(hook, now):
-    """-> why a built-in subagent call is refused, or None (kept for callers of 0.18; see subagent_steer)."""
-    got = subagent_steer(hook, now)
-    return got[2] if got and got[0] == "deny" else None
-
-
 def cmd_subagent_gate():
     """For a PreToolUse hook on Agent: reads the hook's JSON on stdin and prints the steer's decision, or nothing.
     Never approves a call (no permissionDecision but deny), so the session's permission rules still apply. Never
@@ -2548,11 +2542,9 @@ def cmd_tokens(argv):
     print(f"{profile} machine  {now:%Y-%m-%dT%H:%MZ}")
     if summary:
         print(summary)
-    usable = 0
     for x in accounts:
         target = x["target"]
         verdict = x["verdict"]
-        usable += verdict in ("ok", "spare", "surge", "hold", "metered", "stale")  # stale: a run re-reads it first
         model = x.get("model") or "unknown"
         age = "unknown" if x["age"] is None else f"{int(x['age'])}s ago"
         tags = [f"model {model}"]
