@@ -1645,6 +1645,19 @@ class Scenes(World):
                 self.assertEqual("when delegate has no target" in self.lines()[2], said)
                 self.assertEqual(self.decision()["targets"], ["codex:work"] if content == "internal" else [])
 
+    def test_a_baseline_pick_leaves_a_work_account_alone_until_its_next_run_is_due(self):
+        for others, want in ((("codex:personal",), "codex:personal"), ((), "codex:work")):  # with nobody else it still runs
+            with self.subTest(others):
+                self.new()
+                self.only("codex:work", *others)
+                self.read("codex:work", METERED["codex:work"])
+                self.read("codex:personal", usage("codex:personal", (90, HOUR), (20 if others else 0, 5 * DAY)))
+                self.work_budget(60, last_run_ago=60)  # closer to its line than codex:personal
+                with self.machine():
+                    self.assertGreater(b.hold_gap("codex:work", datetime.now(timezone.utc)), 0)
+                    got = json.loads(self.said(cli.cmd_pick, ["--kind", "review", "--json", "--baseline"]))
+                self.assertEqual((got["target"], got["baseline"]), (want, True))
+
     def test_a_named_account_the_mac_box_shuts_out_is_refused(self):
         self.only("agy:personal")
         self.platform = "darwin"
