@@ -34,7 +34,9 @@ protection of other people's accounts and of the caller's own scarce week, below
   run starts on a nearly whole window. Its runs are Sonnet (Codex: the balanced model) at medium effort at most
   (ignoring `DELEGATE_MODEL`), at most 15 minutes and $1. Each of another person's accounts runs read-only (never
   `--write`), one run at a time, re-read just before it starts (a reading a run took under 30 seconds earlier is
-  used again, so a pick and its run make one request, not two). Any failed read blocks it.
+  used again, so a pick and its run make one request, not two). Any failed read blocks it. Usage on a shared account cannot be
+  attributed, so these rules use totals and fixed numbers. Rejected: a polling watchdog (each poll is a request on the owner's
+  account; the money and time caps bound a run instead) and a reserve projected from the owner's observed rate.
 - **A week that lapses**: from 36 hours before the shared account's week resets, what is left is lost whoever it belongs
   to, so the caps below stop. Any run of an eligible class (open or personal) may use each 5h window down to 5% left
   (the owner's own use counts too), the owner-active test no longer applies, the account is picked first (`spare`, reason `shared lapse`),
