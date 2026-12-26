@@ -97,13 +97,7 @@ class Tokens(unittest.TestCase):
     def output(self, *args):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            cli.cmd_tokens(list(args) if "--json" in args else ["--verbose", *args])
-        return out.getvalue()
-
-    def compact(self):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            cli.cmd_tokens([])
+            cli.cmd_tokens(list(args))
         return out.getvalue()
 
     def test_default_view_flags_under_use_not_near_limits_and_fits_100_columns(self):
@@ -111,7 +105,7 @@ class Tokens(unittest.TestCase):
         low = b.Pool("Gemini 5h", 5, b.H5, now + timedelta(hours=1))  # 95% used inside its window: the budget at work
         behind = b.Pool("week", 98, b.WEEK, now + timedelta(days=2))  # 2% used, target 71%: quota that will lapse
         self.rs = [dict(row("claude:personal"), pools=[behind]), dict(row("codex:personal"), pools=[low, behind])]
-        out = self.compact()
+        out = self.output()
         self.assertNotIn("\033", out)  # not a TTY
         self.assertTrue(all(len(ln) <= 100 for ln in out.splitlines()))
         self.assertIn("NEEDS ACTION", out)
@@ -132,9 +126,9 @@ class Tokens(unittest.TestCase):
         got = json.loads(self.output("--json"))["accounts"]
         self.assertEqual([x["target"] for x in got], want)
         self.assertEqual([round(x["pools"][0]["left"]) for x in got], [left[t] for t in want])
-        for out in (self.output(), self.compact()):
-            heads = [ln.split()[0] for ln in out.splitlines() if ln.split() and ln.split()[0] in want]
-            self.assertEqual([h for h in heads if h in want][:len(want)], want, out)
+        out = self.output()
+        heads = [ln.split()[0] for ln in out.splitlines() if ln.split() and ln.split()[0] in want]
+        self.assertEqual(heads[:len(want)], want, out)
         self.assertEqual(sorted(want, key=b.harness_key), want)
 
     def test_logged_out_accounts_keep_the_same_grouping(self):
@@ -173,7 +167,7 @@ class Tokens(unittest.TestCase):
         week = b.Pool("7d", 42, b.WEEK, now + timedelta(hours=1, minutes=21))
         day = b.Pool("1d", 0, b.DAY, now + timedelta(hours=19))
         self.rs = [dict(row("codex:personal", "blocked"), pools=[day, week], why="1d 0% <= 10% floor")]
-        out = self.compact()
+        out = self.output()
         self.assertNotIn("will lapse", out)
         self.assertNotIn("NEEDS ACTION", out)
         j = {j["pool"].name: j for j in render.judge_account(self.rs[0], b, now)}
@@ -185,7 +179,7 @@ class Tokens(unittest.TestCase):
         day.reset, day.left = now + timedelta(hours=19), 60
         self.assertEqual({j["pool"].name: j for j in render.judge_account(self.rs[0], b, now)}["7d"]["state"], "under")
 
-    def test_capped_week_edge_cases_and_the_verbose_summary_agree(self):
+    def test_capped_week_edge_cases(self):
         now = datetime.now(timezone.utc)
         day = b.Pool("1d", 0, b.DAY, now + timedelta(hours=19))
         # a week with no reset time beside a spent day window: "unknown", never a crash
@@ -209,18 +203,13 @@ class Tokens(unittest.TestCase):
         # a surge lowers the 5h floor: a window above that is still spendable, so the week is not capped
         c5.left = b.SURGE_KEEP_5H + 1  # below the 10% floor but above what a surge keeps back
         self.assertFalse(render.spend_blocked(cw, [c5, cw], now, b))
-        # an on-plan week keeps its place in the --verbose summary even when a short window is spent
-        onplan = b.Pool("7d", 1, b.WEEK, now + timedelta(hours=1))
-        self.assertIn("1 on plan", cli.plan_summary([dict(row("codex:personal"), pools=[day, onplan])], now))
         # advice: a week that is only capped is not "behind"
         adv = cli.account_advice(dict(row("codex:personal"), pools=[day, b.Pool("7d", 42, b.WEEK, now + timedelta(hours=1))]), now)
         self.assertEqual(adv.get("urgency", 0), 0)
-        # --verbose says the same as the default view: capped, not "lapses unless used"
+        # the same week is capped beside a spent day window and lapses without one
         wk = b.Pool("7d", 42, b.WEEK, now + timedelta(hours=1))
-        self.assertIn("capped", cli.plan_note(b.plan(wk, now), True))
-        self.assertIn("lapses unless used", cli.plan_note(b.plan(wk, now), False))
-        self.assertEqual(cli.plan_summary([dict(row("codex:personal"), pools=[day, wk])], now).count("lapsing unless used"), 0)
-        self.assertEqual(cli.plan_summary([dict(row("codex:personal"), pools=[wk])], now).count("lapsing unless used"), 1)
+        for pools, state in (([day, wk], "capped"), ([wk], "under")):
+            self.assertEqual({j["pool"].name: j for j in render.judge_account(dict(row("codex:personal"), pools=pools), b, now)}["7d"]["state"], state)
 
     def test_only_behind_on_a_long_window_is_styled_to_be_noticed(self):
         now = datetime.now(timezone.utc)
@@ -482,31 +471,24 @@ class Tokens(unittest.TestCase):
         self.assertFalse(render.want_color(T(), {"NO_COLOR": "1"}))
         self.assertFalse(render.want_color(io.StringIO(), {}))
 
-    def test_the_plan_for_each_week_and_a_summary_line(self):
+    def test_the_plan_for_each_week(self):
         now = datetime.now(timezone.utc)
         early = b.Pool("week", 98, b.WEEK, now + timedelta(days=2))  # 2% used with two days to go: far behind
         on = b.Pool("week", 100 - round(b.total_line(0.5)), b.WEEK, now + b.WEEK / 2)
         self.rs = [dict(row("claude:personal"), pools=[early]), dict(row("codex:personal"), pools=[on])]
         out = self.output()
-        self.assertIn("Weeks: 1 on plan, 0 ahead of it, 1 under-used and lapsing unless used (claude:personal).", out)
-        self.assertIn("under-used, lapses unless used (49%/day finishes it)", out)
-        self.assertIn("50% used, plan 50%: on plan\n", out)
+        self.assertIn("69 behind", out)
+        self.assertIn("on target", out)
         data = json.loads(self.output("--json"))
         self.assertEqual([[pl["state"] for pl in a["plan"]] for a in data["accounts"]], [["behind"], ["on"]])
 
-    def test_a_metered_row_on_pace_shows_its_recorded_figure_and_no_weeks_line_without_weeks(self):
+    def test_a_metered_row_on_pace_shows_its_recorded_figure(self):
         self.rs = [row("codex:work", "metered", None, "budget 20% used as of 12-10, resets in 19d (recorded figure)")]
-        out = self.output()
-        self.assertIn("budget 20% used as of 12-10", out)
-        self.assertNotIn("no figure recorded", out)
-        self.assertNotIn("Weeks:", out)
+        self.assertIn("20% used as of 12-10", " ".join(self.output().split()))
 
-    def test_a_recorded_month_is_shown_and_a_missing_one_says_how_to_record_it(self):
-        self.rs = [row("codex:work", "hold", 0.5, "budget 75% used as of 12-10, resets in 19d (recorded figure): behind pace"),
-                   row("claude:work", "metered", None, "metered")]
-        out = self.output()
-        self.assertIn("budget 75% used as of 12-10", out)
-        self.assertIn("no figure recorded (`delegate used claude:work N%`)", out)
+    def test_a_recorded_month_is_shown(self):
+        self.rs = [row("codex:work", "hold", 0.5, "budget 75% used as of 12-10, resets in 19d (recorded figure): behind pace")]
+        self.assertIn("75% used as of 12-10", " ".join(self.output().split()))
 
     def test_every_account_that_exists_here_is_listed_whatever_the_machine(self):
         for profile in ("work", "personal"):
@@ -517,23 +499,22 @@ class Tokens(unittest.TestCase):
                 self.assertIn(t, out, f"{profile} machine")
             self.assertEqual(set(self.read_targets), set(b.TARGETS))
 
-    def test_logged_out_target_only_appears_in_warning_with_instruction(self):
+    def test_logged_out_target_only_appears_in_needs_action_with_instruction(self):
         self.rs = [row("codex:work", "logged out: run `codex login`"), row("claude:work")]
         out = self.output()
-        table, warning = out.split("WARNING:", 1)
-        self.assertNotIn("codex:work", table)
-        self.assertIn("codex:work  logged out: run `codex login`", warning)
+        self.assertNotIn("codex:work  ", out)  # no account block for it
+        self.assertIn("codex:work: needs a login: logged out: run `codex login`", out)
 
-    def test_windows_are_shortest_first_and_show_percent_left(self):
+    def test_windows_are_shortest_first_and_show_the_percent_used(self):
         x = row("claude:personal")
         now = datetime.now(timezone.utc)
         x["pools"] = [b.Pool("week", 60, timedelta(days=7), now + timedelta(days=3)),
                       b.Pool("5h", 35, timedelta(hours=5), now + timedelta(hours=2))]
         self.rs = [x]
         out = self.output()
-        self.assertLess(out.index("5h "), out.index("week "))
-        self.assertIn("35% left", out)
-        self.assertIn("60% left", out)
+        self.assertLess(out.index("5-hour "), out.index("week "))
+        self.assertIn("used 65%", out)
+        self.assertIn("used 40%", out)
 
     def test_metered_line_says_billed_per_token_without_windows(self):
         self.rs = [row("codex:work", "metered", why="no quota: org")]
@@ -587,7 +568,7 @@ class Tokens(unittest.TestCase):
         self.rs = [row("claude:personal"), row("agy:personal2", "error: agy did not answer in time"),
                    row("codex:personal", "error: codex login status: TimeoutExpired"),
                    row("agy:personal", "error: no usage figures (garbled)")]
-        out = self.compact()
+        out = self.output()
         action = out.split("NEEDS ACTION")[1].split("\n\n")[0]
         self.assertNotIn("agy:personal2", action)
         self.assertNotIn("codex:personal", action)
@@ -599,7 +580,7 @@ class Tokens(unittest.TestCase):
         now = datetime.now(timezone.utc)
         fresh = b.Pool("Gemini week", 100, b.WEEK, now + b.WEEK)  # agy leaves the reset blank: the clock starts at first use
         self.rs = [row("claude:personal"), dict(row("agy:personal2"), pools=[fresh])]
-        out = self.compact()
+        out = self.output()
         line = next(ln for ln in out.splitlines() if "not started" in ln)
         self.assertNotIn("target", line)
         self.assertIn("used 0%", line)
@@ -709,7 +690,7 @@ class Tokens(unittest.TestCase):
                    dict(row("claude:work", "ok"), pools=[])]
         with unittest.mock.patch.object(b, "machine_facts", lambda: {"profile": "personal"}), \
                 unittest.mock.patch.object(b, "machine_profile", lambda: "personal"):
-            out = self.compact()
+            out = self.output()
         self.assertNotIn("codex:work", out)
         self.assertIn("claude:work", out)  # logged in: shown whatever the machine
         self.assertIn('tk feedback "what you saw"', out)  # how to report a view that looks wrong
@@ -730,8 +711,7 @@ class Tokens(unittest.TestCase):
         with unittest.mock.patch.object(b, "machine_facts", lambda: {"profile": "personal", "personal2_accounts": ["claude"]}):
             out = self.output()  # whatever this machine's own machine.json lists
         self.assertNotIn("agy:personal2", out)
-        self.assertIn("claude:personal2  logged out", out.split("WARNING:", 1)[1])
-        self.assertIn("Accounts expected on this machine: 1", out)
+        self.assertIn("claude:personal2: needs a login: logged out", out)
 
     def test_each_agy_target_shows_its_own_pools_in_text_and_json(self):
         now = datetime.now(timezone.utc)
@@ -739,8 +719,8 @@ class Tokens(unittest.TestCase):
                  b.Pool("Claude/GPT week", 20, timedelta(days=7), now + timedelta(days=4))]
         self.rs = [dict(row("agy:personal"), pools=pools), dict(row("agy-claude:personal"), pools=pools)]
         out = self.output()
-        self.assertEqual(out.count("Gemini week"), 1)
-        self.assertEqual(out.count("Claude/GPT week"), 1)
+        self.assertEqual(out.count("used 60%"), 1)  # the Gemini week, only on agy:personal
+        self.assertEqual(out.count("used 80%"), 1)  # the Claude/GPT week, only on agy-claude:personal
         data = json.loads(self.output("--json"))
         self.assertEqual({x["target"]: [p["name"] for p in x["pools"]] for x in data["accounts"]},
                          {"agy:personal": ["Gemini week"], "agy-claude:personal": ["Claude/GPT week"]})
@@ -751,13 +731,13 @@ class Tokens(unittest.TestCase):
         x["pools"] = [b.Pool("week", 60, timedelta(days=7), now + timedelta(days=3)),
                       b.Pool("opus 5h", 50, timedelta(hours=5), now + timedelta(hours=2), "opus")]
         self.rs = [x]
-        self.assertIn("session 5h             not reported", self.output())
+        self.assertIn("not reported now", self.output())
         x["pools"].append(b.Pool("session 5h", 40, timedelta(hours=5), now + timedelta(hours=2)))
         self.assertNotIn("not reported", self.output())
 
     def test_tokens_says_what_run_does_for_a_busy_account_and_never_probes(self):
         """Today's contradiction: another session's run held both shared accounts, `tokens` said they were available and
-        `run` refused. Now each account's line is the decision `run` takes, in the compact, verbose and JSON views."""
+        `run` refused. Now each account's line is the decision `run` takes, in the compact and JSON views."""
         self.profile = "personal"
         self.rs = [row("claude:personal"), row("claude:personal2", "ok"), row("agy:personal2", "ok"),
                    row("codex:personal", "blocked", why="1d 0% <= 10% floor")]
@@ -768,28 +748,26 @@ class Tokens(unittest.TestCase):
         asked = []
         orig = b.rows
         b.rows = lambda targets, now, *a, **k: asked.append(k.get("probe_shared")) or orig(targets, now, *a, **k)
-        compact = self.compact()
+        compact = self.output()
         self.assertIn("BUSY", compact)
-        self.assertIn("delegate on claude:personal2: busy: busy with another delegated run", self.output())
-        for view in (compact, self.output()):
-            flat = " ".join(view.split())  # the summary wraps wherever the width falls
-            self.assertIn("busy with another delegated run", view)
-            self.assertIn("For a default review run delegate would refuse", flat)
-            self.assertIn("busy: ", flat)
-            self.assertNotIn("Usable now", view)
+        flat = " ".join(compact.split())  # the summary wraps wherever the width falls
+        self.assertIn("busy with another delegated run", flat)
+        self.assertIn("For a default review run delegate would refuse", flat)
+        self.assertIn("busy: ", flat)
+        self.assertNotIn("Usable now", compact)
         data = json.loads(self.output("--json"))["delegate"]
         self.assertEqual(data["accounts"]["claude:personal2"]["state"], "busy")
         self.assertEqual(data["targets"], [])
         self.assertFalse(any(asked), "the view reads the last reading only: no request on an owner's account")
         cli.slot_held = lambda t, k=0: False  # the runs end: the same view now says a run starts
-        self.assertIn("For a default review run delegate would start on:", self.compact())
+        self.assertIn("For a default review run delegate would start on:", self.output())
 
     def test_stale_shared_reading_counts_as_usable(self):
         self.profile = "personal"
         self.rs = [row("claude:personal2", "stale"), row("claude:personal", "blocked")]
         out = self.output()
-        self.assertIn("For a default review run delegate would start on: claude:personal2", out)
-        self.assertIn("delegate on claude:personal2: ok", out)
+        self.assertIn("For a default review run delegate would start on: claude:personal2", " ".join(out.split()))
+        self.assertEqual(json.loads(self.output("--json"))["delegate"]["accounts"]["claude:personal2"]["state"], "ok")
 
 
 class Feedback(unittest.TestCase):

@@ -4,7 +4,7 @@ The goal is to USE the quota, so each window is drawn by its distance from the e
 near it is good, ahead of it is neutral (running an account down early is often the plan; at most a note says when it
 would empty) and only behind it, with quota left to lapse, calls for action. The target is
 budget.py's own line (total_line of week_x) and its PLAN_BAND; nothing here changes a pacing number, it only draws them.
-`--verbose` keeps the long listing and `--json` is unchanged.
+`--json` is unchanged.
 """
 import os
 import re

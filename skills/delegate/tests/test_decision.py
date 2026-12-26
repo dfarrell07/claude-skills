@@ -293,7 +293,6 @@ class World(unittest.TestCase):
                 self.collected = []
                 text = self.said(fn)
                 got = json.loads(self.said(fn, "--json"))["delegate"]
-                more = [self.said(fn, "-v")] if name == "tokens" else []
                 self.collected = None
                 code, targets, out, _ = self.run_it()
                 if code == 0:
@@ -306,8 +305,7 @@ class World(unittest.TestCase):
             if not (got["unconfirmed"] and self.truth):
                 self.assertEqual((code == 0, targets), (bool(got["targets"]), got["targets"]), where)
             self.assertLessEqual(self.changed(d, got), set(d["unconfirmed"]), where)
-            for x in [text] + more:
-                self.assertIn(self.norm(got["summary"]).translate(SPACES), self.norm(x).translate(SPACES), where)
+            self.assertIn(self.norm(got["summary"]).translate(SPACES), self.norm(text).translate(SPACES), where)
             for t in re.findall(r"SURGE on (.*?): its week", text):
                 self.assertLessEqual(set(t.split(", ")), {t for t, x in got["accounts"].items() if x["state"] == "ok"}, where)
 
@@ -838,7 +836,6 @@ class Scenes(World):
                 got = json.loads(self.said(fn, args))["delegate"]
                 self.assertEqual(({t: x["state"] for t, x in got["accounts"].items()}, got["targets"], got["summary"]),
                                  ({t: x["state"] for t, x in d["accounts"].items()}, d["targets"], d["summary"]))
-            self.assertIn(d["summary"], self.said(cli.cmd_tokens, ["-v"]))
             text = " ".join(self.said(cli.cmd_tokens, []).split())
         self.assertRegex(text, r"claude:personal2 .*?delegate: BUSY, cannot take a run now: busy")
         self.assertRegex(text, r"codex:personal .*?delegate: can take a run now: room")
