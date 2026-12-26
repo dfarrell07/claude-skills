@@ -369,6 +369,32 @@ def assess(pools, now, orchestrator=False, floor=None, surging=False):
     return ("hold" if r is not None and r < hold and not surging else "ok"), r, name  # a surge: the week lapses
 
 
+@dataclass(frozen=True)
+class Lapse:
+    """What a lapse reason rests on, so that nothing parses it back out of the sentence. `left_5h`: percent of the 5h window
+    left (None: no figure, the reason only says the account may not be used); `via_reset`: the lapse is a declared usage reset's
+    expiry, not the week's; `expiry`: when that reset expires, as judged."""
+    left_5h: int | None = None
+    via_reset: bool = False
+    expiry: datetime | None = None
+
+
+class Why(str):
+    """A reason, carrying its `lapse` (a Lapse) when it is a shared account's lapse reason; other reasons are plain text.
+    Any string operation on it (strip, slice, f-string) gives a plain str: ask lapse_of before changing the text."""
+    lapse = None
+
+    def __new__(cls, text, lapse=None):
+        self = super().__new__(cls, text)
+        self.lapse = lapse
+        return self
+
+
+def lapse_of(why):
+    """-> the Lapse a reason carries, or None (a plain string has none)."""
+    return getattr(why, "lapse", None)
+
+
 RESET_KEEP_WEEK = knob("RESET_KEEP_WEEK", 40, 20, 100,
     "another person's account: a declared reset opens a lapse only above this percent of week left")
 
@@ -393,17 +419,17 @@ def shared_assess(pools, now, reset_lapse=None, reset_extra=0.0):
     if (week_lapses or reset_open) and acct.left > 0:  # this week lapses (or a reset expires): use it, keep a margin
         for p in pools:
             if is_short(p, pools) and (p.reset is None or p.left < SHARED_LAPSE_KEEP_5H):
-                return "blocked", None, f"shared lapse: {p.name} {100 - p.left:.0f}% used, keeping {SHARED_LAPSE_KEEP_5H}% left"
+                return "blocked", None, Why(f"shared lapse: {p.name} {100 - p.left:.0f}% used, keeping {SHARED_LAPSE_KEEP_5H}% left", Lapse())
         for w in [*opus, *(w for w in weeks if w.model is not None)]:  # a model's own week that does not lapse keeps its caps
             if w.reset is None and w.left <= 0:
-                return "blocked", None, f"shared lapse: {w.name} empty, no reset time reported"
+                return "blocked", None, Why(f"shared lapse: {w.name} empty, no reset time reported", Lapse())
             if w.reset is not None and w.reset - now > timedelta(hours=SHARED_LAPSE_HOURS) and (
                     (w.model == "opus" and week_lapses) or 100 - w.left > min(max(total_line(week_x(w, now), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)):
-                return "blocked", None, f"shared lapse: {w.name} does not lapse and is {100 - w.left:.0f}% used"
+                return "blocked", None, Why(f"shared lapse: {w.name} does not lapse and is {100 - w.left:.0f}% used", Lapse())
         left_5h = min((p.left for p in pools if is_short(p, pools)), default=100)  # no open window: all of it
         what = (f"resets in {until(acct.reset, now)}" if week_lapses else f"a usage reset expires in {until(reset_lapse, now)}")
-        return "spare", pace(acct, now), (f"shared lapse: {acct.name} {100 - acct.left:.0f}% used, {what}: use each 5h window "
-                                         f"down to {SHARED_LAPSE_KEEP_5H}% left [5h left {left_5h:.0f}%]")
+        return "spare", pace(acct, now), Why(f"shared lapse: {acct.name} {100 - acct.left:.0f}% used, {what}: use each 5h window "
+                                             f"down to {SHARED_LAPSE_KEEP_5H}% left", Lapse(round(left_5h), not week_lapses, reset_lapse))
     def passed(w):  # how far into its own window
         return week_x(w, now)
 
@@ -1419,9 +1445,6 @@ def read_feed(path, now):
     return {"spent": spent, "budget": budget, "split": split, "at": at, "reset": reset}
 
 
-JUDGED = threading.local()  # .reset_lapse: the declared reset's expiry this thread's last judge() of such an account used
-
-
 def reset_lapse(target, now):
     """When a declared usage reset of another person's account expires soon (resets.py), else None; never fails."""
     try:
@@ -1467,8 +1490,7 @@ def judge_reading(target, pools, now, own=None, learned=None):
     if not mine and t.tool == "agy":  # judged only by those pools: none read, no run
         return f"no {'Claude/GPT' if t.family == 'claude' else 'Gemini'} pool reported", None, ""
     if t.shared or t.other:  # another person's account: owner first, whatever the tool; it never surges
-        JUDGED.reset_lapse = reset_lapse(target, now)
-        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, JUDGED.reset_lapse, reset_extra(target, now))
+        verdict, r, why = shared_assess(pools if t.tool == "claude" else mine, now, reset_lapse(target, now), reset_extra(target, now))
         if verdict != "blocked" and target == own:  # the caller runs on the shared account: stricter rule wins
             verdict, r, why2 = assess(mine, now, orchestrator=True)
             why = why2 if verdict != "ok" else why

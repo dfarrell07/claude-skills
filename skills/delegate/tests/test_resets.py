@@ -334,7 +334,7 @@ class Lapse(unittest.TestCase):
         self.assertEqual(verdict, "spare")
         self.assertTrue(why.startswith("shared lapse"), why)
         self.assertIn("usage reset expires in", why)
-        self.assertIn("[5h left 60%]", why)
+        self.assertEqual(b.lapse_of(why), b.Lapse(60, True, NOW + timedelta(hours=30)))
         low = [b.Pool("session 5h", 4, b.H5, NOW + timedelta(hours=3)), b.Pool("week", 70, b.WEEK, week)]
         self.assertEqual(b.shared_assess(low, NOW, reset_lapse=NOW + timedelta(hours=30))[0], "blocked")  # the margin holds
 

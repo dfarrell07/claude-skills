@@ -64,6 +64,11 @@ def b_render(rs, now, width):
     return render.render(rs, [], now, 'test', 'claude:personal', b, width=width)
 
 
+def lapse_why(text, left=None, expiry=None):
+    """A shared account's lapse reason as judge() makes it: the sentence and the Lapse facts behind it."""
+    return b.Why(text, b.Lapse(left, "a usage reset expires in" in text, expiry))
+
+
 class Tokens(unittest.TestCase):
     def setUp(self):
         self.saved = b.rows, b.caller, b.machine_profile, b.with_models
@@ -299,7 +304,7 @@ class Tokens(unittest.TestCase):
             ("blocked", "shared: a weekly window is about to reset", ["about to reset", "next week's quota"]),
             ("blocked", "shared lapse: 5h 90% used, keeping 20% left", ["5-hour window is 90% used", "keeps 20% for the owner"]),
             ("blocked", "shared lapse: week does not lapse and is 60% used", ["does not run out soon", "left for the owner"]),
-            ("spare", "shared lapse: week 10% used, resets in 8h: use each 5h window down to 30% left [5h left 80%]", ["Use it", "resets in 8h", "5-hour window down to 30% left"]),
+            ("spare", lapse_why("shared lapse: week 10% used, resets in 8h: use each 5h window down to 30% left", 80), ["Use it", "resets in 8h", "5-hour window down to 30% left"]),
             ("blocked", "shared: owner active (5h 70% used), rolls over in 2h", ["its owner is using it", "5-hour window is 70% used", "refills"]),
             ("blocked", "shared: week 44% used > 33% share so far", ["weekly window is 44% used", "past the 33% share"]),
             ("ok", "shared: week 10% used of a 33% share so far", ["Available", "inside the 33% share"]),
@@ -1493,16 +1498,16 @@ class Pick(unittest.TestCase):
         mine.close()
 
     def test_a_lapse_allows_more_runs_while_its_5h_window_has_room(self):
-        lapse = lambda left: f"shared lapse: week 20% used, resets in 20h: use each 5h window down to 5% left [5h left {left}%]"
+        lapse = lambda left: lapse_why("shared lapse: week 20% used, resets in 20h: use each 5h window down to 5% left", left)
         self.assertEqual([cli.slots_allowed(lapse(x)) for x in (4, 19, 20, 34, 35, 90)], [1, 1, 2, 2, 3, 3])
         self.assertEqual(cli.slots_allowed("shared: owner active (5h 70% used)"), 1)
-        self.assertEqual(cli.slots_allowed("shared lapse: 5h 96% used, keeping 5% left"), 1)  # no figure: one run
+        self.assertEqual(cli.slots_allowed(lapse_why("shared lapse: 5h 96% used, keeping 5% left")), 1)  # no figure: one run
 
     def test_a_busy_lapsing_account_has_a_slot_for_each_run_its_window_allows(self):
         for held, left, busy in ((1, 90, False), (2, 90, False), (3, 90, True), (1, 20, False), (2, 20, True),
                                  (1, 10, True)):
             cli.slot_held = lambda t, k=0, held=held: k < held
-            why = f"shared lapse: x [5h left {left}%]"
+            why = lapse_why("shared lapse: x", left)
             cli.shared_ok = lambda t, now, *a, **k: (True, why)
             self.assertEqual(cli.slots_busy("claude:personal2", NOW), busy, (held, left))
         cli.slot_held = lambda t, k=0: k == 0  # not a lapse: one at a time
@@ -2985,7 +2990,7 @@ class Advice(unittest.TestCase):
     def lapse_advice(self, log_lines, held=0):
         """advice for a shared account in a lapse with a fresh window, given runs.jsonl lines and the slots held."""
         pools = [b.Pool("session 5h", 98, b.H5, NOW + timedelta(hours=4)), b.Pool("week", 100, b.WEEK, NOW + timedelta(days=5))]
-        why = "shared lapse: week 0% used: use each 5h window down to 5% left [5h left 98%]"
+        why = lapse_why("shared lapse: week 0% used: use each 5h window down to 5% left", 98)
         path = os.path.join(tempfile.mkdtemp(), "runs.jsonl")
         self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
         with open(path, "w") as f:
@@ -3010,7 +3015,7 @@ class Advice(unittest.TestCase):
     def test_a_lapse_with_no_room_for_a_run_is_not_called_unattended(self):
         """At 6% of the 5h window left a run would be refused (the owner's margin), so there is nothing to start."""
         pools = [b.Pool("session 5h", 6, b.H5, NOW + timedelta(hours=4)), b.Pool("week", 100, b.WEEK, NOW + timedelta(days=5))]
-        why = "shared lapse: week 0% used: use each 5h window down to 5% left [5h left 6%]"
+        why = lapse_why("shared lapse: week 0% used: use each 5h window down to 5% left", 6)
         with unittest.mock.patch.object(cli, "LOG", os.devnull), unittest.mock.patch.object(cli, "held_slots", return_value=0), \
                 unittest.mock.patch.object(cli, "committed_burn", return_value=0.0):
             a = cli.account_advice({**row("claude:personal2", "spare", 1.4, why), "pools": pools}, NOW)
@@ -3083,14 +3088,14 @@ class Advice(unittest.TestCase):
         self.assertEqual(a["pair"], "claude/work")
 
     def test_a_lapsing_shared_account_offers_the_slots_its_window_allows_minus_those_held(self):
-        why = "shared lapse: week 40% used, resets in 10h: use each 5h window down to 5% left [5h left 80%]"
+        why = lapse_why("shared lapse: week 40% used, resets in 10h: use each 5h window down to 5% left", 80)
         with unittest.mock.patch.object(cli, "held_slots", return_value=1):
             a = cli.account_advice(self.week_row("claude:personal2", "spare", 40, 0.4, why), NOW)
         self.assertEqual(a["runs_now"], cli.slots_allowed(why) - 1)
         self.assertTrue(a["long_prompts"])
 
     def test_a_lapsing_shared_account_whose_reading_is_old_still_gets_runs_since_a_run_reads_it_again_first(self):
-        why = "shared lapse: week 44% used, a usage reset expires in 6h02m: use each 5h window down to 5% left [5h left 100%]"
+        why = lapse_why("shared lapse: week 44% used, a usage reset expires in 6h02m: use each 5h window down to 5% left", 100)
         with unittest.mock.patch.object(cli, "held_slots", return_value=0):
             a = cli.account_advice(self.week_row("claude:personal2", "stale", 44, 5, why), NOW)
             plain = cli.account_advice(self.week_row("claude:personal2", "stale", 44, 5, "shared: week 44% used"), NOW)
@@ -4399,11 +4404,12 @@ esac
     def test_a_run_admitted_on_a_reset_ends_before_the_reset_expires(self):
         now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
         grace = cli.limits.lookup(cli.limits.KNOBS["KILL_GRACE"])[0]
-        why = "shared lapse: week 70% used, a usage reset expires in 2h: use each 5h window down to 5% left [5h left 90%]"
+        why = lapse_why("shared lapse: week 70% used, a usage reset expires in 2h: use each 5h window down to 5% left", 90)
         with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=now + timedelta(minutes=40)):
             self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 2400 - grace)  # the kill grace too
             self.assertEqual(cli.reset_cut(why, 600, "claude:personal2", now), 600)
-            self.assertEqual(cli.reset_cut(why.replace("a usage reset expires in", "resets in"), 3600, "x", now), 3600)
+            weekly = lapse_why("shared lapse: week 70% used, resets in 2h: use each 5h window down to 5% left", 90)
+            self.assertEqual(cli.reset_cut(weekly, 3600, "x", now), 3600)
         with unittest.mock.patch.object(cli.b, "reset_lapse", return_value=now + timedelta(minutes=40)), \
                 unittest.mock.patch.dict(os.environ, {"DELEGATE_KILL_GRACE": "90"}):  # delegate.sh honors the override
             self.assertEqual(cli.reset_cut(why, 3600, "claude:personal2", now), 2400 - 90)
@@ -4418,7 +4424,7 @@ esac
 
     def test_run_one_cuts_a_reset_admitted_run_and_refuses_when_the_reset_is_gone(self):
         t = "claude:personal2"
-        why = "shared lapse: week 70% used, a usage reset expires in 2h: use each 5h window down to 5% left [5h left 100%]"
+        text = "shared lapse: week 70% used, a usage reset expires in 2h: use each 5h window down to 5% left"
         soon = datetime.now(timezone.utc) + timedelta(minutes=12)
         later = soon + timedelta(hours=5)
         # the expiry the admission check judged, then the one at launch: kept, gone, gone with a later one left
@@ -4426,8 +4432,7 @@ esac
             lock = open(f"{self.tmp}/slot", "w")
 
             def admit(t, now, judged=judged):
-                b.JUDGED.reset_lapse = judged  # as judge() records it
-                return True, why
+                return True, lapse_why(text, 100, judged)  # as judge() records the expiry it saw
 
             with unittest.mock.patch.object(b, "available", lambda t: True), \
                     unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
@@ -4502,8 +4507,8 @@ esac
 
     def test_a_lapse_run_is_cut_before_the_window_reaches_the_owners_margin(self):
         t = "claude:personal2"
-        self.assertEqual(cli.lapse_minutes("shared lapse: x [5h left 13%]"), 5.0)  # (13 - 5) / 1.6
-        self.assertEqual(cli.lapse_minutes("shared lapse: x [5h left 45%]", 8.0), 20.0)  # another run may still spend 8%
+        self.assertEqual(cli.lapse_minutes(lapse_why("shared lapse: x", 13)), 5.0)  # (13 - 5) / 1.6
+        self.assertEqual(cli.lapse_minutes(lapse_why("shared lapse: x", 45), 8.0), 20.0)  # another run may still spend 8%
         self.assertIsNone(cli.lapse_minutes("shared lapse: no figure"))
         # 100% left: capped at LAPSE_RUN_MAX (20 min), so a second run can start; 30% left: (30 - 5) / 1.6 min
         for left, ran, timeout in ((13, False, None), (100, True, "1200"), (45, True, "1200"), (30, True, "937")):
@@ -4513,7 +4518,7 @@ esac
                     unittest.mock.patch.object(cli, "held_slots", lambda t: 1), \
                     unittest.mock.patch.object(cli, "committed_burn", lambda t, own, now: 0.0), \
                     unittest.mock.patch.object(cli, "owner_ok",
-                                               lambda t, now, work=False, left=left: (True, f"shared lapse: x [5h left {left}%]")):
+                                               lambda t, now, work=False, left=left: (True, lapse_why("shared lapse: x", left))):
                 res = self.run_one("timeout_env", t)
             self.assertEqual(res["ok"], ran, res["line"])
             if ran:
@@ -4526,7 +4531,7 @@ esac
 
     def test_a_free_slot_does_not_start_a_run_the_window_has_no_room_for(self):
         t = "claude:personal2"
-        why = "shared lapse: x [5h left 10%]"  # room for one run, but two others hold slots 1 and 2
+        why = lapse_why("shared lapse: x", 10)  # room for one run, but two others hold slots 1 and 2
         lock = open(f"{self.tmp}/slot", "w")
         with unittest.mock.patch.object(b, "available", lambda t: True), \
                 unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
@@ -4540,7 +4545,7 @@ esac
     def test_lapse_only_starts_a_shared_run_only_in_a_lapse(self):
         t = "claude:personal2"
         self.plan["lapse_only"] = True
-        for why, ran in (("spare: on the even line", False), ("shared lapse: week resets in 20h", True)):
+        for why, ran in (("spare: on the even line", False), (lapse_why("shared lapse: week resets in 20h"), True)):
             lock = open(f"{self.tmp}/slot", "w")
             with unittest.mock.patch.object(b, "available", lambda t: True), \
                     unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
