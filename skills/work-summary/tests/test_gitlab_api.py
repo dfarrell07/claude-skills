@@ -1,10 +1,14 @@
 """Anonymous GitLab MR detail reads and verified-email identity binding."""
 
+from contextlib import redirect_stderr
 import copy
 from http.client import IncompleteRead
+import io
 from pathlib import Path
 import sys
+import time
 import unittest
+from unittest.mock import patch
 from urllib.error import URLError
 
 sys.dont_write_bytecode = True
@@ -116,9 +120,24 @@ class GitLabApiTest(unittest.TestCase):
         self.assertEqual(result['metadata']['status'], 'partial')
         self.assertTrue(warnings)
 
+    def test_a_name_is_looked_up_here_only_when_no_proxy_does_it(self):
+        proxy = {'https': 'http://proxy.example.test:3128'}
+        for proxies, bypassed, looked_up in (({}, False, 1), (proxy, False, 0), (proxy, True, 1)):
+            with self.subTest(proxies=proxies, bypassed=bypassed), \
+                    patch.object(api, 'getproxies', return_value=proxies), \
+                    patch.object(api, 'proxy_bypass', return_value=bypassed), \
+                    patch.object(api, 'resolve') as resolve, \
+                    patch.object(api, 'public_get', side_effect=lambda url: response(url, mr())):
+                result = api.collect_gitlab([WEB], self.fail)
+                self.assertEqual(resolve.call_count, looked_up)
+                self.assertEqual([item['url'] for item in result['items']], [WEB])
+
+    def test_a_name_no_host_can_have_fails_quietly(self):
+        with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(URLError):
+            api.resolve('a' * 64 + '.example.test')
+        self.assertEqual(stderr.getvalue(), '')
+
     def test_stalled_name_lookup_is_bounded(self):
-        import time
-        from unittest.mock import patch
         started = time.monotonic()
         with patch.object(api.socket, 'getaddrinfo', side_effect=lambda *args: time.sleep(3)):
             with self.assertRaises(URLError):
