@@ -433,6 +433,15 @@ def attention(accounts, unauth, judged, now, usable=GOOD, b=None, banked=None, r
         if b is not None and unused(x, judged, b):
             out.append((x["target"], "nothing used at all: its quota is not being spent, so all of it will lapse "
                         "unless work is sent to it  << FAR BEHIND"))
+        route = (routes or {}).get(x["target"])  # only the figure rests a hold or blocked row, and only a route that is held
+        m = route and x["verdict"] in ("hold", "blocked") and (route["state"] in ("no", "busy") or route.get("held")) and re.search(
+            r"\(read by ([^,)]+), (\d+)d old", x.get("why") or "")
+        if m:  # nothing renews a figure that was read once: delegate keeps resting the account on it
+            days = int(m.group(2))
+            paced = " (at most an occasional paced run)" if x["verdict"] == "hold" else ""
+            out.append((x["target"], f"delegate holds it back{paced} on a budget figure {days} day{'' if days == 1 else 's'} "
+                        f"old (read by {m.group(1)}); no newer reading has been recorded, so it stays judged on that "
+                        "figure until one is or the budget resets"))
         live = [e for e in (banked or {}).get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
         if live and x["verdict"] in ("blocked", "reserved"):  # a reset that expires is a reason to spend: say it when nothing is
             n, soonest = sum(e["count"] for e in live), live[0]["expires"]

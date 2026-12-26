@@ -249,6 +249,33 @@ class Tokens(unittest.TestCase):
                                     {"claude:personal2": []}, now, b=b, banked={"claude:personal2": res})
             self.assertEqual(any("banked" in t for _, t in warn), alarm, verdict)
 
+    def test_a_budget_figure_nothing_renews_is_called_out(self):
+        """From the row's own reading, whatever route text the decision gives: a held, a busy and a paced-run-due account
+        all say it; a fresh figure, an account delegate is using and no decision say nothing."""
+        now = datetime.now(timezone.utc)
+        old = "budget 90% used as of 12-17, resets in 6d04h (read by slack-ai-budget-help, 8d old: no newer reading yet)"
+        fresh = old.replace(", 8d old: no newer reading yet", "")
+        one = old.replace("8d old", "1d old")
+        no = {"state": "no", "why": "on hold (" + old + "); its next run is due in 2h"}
+        due = {"state": "ok", "why": "behind pace: takes a run now and then", "held": True}
+        busy = {"state": "busy", "why": "another run holds it"}
+        for verdict, why, route, said in (("hold", old, no, "8 days old"), ("hold", old, due, "8 days old"),
+                                          ("hold", old, busy, "8 days old"), ("hold", one, no, "1 day old"),
+                                          ("hold", old, {"state": "ok", "why": "room"}, None), ("hold", fresh, no, None),
+                                          ("hold", old, None, None), ("blocked", old, no, "8 days old"),
+                                          # the figure is not what keeps these back: another reason, or nothing
+                                          ("metered", old, no, None), ("metered", old, busy, None),
+                                          ("metered", old, {"state": "left out", "why": "this session's own account"}, None),
+                                          ("hold", old, {"state": "left out", "why": "this session's own account"}, None)):
+            warn = render.attention([dict(row("codex:work", verdict, why=why), pools=[])], [], {"codex:work": []}, now, b=b,
+                                    routes={"codex:work": route} if route else {})
+            text = " ".join(t for _, t in warn if "budget figure" in t)
+            self.assertEqual(bool(text), said is not None, (verdict, route, text))
+            if said:
+                self.assertIn(said, text)
+                self.assertIn("slack-ai-budget-help", text)
+            self.assertEqual("paced run" in text, said is not None and verdict == "hold", (verdict, route))
+
     def test_banked_lines_stay_inside_the_width(self):
         now = datetime.now(timezone.utc)
         e = {"target": "claude:personal2", "kind": "full", "count": 3, "expires": now - timedelta(days=3)}

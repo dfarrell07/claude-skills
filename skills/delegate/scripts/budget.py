@@ -1304,7 +1304,7 @@ def recorded(target, now, entry=None):
     old = age > timedelta(hours=RECORDED_FRESH_H)
     src = e.get("source") if isinstance(e.get("source"), str) else None  # a scheduled reader, not the owner's hand
     how = f"read by {src}" if src else "recorded figure"
-    fix = "its last successful read was that long ago" if src else "refresh it with `delegate used`"
+    fix = "no newer reading has been recorded since" if src else "refresh it with `delegate used`"
     dollars = ""
     finite = lambda k: isinstance(e.get(k), (int, float)) and math.isfinite(e[k])  # noqa: E731 - a hand-edited file
     if target in WORK_TARGETS and finite("spent") and finite("budget"):
