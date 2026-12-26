@@ -1766,6 +1766,28 @@ class Random(World):
                 self.state(random.Random(seed))
                 self.agree(named=seed % 4 == 0, views=seed % 4 == 1)  # (each doubles the time)
 
+    def test_what_a_pick_may_never_take_in_any_state(self):
+        """Whatever the machine, a call with --write or --diverse never takes another person's account to write on, the same
+        account of another person twice, more metered accounts than METERED_MAX, or a held shared account that is full."""
+        first, count = int(os.environ.get("DECISION_SEED") or 1), max(int(os.environ.get("DECISION_STATES") or 100) // 4, 1)
+        for seed in range(first, first + count):
+            with self.subTest(seed=seed):
+                self.state(random.Random(seed))
+                for kw in ({"write": True, "in_place": True}, {"diverse": 3}, {"diverse": 3, "write": True, "in_place": True}):
+                    with self.machine():
+                        code, targets, text, _ = self.run_it(**kw)
+                        if code == 0:
+                            shutil.rmtree(text.split("\n")[0])
+                        b._RUN_PLANS.clear()
+                    info = f"\n{kw}: exit {code} {targets} {text}"
+                    others = [t for t in targets if b.TARGETS[t].other]
+                    self.assertFalse(kw.get("write") and others, info)
+                    self.assertEqual(len(others), len(set(others)), info)
+                    self.assertLessEqual(sum(t in METERED for t in targets), cli.METERED_MAX, info)
+                    self.assertFalse(self.env.get("DELEGATE_SCHEDULED") and others, info)
+                    self.assertFalse({"personal": "work", "internal": "personal"}.get(self.env.get("DELEGATE_CONTENT"))
+                                     in {b.TARGETS[t].group for t in targets}, info)
+
 
 if __name__ == "__main__":
     unittest.main()
