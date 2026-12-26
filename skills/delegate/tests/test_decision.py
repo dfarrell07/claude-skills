@@ -1705,6 +1705,23 @@ class Scenes(World):
                 with self.machine():
                     self.assertEqual(self.run_it()[0], code)
 
+    def test_agy_and_agy_claude_share_a_reading_but_no_figure(self):
+        """Gemini on pace, Claude/GPT unused: `budget` lists each with its own, `advice` sends no run to agy."""
+        gem, gpt = "agy:personal", "agy-claude:personal"
+        both = usage(gem, (90, 3 * HOUR), (50, 3.5 * DAY)) + usage(gpt, (0, 3 * HOUR), (100, 3.5 * DAY))
+        self.only(gem, gpt)
+        for t in (gem, gpt):
+            self.read(t, both)
+        budget = lambda *a: self.said(b.main, [*a, gem])
+        with self.machine():
+            shown = budget() + str(json.loads(budget("--json"))["groups"])
+            advice = {x["target"]: x for x in json.loads(self.said(cli.cmd_advice, ["--json"]))["accounts"]}
+        self.assertIn("Gemini week", shown)
+        self.assertNotIn("Claude/GPT", shown)
+        self.assertEqual((advice[gem]["runs_now"], advice[gem]["urgency"]), (0, 0.0))
+        self.assertGreater(advice[gem]["room_min"], 0)
+        self.assertEqual(advice[gpt]["room_min"], 0)
+
     def test_a_spill_does_not_call_the_callers_own_accounts_full(self):
         self.only("codex:personal")
         self.hold("claude:personal2", 600)

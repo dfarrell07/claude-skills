@@ -717,7 +717,11 @@ class Tokens(unittest.TestCase):
         now = datetime.now(timezone.utc)
         pools = [b.Pool("Gemini week", 40, timedelta(days=7), now + timedelta(days=3)),
                  b.Pool("Claude/GPT week", 20, timedelta(days=7), now + timedelta(days=4))]
-        self.rs = [dict(row("agy:personal"), pools=pools), dict(row("agy-claude:personal"), pools=pools)]
+        b.rows = self.saved[0]
+        reads = lambda targets, *a: {t: (pools, 5) if "agy" in t and t != "agy:personal2" else ("logged out: x", 5) for t in targets}
+        patch = unittest.mock.patch.object(b, "readings", reads)
+        patch.start()
+        self.addCleanup(patch.stop)
         out = self.output()
         self.assertEqual(out.count("used 60%"), 1)  # the Gemini week, only on agy:personal
         self.assertEqual(out.count("used 80%"), 1)  # the Claude/GPT week, only on agy-claude:personal
