@@ -389,6 +389,14 @@ class CandidatesTest(unittest.TestCase):
         for n in range(1, 5):  # each ticket's work keeps its own line and URL
             self.assertIn(f'/org/r{n}/pull/{n} "', workstreams)
 
+    def test_quarter_names_one_change_however_its_titles_place_the_branch(self):
+        for title in ('NET-12: Fix leak', '(release-4.20) NET-12: Fix leak', 'release-4.20: NET-12: Fix leak',
+                      'devel NET-12: Fix leak', 'net-12: fix leak'):
+            with self.subTest(title):
+                digest = self.fan_out([('r1', '[release-4.21] NET-12: Fix leak'), ('r2', title), ('r3', title)])
+                self.assertIn('- 3× "[release-4.21] NET-12: Fix leak" (merged ×3; 3 repos: ', digest.split('## GitHub workstreams')[0])
+                self.assertNotIn('different tickets', digest)
+
     def test_quarter_keeps_alike_titles_of_different_work_apart(self):
         repos = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8']
         for name, titles in {
