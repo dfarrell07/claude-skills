@@ -503,6 +503,14 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('demo: local changes: run sync to seal', result.stdout)
         self.assertIn('cannot tell whether alpha needs a sync', result.stderr)
 
+    def test_two_opens_in_one_second_keep_both_copies(self):
+        self.ok('a', 'sync', 'demo')
+        for edit in ('first\n', 'second\n'):
+            (self.store['a'] / 'a.md').write_text(edit)
+            result = self.patched('a', 'private.time.strftime = lambda *a: "now"', 'open', 'demo', '--force')
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({(p / 'a.md').read_text() for p in self.set_aside(self.store['a'])}, {'first\n', 'second\n'})
+
     def test_edits_during_decrypt_are_kept(self):
         self.ok('a', 'sync', 'demo')
         self.ok('b', 'sync', 'demo')
