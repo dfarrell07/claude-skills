@@ -138,6 +138,11 @@ and `rekey` refuse a `recipients` that differs from `origin/main`'s.
    - To add a key, enroll it the way the Health repository does
      (`age-plugin-yubikey --generate`) and add the line that
      `age-plugin-yubikey --list` prints for it.
+   - For a key without a YubiKey, make one with `age-keygen -pq=false`. Newer
+     versions of age make a post-quantum key (`age1pq1...`) without that
+     option, and age never seals to one of those and a YubiKey at once. A list
+     of only post-quantum keys works where every computer has age 1.3 or
+     later.
    - To drop a key, delete its line. Keep at least two keys; the tool refuses
      fewer.
 2. Commit and push `recipients` on `main`.
