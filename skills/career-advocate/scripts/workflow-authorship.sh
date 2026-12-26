@@ -15,9 +15,6 @@ set -euo pipefail
 [[ $# -ge 2 ]] || { echo "usage: $0 <github-login> <owner/repo>..." >&2; exit 2; }
 user=$(tr '[:upper:]' '[:lower:]' <<<"$1"); shift
 bots=$(tr '[:upper:]' '[:lower:]' <<<"${BOTS:-}")
-# shellcheck disable=SC2016  # jq variables, not shell
-human_filter='[.[] | ascii_downcase | select(. != "?" and (endswith("[bot]") | not)
-                and (. as $a | ($bots | split(" ") | index($a)) | not))]'
 totals=(0 0 0 0 0)
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
@@ -36,13 +33,17 @@ for repo in "$@"; do
     files=0 first=0 human=0 mine=0 unlinked=0
     while IFS= read -r path; do
         [[ -n $path ]] || continue
-        authors=$(gh api --paginate -X GET "repos/$repo/commits" -f path="$path" -f per_page=100 \
-            --jq '[.[] | .author.login // "?"]' | jq -s 'add // []')
-        files=$((files + 1))
-        [[ $(jq -r 'last | ascii_downcase' <<<"$authors") == "$user" ]] && first=$((first + 1))
-        human=$((human + $(jq --arg bots "$bots" "$human_filter | length" <<<"$authors")))
-        mine=$((mine + $(jq --arg u "$user" '[.[] | select(ascii_downcase == $u)] | length' <<<"$authors")))
-        unlinked=$((unlinked + $(jq '[.[] | select(. == "?")] | length' <<<"$authors")))
+        # Of the authors, newest first: is the oldest the person, and how many are human, the person, unlinked
+        counts=$(gh api --paginate -X GET "repos/$repo/commits" -f path="$path" -f per_page=100 \
+            --jq '[.[] | .author.login // "?"]' | jq -rs --arg user "$user" --arg bots "$bots" '
+            (add // []) | map(ascii_downcase)
+            | [(if last == $user then 1 else 0 end),
+               (map(select(endswith("[bot]") | not)) - ($bots | split(" ")) - ["?"] | length),
+               (map(select(. == $user)) | length),
+               (map(select(. == "?")) | length)] | join(" ")')
+        read -r is_first humans own missing <<<"$counts"
+        files=$((files + 1)) first=$((first + is_first)) human=$((human + humans))
+        mine=$((mine + own)) unlinked=$((unlinked + missing))
     done <<<"$paths"
     echo "$repo workflows=$files oldest_path_author=$first human_file_changes=$human user_file_changes=$mine unlinked=$unlinked"
     totals=($((totals[0] + files)) $((totals[1] + first)) $((totals[2] + human)) $((totals[3] + mine)) $((totals[4] + unlinked)))
