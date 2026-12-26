@@ -106,6 +106,7 @@ def family(title):
 
 # A family that opens with a ticket key: "net-12: bump x/net".
 TICKET = re.compile(r'(?P<key>[a-z][a-z0-9_]*-[1-9][0-9]*)(?:(?P<mark>\s*:|\s+[-–—]\s)|(?=\s))')
+CAPITALS = re.compile(r'\b[A-Z][A-Z0-9_]*-[1-9][0-9]*\b')
 
 
 def grouped(urls, key):
@@ -134,6 +135,7 @@ class Digest:
         self.login = (metadata.get('github_user') or '').casefold()
         self.items = {item['url']: item for item in reversed(github_items(data['github']))}
         self.tickets = {item['key']: item for item in data.get('jira', {}).get('issues', [])}
+        self.keys = set(CAPITALS.findall(' '.join(item['title'] or '' for item in self.items.values())))
         self.events = {}
         for event in data['github'].get('activity', []):
             # An event always names a captured item; skip any that does not rather than fail.
@@ -211,10 +213,11 @@ class Digest:
         return self.own(item), family(item['title']) or url
 
     def ticket_and_change(self, name):
-        """(leading ticket key or '', the rest) of a family; "HTTP-2" counts only if marked off or captured."""
+        """(leading ticket key or '', the rest) of a family. "HTTP-2" counts only if marked off or captured, and
+        "phase-2:" only if some title has it in capitals."""
         match = TICKET.match(name)
         key = match['key'].upper() if match else ''
-        if not key or not (match['mark'] or key in self.tickets):
+        if not key or not (key in self.tickets or match['mark'] and key in self.keys):
             return '', name
         return key, name[match.end():].strip(' :-')
 
