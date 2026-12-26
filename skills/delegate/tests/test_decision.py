@@ -1788,6 +1788,22 @@ class Random(World):
                     self.assertFalse({"personal": "work", "internal": "personal"}.get(self.env.get("DELEGATE_CONTENT"))
                                      in {b.TARGETS[t].group for t in targets}, info)
 
+    def test_no_reason_reaches_the_page_in_the_budgets_internal_words(self):
+        """render.summary rewrites budget.py's reasons by their wording: a reason it stops matching would show raw."""
+        first, count = int(os.environ.get("DECISION_SEED") or 1), max(int(os.environ.get("DECISION_STATES") or 100) // 4, 1)
+        for seed in range(first, first + count):
+            self.state(random.Random(seed))
+            self.collected = []
+            with self.machine():
+                now = datetime.now(timezone.utc)
+                rows = b.rows(list(b.TARGETS), now)
+            self.collected = None
+            for x in rows:
+                text = cli.render.summary(x, now)
+                for jargon in ("floor", "<=", "rolls over", "R=", "lapse:", "anchor reserve", "share so far"):
+                    self.assertNotIn(jargon, text, f"seed {seed} {x['target']}: {x['why']}")
+                self.assertTrue(text[0].isupper() and text.endswith("."), f"seed {seed} {x['target']}: {text}")
+
 
 if __name__ == "__main__":
     unittest.main()
