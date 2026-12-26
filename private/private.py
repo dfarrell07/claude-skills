@@ -24,6 +24,8 @@ the key) with Health's fingerprint and per-computer stamp, so nothing is silentl
 """
 import argparse
 import base64
+import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -257,6 +259,8 @@ def write_whole(path, text):
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     with os.fdopen(fd, 'w') as stream:
         stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(tmp, path)
 
 
@@ -430,6 +434,17 @@ def comparable(manifest):
 
 def is_empty(folder):
     return folder.is_dir() and not folder.is_symlink() and not any(folder.iterdir())
+
+
+def flush(folder):
+    """Wait until folder and everything in it is on disk."""
+    for path in (*folder.rglob('*'), folder):
+        fd = os.open(path, os.O_RDONLY)
+        os.fsync(fd)
+        if path == folder and hasattr(fcntl, 'F_FULLFSYNC'):  # a Mac's fsync leaves it all in the drive's own cache
+            with contextlib.suppress(OSError):  # which not every disk can be told to write out
+                fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+        os.close(fd)
 
 
 def pack(folder):
@@ -695,6 +710,7 @@ def _open(name, folder=None, force=False, identity=None, adopt=False):
         if manifest_of(staging / 'data') != manifest:
             raise Refused('extracted files differ from the manifest')
         os.chmod(staging / 'data', 0o700)
+        flush(staging / 'data')  # else a power cut in the next seconds can leave empty files, with the old ones gone
         if os.path.lexists(folder):
             aside = previous
             os.rename(folder, aside)

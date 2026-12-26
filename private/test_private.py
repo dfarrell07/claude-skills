@@ -323,6 +323,31 @@ class Lifecycle(unittest.TestCase):
         shutil.rmtree(aside)
         self.assertNotIn('interrupted', self.ok('b', 'status'))
 
+    def test_a_new_copy_is_on_disk_before_it_replaces_the_old_one(self):
+        # A power cut in the seconds after a sync left every file empty, and the next sync sealed that. This records
+        # what the disk was told to write, in which order; only a real crash shows the rest.
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (self.store['a'] / 'a.md').write_text('newer\n')
+        self.ok('a', 'sync', 'demo')
+        result = run(sys.executable, '-c', 'import os, sys\n'
+                     f'sys.path.insert(0, {str(self.tmp / "b" / "private")!r})\nimport private\n'
+                     'fsync, rename, done = os.fsync, os.rename, set()\n'
+                     'def note(*what):\n    print(*what, file=sys.stderr)\n'
+                     'def flushed(fd):\n    fsync(fd)\n    done.add(os.fstat(fd).st_ino)\n    note("fsync")\n'
+                     'def renamed(old, new):\n'
+                     '    copy = new.parent.glob(".demo.*/data/**/*")\n'
+                     '    note("rename", old.name, sorted(p.name for p in copy if p.stat().st_ino not in done))\n'
+                     '    rename(old, new)\n'
+                     'os.fsync, os.rename = flushed, renamed\n'
+                     'private.fcntl.F_FULLFSYNC, private.fcntl.fcntl = 51, lambda *a: note("full")\n'  # as on a Mac
+                     f'sys.exit(private.main(["sync", "demo", "-i", {str(self.keys[0])!r}]))\n',
+                     env=dict(os.environ, XDG_DATA_HOME=str(self.home['b'])))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = result.stderr.split('\n')
+        self.assertEqual([s for s in steps if s != 'fsync'], ['full', 'rename demo []', 'rename data []', ''])
+        self.assertIn('fsync', steps[steps.index('rename data []'):])  # what this computer remembers of it, too
+
     def test_nothing_is_sealed_while_the_directory_is_still_moved_aside(self):
         # killed between setting the old directory aside and putting the new copy in place; a skill then writes again
         self.ok('a', 'sync', 'demo')
