@@ -413,6 +413,10 @@ def shared_assess(pools, now, reset_lapse=None, reset_extra=0.0):
     if any(w.reset - now < SURGE_RESET_MARGIN for w in weeks):  # a reading from before the reset: a run would spend the next week
         return "blocked", None, "shared: a weekly window is about to reset"
     acct = next(w for w in weeks if w.model is None)
+
+    def cap(w):  # each window against its own point in its own week
+        return min(max(total_line(week_x(w, now), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)
+
     week_lapses = acct.reset - now <= timedelta(hours=SHARED_LAPSE_HOURS)
     # A reset's extra room only exists once the owner clicks, so until then it opens the lapse only while the week keeps room.
     reset_open = bool(reset_lapse) and acct.left > 0 and acct.left + min(reset_extra, 100 - acct.left) > RESET_KEEP_WEEK
@@ -424,24 +428,18 @@ def shared_assess(pools, now, reset_lapse=None, reset_extra=0.0):
             if w.reset is None and w.left <= 0:
                 return "blocked", None, Why(f"shared lapse: {w.name} empty, no reset time reported", Lapse())
             if w.reset is not None and w.reset - now > timedelta(hours=SHARED_LAPSE_HOURS) and (
-                    (w.model == "opus" and week_lapses) or 100 - w.left > min(max(total_line(week_x(w, now), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)):
+                    (w.model == "opus" and week_lapses) or 100 - w.left > cap(w)):
                 return "blocked", None, Why(f"shared lapse: {w.name} does not lapse and is {100 - w.left:.0f}% used", Lapse())
         left_5h = min((p.left for p in pools if is_short(p, pools)), default=100)  # no open window: all of it
         what = (f"resets in {until(acct.reset, now)}" if week_lapses else f"a usage reset expires in {until(reset_lapse, now)}")
         return "spare", pace(acct, now), Why(f"shared lapse: {acct.name} {100 - acct.left:.0f}% used, {what}: use each 5h window "
                                              f"down to {SHARED_LAPSE_KEEP_5H}% left", Lapse(round(left_5h), not week_lapses, reset_lapse))
-    def passed(w):  # how far into its own window
-        return week_x(w, now)
-
-    on_plan = all(100 - x.left < total_line(passed(x), SHARED_TOP) for x in weeks)  # the model's own week too
+    on_plan = all(100 - x.left < total_line(week_x(x, now), SHARED_TOP) for x in weeks)  # the model's own week too
     limit = SHARED_5H_SPARE_USED if on_plan else SHARED_5H_MAX_USED
     for p in pools:
         if is_short(p, pools) and (p.reset is None or 100 - p.left > limit):
             when = f", rolls over in {until(p.reset, now)}" if p.reset else ""
             return "blocked", None, f"shared: owner active ({p.name} {100 - p.left:.0f}% used){when}"
-
-    def cap(w):  # each window against its own point in its own week
-        return min(max(total_line(passed(w), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)
 
     for w in weeks:
         if 100 - w.left > cap(w):
