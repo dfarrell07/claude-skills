@@ -18,6 +18,9 @@ KINDS = {'jira_identity', 'jira_inventory', 'jira_context', 'jira_issue', 'jira_
          'jira_history', 'jira_metadata', 'git_identity', 'git_search',
          'git_pr', 'git_checks', 'artifact_identity', 'artifact'}
 MUTABLE = KINDS - {'jira_identity', 'git_identity'}
+JIRA_ROLES = {'reporter': 'reporter = currentUser()', 'watcher': 'watcher = currentUser()',
+              'former-assignee': 'assignee WAS currentUser()'}
+GIT_ROLES = ['author', 'assignee', 'review-requested', 'involves']
 KEY = re.compile(r'^[A-Z][A-Z0-9_]*-[1-9][0-9]*$')
 
 
@@ -263,7 +266,7 @@ def same_visibility(left, right):
 def resource_identity(kind, resource, site, data):
     if kind == 'jira_inventory' and resource != 'assigned':
         raise ValueError('assigned inventory resource must be assigned; use jira_context for other roles')
-    if kind == 'jira_context' and resource not in {'reporter', 'watcher', 'former-assignee', 'explicit'}:
+    if kind == 'jira_context' and resource not in {*JIRA_ROLES, 'explicit'}:
         raise ValueError('unsupported Jira context role')
     if kind == 'jira_issue' and data['key'] != resource:
         raise ValueError('native issue/resource identity mismatch')
@@ -358,7 +361,7 @@ class Collector:
                        'sources': [], 'inventory': [], 'gaps': [], 'leads': [], 'local': [],
                        'scope': {'selected_context_keys': []}}
         self.data = {}
-        self.cli_jira_identity_verified = False
+        self.cli_jira_identity_ref = None
         self.cli_jira_site = None
         self.jira_import_site_hints = set()
         self.cli_git_identity_ref = None
@@ -541,69 +544,59 @@ class Collector:
                 f"{len(ids)} {service} source{'s' if len(ids) > 1 else ''} (first: {ids[0]})" for service, ids in sorted(unbound.items())))
 
     def native_jira(self):
-        self.cli_jira_identity_verified = False
-        self.cli_jira_site = None
-        site = self.packet['identities'].get('jira', {}).get('site')
         try:
-            source_sites = self.jira_import_site_hints | {s['site'] for s in self.packet['sources'] if s['service'] == 'jira'}
-            if site:
-                source_sites.add(site)
-            if len(source_sites) > 1:
+            imported_sites = self.jira_import_site_hints | {s['site'] for s in self.packet['sources'] if s['service'] == 'jira'}
+            if len(imported_sites) > 1:
                 raise ValueError('ambiguous imported Jira source sites')
-            if source_sites:
-                site = next(iter(source_sites))
             auth = self.command(['acli', 'jira', 'auth', 'status'], False)
             match = re.search(r'^\s*Site:\s*(\S+)\s*$', auth, re.M)
             if not match:
                 raise ValueError('native Jira auth status lacks Site')
-            native_site = jira_site(match.group(1))
-            if site and jira_site(site) != native_site:
+            site = jira_site(match.group(1))
+            if imported_sites - {site}:
                 raise ValueError('CLI/connector Jira site mismatch')
-            site = native_site
             self.cli_jira_site = site
             self.packet['identities'].setdefault('jira', {'site': site})
             email_match = re.search(r'^\s*Email:\s*(\S+)\s*$', auth, re.M)
-            native_identity = next((self.data[s['id']] for s in self.packet['sources'] if s['kind'] == 'jira_identity' and s['complete']), {})
-            native_email = email_match.group(1) if email_match else None
-            imported_email = native_identity.get('emailAddress')
-            if native_email and imported_email:
-                if native_email.casefold() != imported_email.casefold():
+            identity = self.captured('jira_identity')
+            imported_email = self.data[identity['id']].get('emailAddress') if identity else None
+            if email_match and imported_email:
+                if email_match.group(1).casefold() != imported_email.casefold():
                     raise ValueError('CLI/connector Jira account mismatch')
-                self.cli_jira_identity_verified = True
-            elif native_identity:
+                self.cli_jira_identity_ref = identity['id']
+            elif identity:
                 self.gap('jira_identity', 'CLI email cannot be matched to native /myself account; CLI evidence remains provisional')
             if not self.packet['identities']['jira'].get('account_id'):
                 self.gap('jira_identity', 'acli auth status has no native accountId; import /myself for audited ownership')
-            existing = [s for s in self.packet['sources'] if s['kind'] == 'jira_inventory' and s['complete']]
-            if not existing:
+            if not self.captured('jira_inventory'):
                 argv = ['acli', 'jira', 'workitem', 'search', '--jql', 'assignee = currentUser() ORDER BY key',
                         '--fields', 'key,summary,status,assignee', '--json', '--paginate']
                 data, raw = self.command(argv, capture=True)
                 self.add('jira', site, 'jira_inventory', 'assigned', data, schema='acli-search-json-v1', raw_bytes=raw,
-                         identity_ref=self.identity_ref('jira') if self.cli_jira_identity_verified else None, replace_incomplete=True)
-            for role, clause in [('reporter', 'reporter = currentUser()'), ('watcher', 'watcher = currentUser()'), ('former-assignee', 'assignee WAS currentUser()')]:
-                if any(s['kind'] == 'jira_context' and s['resource'] == role and s['complete'] for s in self.packet['sources']):
+                         identity_ref=self.cli_jira_identity_ref, replace_incomplete=True)
+            for role, clause in JIRA_ROLES.items():
+                if self.captured('jira_context', role):
                     continue
                 query = clause + ' AND statusCategory != Done AND (assignee != currentUser() OR assignee IS EMPTY) ORDER BY key'
                 try:
                     data, raw = self.command(['acli', 'jira', 'workitem', 'search', '--jql', query, '--fields', 'key,summary,status,assignee', '--json', '--paginate'], capture=True)
-                    self.add('jira', site, 'jira_context', role, data, identity_ref=self.identity_ref('jira') if self.cli_jira_identity_verified else None,
+                    self.add('jira', site, 'jira_context', role, data, identity_ref=self.cli_jira_identity_ref,
                              pagination={'terminated': True, 'query': query}, schema='acli-search-json-v1', raw_bytes=raw, replace_incomplete=True)
                 except ValueError as e:
                     self.gap('jira_context:' + role, e)
         except ValueError as e:
             self.gap('jira_inventory', e)
 
-    def identity_ref(self, service):
-        return next((s['id'] for s in self.packet['sources']
-                     if s['service'] == service and s['kind'] == service + '_identity' and s['complete']), None)
+    def captured(self, kind, resource=None, site=None):
+        """The first complete source of this kind, at this resource and site when given, or None."""
+        return next((s for s in self.packet['sources'] if s['complete'] and s['kind'] == kind
+                     and resource in (None, s['resource']) and site in (None, s['site'])), None)
 
     def native_git(self, host):
-        self.cli_git_identity_ref = None
         try:
             data, raw = self.command(['gh', 'api', '--hostname', host, '--method', 'GET', 'user'], capture=True)
             validate_shape('git_identity', data)
-            existing_identity = next((s for s in self.packet['sources'] if s['kind'] == 'git_identity' and s['site'] == host and s['complete']), None)
+            existing_identity = self.captured('git_identity', site=host)
             if existing_identity:
                 native = self.data[existing_identity['id']]
                 if (native['login'], native['id']) != (data['login'], data['id']):
@@ -617,8 +610,8 @@ class Collector:
         except ValueError as e:
             self.gap('git_identity', e)
             return
-        for role in ['author', 'assignee', 'review-requested', 'involves']:
-            if any(s['kind'] == 'git_search' and s['site'] == host and s['resource'] == role and s['complete'] for s in self.packet['sources']):
+        for role in GIT_ROLES:
+            if self.captured('git_search', role, host):
                 continue
             query = 'is:pr is:open ' + role + ':' + login
             pages = []
@@ -713,7 +706,7 @@ class Collector:
                 try:
                     data, raw = self.command(argv, capture=True, comment_stream=kind == 'jira_comments')
                     provenance = {'captured_at': now(),
-                                  'identity_ref': self.identity_ref('jira') if self.cli_jira_identity_verified else None,
+                                  'identity_ref': self.cli_jira_identity_ref,
                                   'schema': 'acli-comments-json-stream-v1' if kind == 'jira_comments' else 'acli-issue-json-v1'}
                     if kind == 'jira_issue':
                         validate_shape(kind, data)
@@ -1238,13 +1231,13 @@ def main(argv=None):
                 except ValueError as e:
                     collector.gap(url, e)
         collector.local(args.root or [str(Path.cwd())], args.plan_root)
-        if not any(s['kind'] == 'jira_inventory' and s['complete'] for s in collector.packet['sources']):
+        if not collector.captured('jira_inventory'):
             collector.gap('jira_inventory', 'complete assigned inventory unavailable')
-        for role in ['reporter', 'watcher', 'former-assignee']:
-            if not any(s['kind'] == 'jira_context' and s['resource'] == role and s['complete'] for s in collector.packet['sources']):
+        for role in JIRA_ROLES:
+            if not collector.captured('jira_context', role):
                 collector.gap('jira_context:' + role, 'active contextual role discovery not completely captured')
-        for role in ['author', 'assignee', 'review-requested', 'involves']:
-            if not any(s['kind'] == 'git_search' and s['resource'] == role and s['complete'] for s in collector.packet['sources']):
+        for role in GIT_ROLES:
+            if not collector.captured('git_search', role):
                 collector.gap('git_search:' + role, 'open Git role discovery not completely captured')
         collector.identities()
         code = collector.finish()
