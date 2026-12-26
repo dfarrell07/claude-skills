@@ -55,12 +55,12 @@ delegate: hand a self-contained task to agents on other models and accounts.
       A weekly allowance (ChatGPT work Codex): add --week and --resets (its reset day); it is paced on the same
       even line as a read week, and a fresh figure showing it under-used makes it ok to spend. Beside the monthly
       figure, whichever holds that account back counts. No figure: show.
-  delegate tokens [--json] [--fresh] [-v|--verbose] [--probe-shared]
+  delegate tokens [--json] [--fresh] [--probe-shared]
       Every account this machine should use, each window drawn as use against its even-spend target (a bar, used %,
       target %, the distance from it in points, the local reset time). Success is a small distance: "on target" is
       good, "+N ahead" is neutral (running an account down early is often the plan), "N behind" on a long window is
       quota that will lapse and, with logins and failed readings, is what the NEEDS ACTION block lists.
-      --verbose: the long listing. --json: unchanged (machine-readable).
+      --json: unchanged (machine-readable).
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
   delegate pick --kind K [--content personal|internal|open] [--json]   the account for the next scheduled run, or skip and why
       [--baseline]  a run that must happen: the least-bad account that is not blocked (a hold counts as one run)
@@ -2304,32 +2304,6 @@ def newer_copy(me):
     return clone if skill_version(clone) > skill_version(me) else None
 
 
-def plan_note(pl, capped=False):
-    """-> the tail of a weekly pool's line: where it stands against the even line, or ''. capped: a short window is
-    spent past the reset (render.spend_blocked), so a week behind its line cannot be used up."""
-    if not pl or pl["state"] == "unstarted":
-        return ""
-    if capped and pl["state"] == "behind":
-        return f"  {pl['used']}% used, plan {pl['line']}%: capped, no run can use it before the reset"
-    gap = {"on": "on plan", "ahead": "ahead", "behind": f"under-used, lapses unless used ({pl['per_day']}%/day finishes it)"}
-    return f"  {pl['used']}% used, plan {pl['line']}%: {gap[pl['state']]}"
-
-
-def plan_summary(accounts, now):
-    """-> one line: how many accounts' weeks are on plan, ahead of it, or under-used against it (naming those)."""
-    got = {"on": [], "ahead": [], "behind": []}
-    for x in accounts:  # a week behind its line that a spent short window keeps unusable is not under-used
-        states = [pl for p in x["pools"] for pl in [b.plan(p, now)]
-                  if pl and pl["state"] in got and not (pl["state"] == "behind" and render.spend_blocked(p, x["pools"], now, b))]
-        if states:  # the week furthest under its plan line decides
-            got[max(states, key=lambda pl: pl["line"] - pl["used"])["state"]].append(x["target"])
-    behind = got["behind"]
-    if not any(got.values()):
-        return ""
-    return (f"Weeks: {len(got['on'])} on plan, {len(got['ahead'])} ahead of it, {len(behind)} under-used"
-            + (f" and lapsing unless used ({', '.join(behind)})" if behind else "") + ".")
-
-
 FEEDBACK_REPO = os.environ.get("DELEGATE_FEEDBACK_REPO") or "dfarrell07/claude-skills"
 FEEDBACK_GAP = 3600  # seconds before the same report is filed again
 
@@ -2462,7 +2436,6 @@ def cmd_tokens(argv):
     p = argparse.ArgumentParser(prog="delegate tokens")
     p.add_argument("--json", action="store_true")
     p.add_argument("--fresh", action="store_true")
-    p.add_argument("-v", "--verbose", action="store_true", help="the long listing: every window of every account")
     p.add_argument("--probe-shared", action="store_true",
                    help="also read the shared accounts (claude:personal2, codex:personal2): a real request on each")
     a = p.parse_args(argv)
@@ -2495,66 +2468,25 @@ def cmd_tokens(argv):
                           "delegate": decision_for(now)}, indent=1))
         return
 
-    summary = plan_summary(accounts, now)
     decision = decision_for(now)
-    if not a.verbose:
-        import resets
-        es = resets.load()  # declared limit resets (banked), shown under their account
-        banked = {x["target"]: render.banked_entries(es, x["target"], now) for x in accounts}
-        def plan_of(target):  # `claude auth status` is slow on a busy machine; plan_facts asks at most weekly
-            acct = b.TARGETS[target].account
-            env = {"CLAUDE_CODE_USE_VERTEX": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                   "CLAUDE_CONFIG_DIR": f"{b.HOME}/.claude-per2" if acct == "personal2" else f"{b.HOME}/.claude"}
-            try:
-                st = json.loads(b.run(["claude", "auth", "status"], env, timeout=20))
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                return None
-            return render.tier_of(st)
-        facts = render.plan_facts([x for x in accounts if b.TARGETS[x["target"]].tool == "claude"
-                                   and x["target"] != "claude:work"],
-                                  f"{b.HOME}/.cache/delegate/plans.json", plan_of, now.timestamp(), b=b)
-        models = models_view([x["target"] for x in accounts], now)
-        print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, facts=facts, models=models,
-                            decision=decision, color=render.want_color(sys.stdout), width=render.width_of(sys.stdout)))
-        return
-    print(f"{profile} machine  {now:%Y-%m-%dT%H:%MZ}")
-    if summary:
-        print(summary)
-    for x in accounts:
-        target = x["target"]
-        verdict = x["verdict"]
-        model = x.get("model") or "unknown"
-        age = "unknown" if x["age"] is None else f"{int(x['age'])}s ago"
-        tags = [f"model {model}"]
-        if target == caller:
-            tags.append("this session")
-        line = f"  {target:<17} {verdict}  {', '.join(tags)}  read {age}"
-        if x.get("why") and (verdict != "metered" or "recorded figure" in x["why"]):
-            line += f"  {x['why']}"
-        elif verdict == "metered":
-            line += f"  billed per token; no figure recorded (`delegate used {target} N%`)"
-        print(line)
-        if b.TARGETS[target].tool == "claude" and x["pools"] and not any(
-                p.window <= b.H5 for p in x["pools"] if p.model is None):
-            print("            session 5h             not reported by the provider in this reading")
-        for pool in sorted(x["pools"], key=lambda pool: pool.window.total_seconds()):
-            reset = f"{pool.reset:%Y-%m-%dT%H:%MZ}  {b.until(pool.reset, now)}" if pool.reset else "unknown"
-            tag = " (model only)" if pool.model else " unstarted" if b.unstarted(pool, now) else ""
-            note = plan_note(b.plan(pool, now), render.spend_blocked(pool, x["pools"], now, b))
-            print(f"            {pool.name:<22} {pool.left:>3.0f}% left  resets {reset}{tag}{note}")
-    if unauthenticated:
-        n = len(unauthenticated)
-        print(f"WARNING: {n} account(s) should be authenticated on this machine but are not; their tokens can't be "
-              "used until you log in:")
-        for x in unauthenticated:
-            print(f"  {x['target']}  {x['verdict']}")
-    print(f"Accounts expected on this machine: {len(targets)}.")
-    print(decision["summary"])
-    shown = {x["target"] for x in accounts}  # an account with no home here is not listed above, so not here either
-    for t, x in decision["accounts"].items():
-        if t in shown:
-            print(f"  delegate on {t}: {x['state']}: {x['why']}")
-    print(render.FEEDBACK_LINE)
+    import resets
+    es = resets.load()  # declared limit resets (banked), shown under their account
+    banked = {x["target"]: render.banked_entries(es, x["target"], now) for x in accounts}
+    def plan_of(target):  # `claude auth status` is slow on a busy machine; plan_facts asks at most weekly
+        acct = b.TARGETS[target].account
+        env = {"CLAUDE_CODE_USE_VERTEX": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+               "CLAUDE_CONFIG_DIR": f"{b.HOME}/.claude-per2" if acct == "personal2" else f"{b.HOME}/.claude"}
+        try:
+            st = json.loads(b.run(["claude", "auth", "status"], env, timeout=20))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+        return render.tier_of(st)
+    facts = render.plan_facts([x for x in accounts if b.TARGETS[x["target"]].tool == "claude"
+                               and x["target"] != "claude:work"],
+                              f"{b.HOME}/.cache/delegate/plans.json", plan_of, now.timestamp(), b=b)
+    models = models_view([x["target"] for x in accounts], now)
+    print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, facts=facts, models=models,
+                        decision=decision, color=render.want_color(sys.stdout), width=render.width_of(sys.stdout)))
 
 
 IDLE_LAPSE_MIN = knob("IDLE_LAPSE_MIN", 30, 5, 1440,

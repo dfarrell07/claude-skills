@@ -42,7 +42,7 @@ delegate subagent-gate                      the plugin's PreToolUse hook: an unn
 delegate group [--dir D] [--strict]         a stub for old launchers: prints personal, exits 0 (use `run --content`)
 delegate budget [--json] [--fresh] [--probe-shared] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
 delegate used work --spent USD | TARGET PERCENT | TARGET --clear | --json   record a usage figure the owner gave (the work budget, below)
-delegate tokens [--json] [--fresh] [-v|--verbose] [--probe-shared]   every account this machine should use: each window's use against its even-spend target, and resets
+delegate tokens [--json] [--fresh] [--probe-shared]   every account this machine should use: each window's use against its even-spend target, and resets
 delegate tokens feedback "text"             report what looks wrong in tokens: reports it through `agent-issue` (alias: `tk feedback`)
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
 delegate limits list|get|set|reset [NAME [VALUE]]  the tunable limits (runs at once, pacing, timeouts, caps): references/limits.md
@@ -107,9 +107,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   "N behind" on a long window is quota that will lapse (red when 25+ points behind, or an account never used)
   and, with missing logins and failed readings, is listed under NEEDS ACTION; being ahead or near a limit is never a
   warning. A week behind its target while a short window (Codex's 1d, Claude's 5h) is at its floor until after the week
-  resets reads `capped`: nothing can be run before the reset, so it is not a routing miss and not listed (`--verbose`
-  and the advice agree). `--verbose` keeps the long per-window listing (with the `Weeks:` line); `--json` adds a
-  `delegate` key; laptop-setup installs `token-stats` as an alias for it.
+  resets reads `capped`: nothing can be run before the reset, so it is not a routing miss and not listed (the advice
+  agrees). `--json` adds a `delegate` key; laptop-setup installs `token-stats` as an alias for it.
 - **tokens is delegate's decision, not a second opinion**: under each account `delegate tokens` (and `tk`) prints a
   `delegate:` line, and a last line says what a default `run --kind review` would do now. They come from the same
   function a run uses (`explain` in delegate-cli: the real pick, then the steer to built-in subagents), so the two cannot
