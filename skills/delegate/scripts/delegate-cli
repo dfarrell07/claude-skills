@@ -579,7 +579,7 @@ def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE):
     return row["verdict"] in ("ok", "spare"), row["why"] or row["verdict"]
 
 
-def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None, skip=(), kind=None):
+def pick_for_run(group, n, now, exclude_agy, write, effort=None, skip=(), kind=None):
     """pick() for `run`: another person's account never for write runs, nor when the content is not confirmed yours.
     A work Claude account whose monthly quota is spent (Haiku only) goes first for a lookup, after the others for a
     review, and is left out of an audit: it must not take what a better model elsewhere should."""
@@ -589,13 +589,13 @@ def pick_for_run(group, n, now, exclude_agy, write, guessed, effort=None, skip=(
     if spent and kind == "audit":
         skip = set(skip) | set(spent)
         notes = [f"skipped {t}: its quota is spent for the month, so only a cheap model answers" for t in spent]
-    got, more = pick(group, n, now, exclude_agy, exclude_shared=write or guessed,
+    got, more = pick(group, n, now, exclude_agy, exclude_shared=write,
                      careful=write or kind == "audit" or effort in ("high", "xhigh"), skip=skip, cheap_first=spent if kind == "lookup" else (),
                      last=spent if kind == "review" else ())
     return got, notes + more
 
 
-def steer(targets, notes, now, group, diverse, exclude_agy, write, guessed, effort, kind, unfit, named=False):
+def steer(targets, notes, now, group, diverse, exclude_agy, write, effort, kind, unfit, named=False):
     """-> (targets, notes, instead): a lone run on a work account that is behind pace goes to the caller's own built-in
     subagent instead (`instead` says so), unless another account with room serves first. The step `run` takes after
     picking, shared with `explain` so that what `tokens` shows is what `run` does."""
@@ -605,7 +605,7 @@ def steer(targets, notes, now, group, diverse, exclude_agy, write, guessed, effo
         if instead and not named:  # a picked org-billed account steered away: any other account with room serves first
             skipping, other, more = set(METERED_TARGETS) | {targets[0]} | set(unfit), [], []
             for _ in range(len(b.TARGETS)):  # the best pick may be a held account: look past it for one with room
-                other, more = pick_for_run(group, 0, now, exclude_agy, write, guessed, effort, skip=skipping, kind=kind)
+                other, more = pick_for_run(group, 0, now, exclude_agy, write, effort, skip=skipping, kind=kind)
                 if not other or all(r["verdict"] in ("ok", "spare", "surge") for r in b.rows(other, now)):
                     break
                 skipping, other = skipping | set(other), []
@@ -619,13 +619,13 @@ SPILL_NONE = ("spill: no other account of another person has room either (a run 
               "of your own)")
 
 
-def spill_pick(group, now, exclude_agy, guessed, effort, kind, refused):
+def spill_pick(group, now, exclude_agy, effort, kind, refused):
     """-> the next of another person's accounts that has room for this group's content, or None: where a run goes when the
     account it named will not start it. Never the caller's own accounts; agy:personal2 only for personal content (the
     group's own rules). Reads accounts as a pick does."""
     skip = set(refused) | {x for x in b.TARGETS if not b.TARGETS[x].other}
     try:
-        got, _ = pick_for_run(group, 0, now, exclude_agy, False, guessed, effort, skip=skip, kind=kind)
+        got, _ = pick_for_run(group, 0, now, exclude_agy, False, effort, skip=skip, kind=kind)
     except Exception:  # choosing again must not hide the refusal
         return None
     return got[0] if got else None
@@ -1171,13 +1171,13 @@ WAIT_MAX = knob("WAIT_MAX", 1800, 0, 7200, "longest `run --wait` waits for an ac
 WAIT_POLL = 15  # seconds between looks at the held accounts
 
 
-def wait_for_room(a, now, exclude_agy, guessed, no_box, unfit, lock):
+def wait_for_room(a, now, exclude_agy, no_box, unfit, lock):
     """`run --wait SECS`, when the pick found nobody: while another run holds an account, look every WAIT_POLL seconds and
     pick again once one is free. Nothing else is waited on (a pace hold, a spent or logged-out account). A look reads no
     account. The pick lock is let go while sleeping, so that other runs choose meanwhile, and taken again for each pick, so
     that of many waiters each sees the run announced before it. -> (targets, notes, now, lock, seconds waited)"""
     def look():
-        states = explain(a.group, now, exclude_agy, a.write, guessed, a.kind, a.effort, no_box, unfit)["accounts"]
+        states = explain(a.group, now, exclude_agy, a.write, a.kind, a.effort, no_box, unfit)["accounts"]
         return {t: x for t, x in states.items() if x["state"] == "busy"}, any(x["state"] == "ok" for x in states.values())
 
     start, held = time.monotonic(), {}
@@ -1188,7 +1188,7 @@ def wait_for_room(a, now, exclude_agy, guessed, no_box, unfit, lock):
             lock = lock or take_pool_lock(max(1, min(b.PROBE_TIMEOUT + 30.0, end - time.monotonic())))
             now = datetime.now(timezone.utc)
             if lock:
-                got, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, skip=unfit, kind=a.kind)
+                got, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, a.effort, skip=unfit, kind=a.kind)
                 if got:
                     return got, notes, now, lock, time.monotonic() - start
                 busy, room = look()  # another run was announced there while this one waited for the lock, say
@@ -1250,7 +1250,6 @@ def cmd_run(a):
     global FENCED
     FENCED = bool(web_off or guard or confined)
     unfit = unfit_targets(web_off, guard, confined)
-    guessed = False  # kept for the plan's repick/spill records
     if a.chain and not (a.diverse or len(a.target or []) > 1):
         die("--chain needs --diverse N or several --target")
     if a.prompt is not None:
@@ -1319,7 +1318,7 @@ def cmd_run(a):
         targets = [t for t in a.target if t not in spilled]
         if not targets:  # every named account is refused: another person's account with room serves instead
             first = next(iter(spilled))
-            more = spill_pick(a.group, now, exclude_agy, guessed, a.effort, a.kind, set(spilled) | unfit)
+            more = spill_pick(a.group, now, exclude_agy, a.effort, a.kind, set(spilled) | unfit)
             if not more:
                 die(f"{first} not started: {spilled[first]}; {SPILL_NONE}", 1)
             targets = [more]
@@ -1332,17 +1331,17 @@ def cmd_run(a):
         if sum(1 for t in targets if t in METERED_TARGETS) > METERED_MAX:
             die(f"at most {METERED_MAX} org-billed (metered) runs per call")
     else:
-        targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, guessed, a.effort, skip=unfit,
+        targets, notes = pick_for_run(a.group, a.diverse, now, exclude_agy, a.write, a.effort, skip=unfit,
                                       kind=a.kind)
         waited = 0.0
         if not targets and a.wait:
-            targets, notes, now, pick_lock, waited = wait_for_room(a, now, exclude_agy, guessed, no_box, unfit, pick_lock)
+            targets, notes, now, pick_lock, waited = wait_for_room(a, now, exclude_agy, no_box, unfit, pick_lock)
         if not targets:
-            why = refusal_why(explain(a.group, now, exclude_agy, a.write, guessed, a.kind, a.effort, no_box, unfit), now)
+            why = refusal_why(explain(a.group, now, exclude_agy, a.write, a.kind, a.effort, no_box, unfit), now)
             # Fenced: a built-in subagent is no stand-in, it has neither the guard nor the web switch.
             die((f"no account can take this --web off/--guard/--confine run now ({why})." if FENCED else no_target(a.group, why))
                 + (f" Waited {waited:.0f}s." if waited >= 1 else ""), 3)
-    targets, notes, instead = steer(targets, notes, now, a.group, a.diverse, exclude_agy, a.write, guessed, a.effort, a.kind,
+    targets, notes, instead = steer(targets, notes, now, a.group, a.diverse, exclude_agy, a.write, a.effort, a.kind,
                                     unfit, named=bool(a.target))
     if instead:
         die(instead, 3)
@@ -1388,10 +1387,10 @@ def cmd_run(a):
                 **({"web_off": True} if web_off else {}), **({"guard": guard} if guard else {}),
                 **({"confine": True, "allow_read": allow_read, "allow_write": allow_write} if confined else {}),
                 # a lone picked, read-only run may move once to the next candidate when its account has no room
-                **({"repick": {"exclude_agy": exclude_agy, "guessed": guessed}}
+                **({"repick": {"exclude_agy": exclude_agy}}
                    if not a.target and not a.write and not a.chain and len(targets) == 1 else {}),
                 # --spill: a lone named account that refuses at its start gives way to another person's account with room
-                **({"spill": {"exclude_agy": exclude_agy, "guessed": guessed, "refused": sorted(spilled) if a.target else []}}
+                **({"spill": {"exclude_agy": exclude_agy, "refused": sorted(spilled) if a.target else []}}
                    if a.spill and not a.write and not a.chain and len(targets) == 1 else {})}
         write_json(f"{rundir}/plan.json", plan)
         with open(f"{rundir}/supervisor.log", "w") as log:
@@ -1462,7 +1461,7 @@ def left_reason(t, own, exclude_agy, exclude_shared, no_box=False, unfit=()):
 
 
 @read_only()
-def explain(group, now, exclude_agy=False, write=False, guessed=False, kind=None, effort=None, no_box=False, unfit=(),
+def explain(group, now, exclude_agy=False, write=False, kind=None, effort=None, no_box=False, unfit=(),
             view=False):
     """What `delegate run` would do right now, and why, for each account: the one decision `run`, `where` and `tokens` print.
     -> {"accounts": {target: {"state": ok|busy|no|left out, "why": text, "free_at": epoch?, "held", "unread", "unconfirmed": True?}},
@@ -1475,11 +1474,11 @@ def explain(group, now, exclude_agy=False, write=False, guessed=False, kind=None
 
     def take(skip):
         """The two steps of a run: the pick, then the steer."""
-        got, notes = pick_for_run(group, 0, now, exclude_agy, write, guessed, effort, skip=skip, kind=kind)
-        return steer(got, notes, now, group, 0, exclude_agy, write, guessed, effort, kind, skip)
+        got, notes = pick_for_run(group, 0, now, exclude_agy, write, effort, skip=skip, kind=kind)
+        return steer(got, notes, now, group, 0, exclude_agy, write, effort, kind, skip)
 
     accounts = {t: {"state": "left out", "why": why} for t in targets
-                if (why := left_reason(t, own, exclude_agy, write or guessed, no_box, unfit))}
+                if (why := left_reason(t, own, exclude_agy, write, no_box, unfit))}
     for t in [t for t in targets if t not in accounts]:
         got, notes, instead = take(set(targets) - {t})
         if got == [t] and not instead:
@@ -2125,7 +2124,7 @@ def run_retrying(rundir, i, target, plan):
     try:
         try:
             more, _ = pick_for_run(plan["group"], 0, now, again["exclude_agy"], False,
-                                   again["guessed"], plan.get("effort"), skip=skip,
+                                   plan.get("effort"), skip=skip,
                                    kind=plan.get("kind"))
         except Exception:  # choosing again must not hide the first failure
             return res
