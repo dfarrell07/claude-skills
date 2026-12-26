@@ -2796,7 +2796,8 @@ def cmd_pick(argv):
                      and not b.TARGETS[b.ANCHOR].other
                      and not any(b.reserved(b.ANCHOR, r["pools"], now) for r in b.rows([b.ANCHOR], now))]  # even the caller's own
         if cands:
-            baseline = min(cands, key=lambda x: (b.RANK[x["verdict"]], -x["urgency"]))
+            # a work account whose next run is not due comes last: `run` would not take it, and the budget is spaced by that
+            baseline = min(cands, key=lambda x: (b.hold_gap(x["target"], now) > 0, b.RANK[x["verdict"]], -x["urgency"]))
             got = {**baseline, "runs_now": 1}
     clicks = [{"target": x["target"], "pair": x["pair"], **c} for x in flat for c in x["clicks"]]
     if got:
