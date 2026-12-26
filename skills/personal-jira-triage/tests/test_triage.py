@@ -1691,6 +1691,19 @@ class PacketCase(unittest.TestCase):
                 self.candidate("comment", {"body": body, "visibility": visibility})
                 self.assertEqual(self.check(not duplicate)["errors"], ["exact duplicate comment"] if duplicate else [])
 
+    def test_malformed_draft_is_named_and_the_rest_of_the_report_kept(self):
+        draft = self.candidate("transition", {"transition": "31"})
+        for changes, reason in (({}, "invalid transition request"),
+                                ({"baseline": {**draft["baseline"], "issue": "comments"}}, "missing/wrong draft baseline jira_issue"),
+                                ({"request": ["31"]}, "unknown decision evidence")):
+            with self.subTest(reason):
+                self.decisions[0]["evidence"] = ["issue", "not-collected"]
+                draft.update(changes)
+                self.sign(draft)
+                errors = self.check(False)["errors"]
+                self.assertIn(reason, errors)
+                self.assertTrue(any(e.startswith("malformed draft, or review or refresh of it: draft-1: ") for e in errors), errors)
+
     def test_invalid_resolution_is_rejected_even_with_review(self):
         self.candidate("transition", {"transition": {"id": "31"}, "fields": {"resolution": {"id": "unknown"}}})
         self.check(False)
