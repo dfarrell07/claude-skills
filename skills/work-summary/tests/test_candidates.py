@@ -8,6 +8,8 @@ import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import builders  # noqa: E402
+from builders import checkout, commit, event, pull, ticket  # noqa: E402
 from candidates import candidates, note  # noqa: E402
 from work_links import associate_work  # noqa: E402
 
@@ -15,39 +17,20 @@ URL = 'https://github.com/org/repo/pull/7'
 OTHER = 'https://github.com/org/repo/pull/8'
 
 
-def pr(url, number, author, merged_at=None):
-    return {'repo': 'org/repo', 'number': number, 'title': f'Change {number}', 'url': url,
-            'state': 'merged' if merged_at else 'open', 'merged_at': merged_at, 'author_login': author,
-            'created_at': '2026-10-01T00:00:00Z', 'updated_at': '2026-10-12T00:00:00Z', 'body': '',
-            'roles': [], 'jira_links': []}
+def capture(**changes):
+    """Your merged PR, one you reviewed, and two checkouts of the repository."""
+    mine, theirs = pull(7, merged_at='2026-10-12T00:00:00Z'), pull(8, 'someone')
+    return builders.capture(**{
+        'prs': [mine], 'context_prs': [theirs],
+        'activity': [event(mine, 'opened', '2026-10-10T00:00:00Z'), event(theirs, 'review', '2026-10-13T00:00:00Z'),
+                     event(theirs, 'subscribed', '2026-10-13T00:00:00Z')],
+        'repositories': [checkout('/work/repo', 'org/repo'), checkout('/scratch/repo-copy', 'org/repo')],
+        'commits': {'/work/repo': [commit('a', 'Fix the parser'), commit('b', 'Add tests')],
+                    '/scratch/repo-copy': [commit('a', 'Fix the parser'), commit('c', 'Add tests')]}, **changes})
 
 
-def commit(sha, message):
-    return {'hash': sha * 40, 'message': message, 'author_name': 'Me', 'author_email': 'me@example.test',
-            'authored_at': '2026-10-11T00:00:00Z', 'committed_at': '2026-10-11T00:00:00Z'}
-
-
-def capture():
-    remote = [{'kind': 'github', 'host': 'github.com', 'repo': 'org/repo', 'name': 'origin'}]
-    return {
-        'metadata': {'since_at': '2026-10-09T00:00:00Z', 'to_at': '2026-10-16T00:00:00Z', 'github_user': 'me',
-                     'github_status': 'ok', 'local_status': 'ok', 'warnings': [],
-                     'repositories': [{'path': path, 'identities': ['me@example.test'], 'remotes': remote}
-                                      for path in ('/work/repo', '/scratch/repo-copy')]},
-        'github': {'prs': [pr(URL, 7, 'me', '2026-10-12T00:00:00Z')], 'issues': [],
-                   'context_prs': [pr(OTHER, 8, 'someone')], 'context_issues': [],
-                   'activity': [
-                       {'item_url': URL, 'repo': 'org/repo', 'number': 7, 'actor': 'me', 'action': 'opened',
-                        'at': '2026-10-10T00:00:00Z', 'url': URL, 'id': 7, 'body': ''},
-                       {'item_url': OTHER, 'repo': 'org/repo', 'number': 8, 'actor': 'me', 'action': 'review',
-                        'at': '2026-10-13T00:00:00Z', 'url': OTHER, 'id': 1, 'body': ''},
-                       {'item_url': OTHER, 'repo': 'org/repo', 'number': 8, 'actor': 'me',
-                        'action': 'subscribed', 'at': '2026-10-13T00:00:00Z', 'url': OTHER, 'id': 2, 'body': ''}]},
-        'jira': {'issues': [], 'activity': [], 'metadata': {'status': 'unavailable'}},
-        'gitlab': {'items': [], 'metadata': {}},
-        'commits': {path: [commit('a', 'Fix the parser'), commit('b' if path == '/work/repo' else 'c', 'Add tests')]
-                    for path in ('/work/repo', '/scratch/repo-copy')},
-    }
+def quarter(**changes):
+    return capture(since_at='2026-07-01T00:00:00Z', **changes)
 
 
 class CandidatesTest(unittest.TestCase):
@@ -75,7 +58,9 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn(f'{OTHER} "Change 8" (author: someone)', others)
         self.assertIn('you: reviewed (10-13)', others)
         self.assertIn('## Notification-only events (context, not work)\n- subscribed ×1', others)
-        self.assertIn('- Jira unavailable', digest)
+        data = capture()
+        data['jira']['metadata']['status'] = 'unavailable'
+        self.assertIn('- Jira unavailable', candidates(data))
 
     def test_copies_with_the_same_commits_are_listed_once(self):
         digest = candidates(capture())
@@ -85,14 +70,11 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn('    - ' + 'a' * 40 + ' Fix the parser\n    - ' + 'b' * 40 + ' Add tests', digest)
 
     def commit_digest(self, commits):
-        data = capture()
-        data['metadata']['repositories'] = [r for r in data['metadata']['repositories'] if r['path'] in commits]
-        data['commits'] = commits
-        return candidates(data)
+        return candidates(capture(commits=commits, repositories=[checkout(path, 'org/repo') for path in commits]))
 
     def test_distinct_commits_with_one_subject_each_stay_citeable(self):
-        second = dict(commit('b', 'Bump deps'), authored_at='2026-10-12T00:00:00Z', committed_at='2026-10-12T00:00:00Z')
-        third = dict(commit('c', 'Bump deps'), authored_at='2026-10-13T00:00:00Z', committed_at='2026-10-13T00:00:00Z')
+        second = commit('b', 'Bump deps', 12)
+        third = commit('c', 'Bump deps', 13)
         digest = self.commit_digest({'/work/repo': [commit('a', 'Bump deps'), second, third]})
         self.assertIn('(1 repositories, 3 commits)', digest)
         for sha in 'abc':
@@ -102,7 +84,7 @@ class CandidatesTest(unittest.TestCase):
 
     def test_subjects_that_differ_only_after_the_display_cut_are_not_merged(self):
         stem = 'Refactor the very long module name ' * 4
-        other = dict(commit('b', stem + 'second'), authored_at='2026-10-12T00:00:00Z', committed_at='2026-10-12T00:00:00Z')
+        other = commit('b', stem + 'second', 12)
         digest = self.commit_digest({'/work/repo': [commit('a', stem + 'first'), other]})
         self.assertNotIn('more with this subject', digest)
         self.assertIn('a' * 40, digest)
@@ -116,7 +98,7 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn('- /work/repo (remote org/repo): 1 commits', digest)
 
     def test_amended_copy_with_a_new_hash_counts_once_and_prefers_newest(self):
-        amended = dict(commit('b', 'Fix the parser\n\nbody'), committed_at='2026-10-12T00:00:00Z')
+        amended = commit('b', 'Fix the parser\n\nbody', committed_at='2026-10-12T00:00:00Z')
         digest = self.commit_digest({'/work/repo': [commit('a', 'Fix the parser')], '/scratch/repo-copy': [amended]})
         self.assertIn('(1 repositories, 1 commits)', digest)
         self.assertIn('- /scratch/repo-copy (remote org/repo): 1 commits', digest)
@@ -131,20 +113,15 @@ class CandidatesTest(unittest.TestCase):
         self.assertNotIn('b' * 40, digest)
 
     def test_same_work_in_unrelated_repositories_is_kept_in_each(self):
-        data = capture()
-        data['metadata']['repositories'][1] = {'path': '/work/other', 'identities': ['me@example.test'],
-                                               'remotes': [{'kind': 'github', 'host': 'github.com',
-                                                            'repo': 'org/other', 'name': 'origin'}]}
-        data['commits'] = {'/work/repo': [commit('a', 'Bump Go to 1.25')],
-                           '/work/other': [commit('d', 'Bump Go to 1.25')]}
-        digest = candidates(data)
+        digest = self.checkout_digest([checkout('/work/repo', 'org/repo'), checkout('/work/other', 'org/other')],
+                                      {'/work/repo': [commit('a', 'Bump Go to 1.25')], '/work/other': [commit('d', 'Bump Go to 1.25')]})
         self.assertIn('(2 repositories, 2 commits)', digest)
         self.assertIn('- /work/repo (remote org/repo): 1 commits', digest)
         self.assertIn('- /work/other (remote org/other): 1 commits', digest)
         self.assertNotIn('same commits also in', digest)
 
     def test_partly_overlapping_clones_fold_into_one_repository(self):
-        newer = dict(commit('c', 'Three'), authored_at='2026-10-12T00:00:00Z', committed_at='2026-10-12T00:00:00Z')
+        newer = commit('c', 'Three', 12)
         digest = self.commit_digest({'/work/repo': [commit('a', 'One'), commit('b', 'Two')],
                                      '/scratch/repo-copy': [commit('a', 'One'), commit('b', 'Two'), newer]})
         self.assertIn('(1 repositories, 3 commits)', digest)
@@ -157,7 +134,7 @@ class CandidatesTest(unittest.TestCase):
             self.assertEqual(digest.count(sha * 40), 1)
 
     def test_distinct_commits_are_untouched(self):
-        other = dict(commit('c', 'Fix the lexer'), authored_at='2026-10-12T00:00:00Z', committed_at='2026-10-12T00:00:00Z')
+        other = commit('c', 'Fix the lexer', 12)
         digest = self.commit_digest({'/work/repo': [commit('a', 'Fix the parser'), commit('b', 'Add tests'), other]})
         self.assertIn('(1 repositories, 3 commits)', digest)
         for sha in 'abc':
@@ -168,117 +145,91 @@ class CandidatesTest(unittest.TestCase):
         digest = self.commit_digest({'/work/repo': rows, '/scratch/repo-copy': [dict(r) for r in rows]})
         self.assertIn('## Local commits you authored (1 repositories, 2 commits)', digest)
 
-    def checkout_digest(self, remotes, commits):
-        data = capture()
-        data['metadata']['repositories'] = [{'path': path, 'identities': ['me@example.test'], 'remotes': rows}
-                                            for path, rows in remotes.items()]
-        data['commits'] = commits
-        return candidates(data)
-
-    @staticmethod
-    def later(sha, message, day):
-        return dict(commit(sha, message), authored_at=f'2026-10-{day}T00:00:00Z', committed_at=f'2026-10-{day}T00:00:00Z')
+    def checkout_digest(self, repositories, commits):
+        return candidates(capture(repositories=repositories, commits=commits))
 
     def test_checkouts_without_remotes_and_one_name_stay_apart(self):
-        digest = self.checkout_digest({'/home/u/a/test': [], '/home/u/b/test': []},
+        digest = self.checkout_digest([checkout('/home/u/a/test'), checkout('/home/u/b/test')],
                                       {'/home/u/a/test': [commit('a', 'Parser work')],
-                                       '/home/u/b/test': [self.later('b', 'Unrelated notes', 12)]})
+                                       '/home/u/b/test': [commit('b', 'Unrelated notes', 12)]})
         self.assertIn('(2 repositories, 2 commits)', digest)
         self.assertIn('- /home/u/a/test (no remote): 1 commits', digest)
         self.assertIn('- /home/u/b/test (no remote): 1 commits', digest)
 
     def test_checkouts_without_remotes_sharing_a_hash_fold(self):
-        digest = self.checkout_digest({'/home/u/a/test': [], '/home/u/b/test': []},
+        digest = self.checkout_digest([checkout('/home/u/a/test'), checkout('/home/u/b/test')],
                                       {'/home/u/a/test': [commit('a', 'Parser work')],
                                        '/home/u/b/test': [commit('a', 'Parser work')]})
         self.assertIn('(1 repositories, 1 commits)', digest)
 
     def test_host_only_remotes_do_not_join_checkouts(self):
-        def aur():
-            return [{'kind': 'other', 'host': 'aur.archlinux.org', 'repo': None, 'name': 'origin'}]
-        digest = self.checkout_digest({'/src/pkg-one': aur(), '/src/pkg-two': aur()},
+        digest = self.checkout_digest([checkout(path, None, host='aur.archlinux.org') for path in ('/src/pkg-one', '/src/pkg-two')],
                                       {'/src/pkg-one': [commit('a', 'Update to 1.2')],
-                                       '/src/pkg-two': [self.later('b', 'Update to 3.4', 12)]})
+                                       '/src/pkg-two': [commit('b', 'Update to 3.4', 12)]})
         self.assertIn('(2 repositories, 2 commits)', digest)
         self.assertNotIn('more commits in', digest)
 
     def test_extra_remotes_do_not_bridge_projects(self):
-        def gh(repo, name='origin'):
-            return {'kind': 'github', 'host': 'github.com', 'repo': repo, 'name': name}
+        lighthouse, shipyard, subm = (checkout('/src/' + name, 'org/' + name) for name in ('lighthouse', 'shipyard', 'subm'))
+        for entry in (lighthouse, subm):
+            entry['remotes'].append({'host': 'github.com', 'repo': 'org/shipyard', 'name': 'shipyard'})
         digest = self.checkout_digest(
-            {'/src/lighthouse': [gh('org/lighthouse'), gh('org/shipyard', 'shipyard')],
-             '/src/shipyard': [gh('org/shipyard')], '/src/subm': [gh('org/subm'), gh('org/shipyard', 'shipyard')]},
-            {'/src/lighthouse': [commit('a', 'LH fix')], '/src/shipyard': [self.later('b', 'Shipyard fix', 12)],
-             '/src/subm': [self.later('d', 'Subm fix', 13)]})
+            [lighthouse, shipyard, subm],
+            {'/src/lighthouse': [commit('a', 'LH fix')], '/src/shipyard': [commit('b', 'Shipyard fix', 12)],
+             '/src/subm': [commit('d', 'Subm fix', 13)]})
         self.assertIn('(3 repositories, 3 commits)', digest)
         self.assertNotIn('more commits in', digest)
 
     def test_fork_and_upstream_clones_sharing_history_count_amended_copies_once(self):
         digest = self.checkout_digest(
-            {'/src/repo': [{'kind': 'github', 'host': 'github.com', 'repo': 'org/repo', 'name': 'origin'}],
-             '/review/repo-fork': [{'kind': 'github', 'host': 'github.com', 'repo': 'me/repo', 'name': 'origin'}]},
+            [checkout('/src/repo', 'org/repo'), checkout('/review/repo-fork', 'me/repo')],
             {'/src/repo': [commit('a', 'Shared'), commit('b', 'Fix parser')],
-             '/review/repo-fork': [commit('a', 'Shared'), dict(commit('e', 'Fix parser'), committed_at='2026-10-12T00:00:00Z'),
-                                   self.later('f', 'Fork only', 13)]})
+             '/review/repo-fork': [commit('a', 'Shared'), commit('e', 'Fix parser', committed_at='2026-10-12T00:00:00Z'),
+                                   commit('f', 'Fork only', 13)]})
         self.assertIn('(1 repositories, 3 commits)', digest)
         self.assertNotIn('b' * 40, digest)
         for sha in 'aef':
             self.assertEqual(digest.count(sha * 40), 1)
 
-    @staticmethod
-    def remote(repo, host='github.com'):
-        return [{'kind': 'github', 'host': host, 'repo': repo, 'name': 'origin'}]
-
     def test_fork_clone_at_a_plain_path_does_not_label_upstream_work(self):
         upstream = '/src/go/src/github.com/org/repo'
-        digest = self.checkout_digest({'/src/repo': self.remote('me/repo'), upstream: self.remote('org/repo')},
+        digest = self.checkout_digest([checkout('/src/repo', 'me/repo'), checkout(upstream, 'org/repo')],
                                       {'/src/repo': [commit('a', 'Shared')],
-                                       upstream: [commit('a', 'Shared'), self.later('b', 'Upstream fix', 12)]})
+                                       upstream: [commit('a', 'Shared'), commit('b', 'Upstream fix', 12)]})
         self.assertIn(f'- {upstream} (remote me/repo, org/repo): 2 commits', digest)
         self.assertNotIn('side project or fork?', digest)
 
     def test_checkout_without_a_remote_does_not_hide_its_remote_clone(self):
-        data = capture()
-        data['metadata'].update(since_at='2026-09-01T00:00:00Z', to_at='2026-11-01T00:00:00Z')
-        data['metadata']['repositories'] = [
-            {'path': '/src/r', 'identities': ['me@example.test'], 'remotes': []},
-            {'path': '/src/r2', 'identities': ['me@example.test'], 'remotes': self.remote('org/r')}]
-        data['commits'] = {'/src/r': [commit('a', 'One')], '/src/r2': [commit('a', 'One'), self.later('b', 'Two', 12)]}
-        digest = candidates(data)
+        digest = candidates(quarter(repositories=[checkout('/src/r'), checkout('/src/r2', 'org/r')],
+                                    commits={'/src/r': [commit('a', 'One')], '/src/r2': [commit('a', 'One'), commit('b', 'Two', 12)]}))
         self.assertNotIn('small repositories without a remote', digest)
         self.assertIn('- /src/r2 (remote org/r): 2 commits', digest)
 
     def test_same_owner_and_name_on_different_hosts_stay_apart(self):
         digest = self.checkout_digest(
-            {'/src/gh/notes': self.remote('me2/notes'), '/src/gl/notes': self.remote('me2/notes', 'gitlab.com')},
+            [checkout('/src/gh/notes', 'me2/notes'), checkout('/src/gl/notes', 'me2/notes', host='gitlab.com')],
             {'/src/gh/notes': [commit('a', 'Update')], '/src/gl/notes': [commit('b', 'Update')]})
         self.assertIn('(2 repositories, 2 commits)', digest)
 
     def test_origins_differing_only_in_case_fold(self):
-        rebased = dict(commit('b', 'Fix'), committed_at='2026-10-12T00:00:00Z')
-        digest = self.checkout_digest({'/src/a/repo': self.remote('Org/Repo'), '/src/b/repo': self.remote('org/repo')},
+        rebased = commit('b', 'Fix', committed_at='2026-10-12T00:00:00Z')
+        digest = self.checkout_digest([checkout('/src/a/repo', 'Org/Repo'), checkout('/src/b/repo', 'org/repo')],
                                       {'/src/a/repo': [commit('a', 'Fix')], '/src/b/repo': [rebased]})
         self.assertIn('(1 repositories, 1 commits)', digest)
         self.assertNotIn('a' * 40, digest)
 
     def test_more_commits_in_another_checkout_note_the_rest(self):
         digest = self.checkout_digest(
-            {'/src/repo': capture()['metadata']['repositories'][0]['remotes'],
-             '/src/repo-worktree': capture()['metadata']['repositories'][0]['remotes']},
+            [checkout('/src/repo', 'org/repo'), checkout('/src/repo-worktree', 'org/repo')],
             {'/src/repo': [commit('a', 'Main')],
-             '/src/repo-worktree': [self.later(f'{i:02x}', f'Work {i}', 10 + i % 5) for i in range(16, 40)]})
+             '/src/repo-worktree': [commit(f'{i:02x}', f'Work {i}', 10 + i % 5) for i in range(16, 40)]})
         self.assertIn('(1 repositories, 25 commits)', digest)
         self.assertIn('  - more commits in /src/repo-worktree (cite with that path):', digest)
         self.assertIn("    - (+4 more commits; jq '.commits[\"/src/repo-worktree\"]' data.json lists them)", digest)
 
     def test_jira_updates_without_comments_and_pushed_prs_are_not_lost(self):
-        data = capture()
-        data['jira'] = {'metadata': {'status': 'ok'}, 'activity': [], 'issues': [
-            {'key': 'NET-5', 'url': 'https://jira.example.test/browse/NET-5', 'title': 'Closed bug',
-             'status': 'Done', 'status_category': 'done', 'sensitive': False, 'roles': ['updated_by', 'assigned'],
-             'pr_links': [], 'review_links': []}]}
-        pushed = pr('https://github.com/org/repo/pull/9', 9, 'me')
-        data['github']['context_prs'].append(pushed)
+        data = capture(tickets=[ticket('NET-5', 'Closed bug', status='Done', roles=['updated_by', 'assigned'])])
+        data['github']['context_prs'].append(pull(9))
         digest = candidates(data)
         self.assertIn('tickets you updated in other ways (1;', digest)
         self.assertIn('[Done] https://jira.example.test/browse/NET-5 "Closed bug"', digest)
@@ -286,12 +237,8 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn('https://github.com/org/repo/pull/9 "Change 9" updated 10-12', digest)
 
     def test_a_ticket_last_updated_before_the_window_is_not_listed_as_your_update(self):
-        data = capture()
-        data['jira'] = {'metadata': {'status': 'ok'}, 'activity': [], 'issues': [
-            {'key': key, 'url': f'https://jira.example.test/browse/{key}', 'title': 'Bug', 'status': 'Closed',
-             'sensitive': False, 'roles': ['updated_by'], 'pr_links': [], 'review_links': [], 'updated_at': updated}
-            for key, updated in (('NET-1', '2026-10-08T23:00:00Z'), ('NET-2', '2026-10-09T00:00:00Z'), ('NET-3', None))]}
-        digest = candidates(data)
+        digest = candidates(capture(tickets=[ticket(key, roles=['updated_by'], updated_at=updated) for key, updated in (
+            ('NET-1', '2026-10-08T23:00:00Z'), ('NET-2', '2026-10-09T00:00:00Z'), ('NET-3', None))]))
         self.assertIn('tickets you updated in other ways (2;', digest)
         self.assertNotIn('NET-1', digest)
 
@@ -349,13 +296,8 @@ class CandidatesTest(unittest.TestCase):
             self.assertNotIn('- none\n', digest)
 
     def test_quarter_groups_work_by_epic_then_repository(self):
-        data = capture()
-        data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
         epic = {'key': 'NET-1', 'fields': {'summary': 'Gateway resilience'}}
-        data['jira'] = {'metadata': {'status': 'ok'}, 'activity': [], 'issues': [
-            {'key': key, 'url': f'https://jira.example.test/browse/{key}', 'title': title, 'status': 'Done',
-             'sensitive': False, 'roles': [], 'pr_links': [], 'review_links': [], 'detail': {'fields': fields}}
-            for key, title, fields in (('NET-5', 'Failover', {'parent': epic}), ('NET-1', 'Gateway resilience', {}))]}
+        data = quarter(tickets=[ticket('NET-5', 'Failover', {'parent': epic}), ticket('NET-1', 'Gateway resilience')])
         data['github']['prs'][0]['jira_links'] = [{'key': 'NET-5', 'url': 'https://jira.example.test/browse/NET-5'}]
         digest = candidates(data)
         self.assertIn('## Overview: items with your activity per repository and month', digest)
@@ -366,14 +308,8 @@ class CandidatesTest(unittest.TestCase):
         self.assertNotIn('## GitHub: your PRs and issues', digest)
 
     def test_quarter_hides_a_restricted_epic_title_behind_a_readable_ticket(self):
-        data = capture()
-        data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
         epic = {'key': 'SEC-1', 'fields': {'summary': 'Embargoed flaw'}}
-        data['jira'] = {'metadata': {'status': 'ok'}, 'activity': [], 'issues': [
-            {'key': key, 'url': f'https://jira.example.test/browse/{key}', 'title': title, 'status': 'Done',
-             'sensitive': sensitive, 'roles': [], 'pr_links': [], 'review_links': [], 'detail': {'fields': fields}}
-            for key, title, sensitive, fields in (('NET-5', 'Failover', False, {'parent': epic}),
-                                                  ('SEC-1', 'Embargoed flaw', True, {}))]}
+        data = quarter(tickets=[ticket('NET-5', 'Failover', {'parent': epic}), ticket('SEC-1', 'Embargoed flaw', sensitive=True)])
         data['github']['prs'][0]['jira_links'] = [{'key': 'NET-5', 'url': 'https://jira.example.test/browse/NET-5'}]
         digest = candidates(data)
         self.assertIn('### epic SEC-1: 1 items', digest)
@@ -388,15 +324,10 @@ class CandidatesTest(unittest.TestCase):
                   'custom_field': {'customfield_1': URL}}
 
         def heading(title, body='', fields=None):
-            data = capture()
-            data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
+            data = quarter(tickets=[
+                ticket(key, fields={name: value for proof in (fields or {}).get(key, []) for name, value in places[proof].items()})
+                for key in ('ACM-12', 'NET-900')])
             data['github']['prs'][0].update(title=title, body=body)
-            data['jira'] = {'metadata': {'status': 'ok', 'site': 'jira.example.test'}, 'activity': [], 'issues': [
-                {'key': key, 'url': f'https://jira.example.test/browse/{key}', 'title': f'About {key}', 'status': 'Done',
-                 'sensitive': False, 'roles': [],
-                 'detail': {'fields': {name: value for proof in (fields or {}).get(key, [])
-                                       for name, value in places[proof].items()}}}
-                for key in ('ACM-12', 'NET-900')]}
             associate_work(data['jira'], data['github'])
             digest = candidates(data)
             return [line.split(' "')[0] for line in digest.splitlines() if line.startswith('### ticket')]
@@ -418,17 +349,12 @@ class CandidatesTest(unittest.TestCase):
                          ['### ticket ACM-12'])
 
     def test_quarter_keeps_reviewed_prs_apart_from_your_own_with_the_same_title(self):
-        data = capture()
-        data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
-        data['github'].update(prs=[], context_prs=[], activity=[])
+        data = quarter(prs=[], context_prs=[], activity=[])
         for number, (repo, author) in enumerate(
                 [('org/a', 'me'), ('org/b', 'me'), ('org/c', 'me'), ('org/a', 'bob'), ('org/a', 'bob')], 20):
-            url = f'https://github.com/{repo}/pull/{number}'
-            data['github']['prs' if author == 'me' else 'context_prs'].append(
-                {**pr(url, number, author, '2026-08-20T00:00:00Z'), 'repo': repo, 'title': 'Bump x/net'})
-            data['github']['activity'].append({
-                'item_url': url, 'repo': repo, 'number': number, 'actor': 'me', 'url': url, 'id': number, 'body': '',
-                'action': 'opened' if author == 'me' else 'review', 'at': '2026-07-10T00:00:00Z'})
+            item = pull(number, author, '2026-08-20T00:00:00Z', repo, title='Bump x/net')
+            data['github']['prs' if author == 'me' else 'context_prs'].append(item)
+            data['github']['activity'].append(event(item, 'opened' if author == 'me' else 'review', '2026-07-10T00:00:00Z'))
         digest = candidates(data)
         # Your PRs count when they merged, others' when you acted on them.
         self.assertIn('- org/a: Aug 1, Jul 2\n', digest)
@@ -438,11 +364,8 @@ class CandidatesTest(unittest.TestCase):
         self.assertNotIn('5×', digest)
 
     def test_quarter_names_what_tells_folded_titles_apart(self):
-        data = capture()
-        data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
-        data['github']['prs'] = [{**pr(URL[:-1] + str(n), n, 'me', '2026-08-20T00:00:00Z'), 'title': title}
-                                 for n, title in ((7, 'Release 0.23.4'), (8, 'Release 0.24.0'), (9, 'Release'))]
-        data['github']['activity'] = []
+        data = quarter(activity=[], prs=[pull(n, merged_at='2026-08-20T00:00:00Z', title=title) for n, title in (
+            (7, 'Release 0.23.4'), (8, 'Release 0.24.0'), (9, 'Release'))])
         digest = candidates(data)
         self.assertIn('- 3× "Release 0.23.4" (merged ×3; 1 repo: org/repo; 08-20): varies: 0.23.4, 0.24.0, none: ', digest)
         for item in data['github']['prs']:
@@ -451,15 +374,10 @@ class CandidatesTest(unittest.TestCase):
 
     def fan_out(self, titles, tickets=()):
         """A quarter's digest of merged PRs, given as (repo, title)."""
-        data = capture()
-        data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
-        data['jira']['issues'] = [{'key': key, 'title': 'Tracker', 'status': 'Closed', 'sensitive': False,
-                                   'url': f'https://jira.example.test/browse/{key}'} for key in tickets]
-        data['github']['prs'] = [
-            {**pr(f'https://github.com/org/{repo}/pull/{n}', n, 'me', '2026-08-20T00:00:00Z'), 'title': title, 'repo': f'org/{repo}'}
-            for n, (repo, title) in enumerate(titles, 1)]
-        data['github']['activity'] = []
-        return candidates(data)
+        return candidates(quarter(
+            activity=[], tickets=[ticket(key) for key in tickets],
+            prs=[pull(n, merged_at='2026-08-20T00:00:00Z', repo=f'org/{repo}', title=title)
+                 for n, (repo, title) in enumerate(titles, 1)]))
 
     def test_quarter_names_one_change_tracked_by_a_ticket_per_repository(self):
         digest = self.fan_out([
@@ -490,16 +408,10 @@ class CandidatesTest(unittest.TestCase):
         data = capture()
         data['github']['prs'][0]['body'] = '## What this PR does\n\nFixes failover when the lease expires.'
         data['github']['activity'][1]['body'] = 'Looks right; please split the controller change.'
-        data['github']['activity'].append({'item_url': OTHER, 'repo': 'org/repo', 'number': 8, 'actor': 'me',
-                                           'action': 'issue_comment', 'at': '2026-10-14T00:00:00Z', 'url': OTHER,
-                                           'id': 3, 'body': '/test all'})
-        draft = {**pr('https://github.com/org/repo/pull/10', 10, 'me'), 'draft': True}
-        abandoned = {**pr('https://github.com/org/repo/pull/11', 11, 'me'), 'state': 'closed'}
+        draft, abandoned = pull(10, draft=True), pull(11, state='closed')
         data['github']['prs'] += [draft, abandoned]
-        for item in (draft, abandoned):
-            data['github']['activity'].append({'item_url': item['url'], 'repo': 'org/repo', 'number': item['number'],
-                                               'actor': 'me', 'action': 'opened', 'at': '2026-10-11T00:00:00Z',
-                                               'url': item['url'], 'id': item['number'], 'body': ''})
+        data['github']['activity'] += [event(data['github']['context_prs'][0], 'issue_comment', '2026-10-14T00:00:00Z', body='/test all'),
+                                       *(event(item, 'opened', '2026-10-11T00:00:00Z') for item in (draft, abandoned))]
         digest = candidates(data)
         self.assertIn('  - summary: Fixes failover when the lease expires.', digest)
         self.assertIn('  - your latest note: Looks right; please split the controller change.', digest)
@@ -508,8 +420,7 @@ class CandidatesTest(unittest.TestCase):
         self.assertIn('[closed unmerged] https://github.com/org/repo/pull/11', digest)
 
     def test_a_jira_document_comment_shows_only_its_prose(self):
-        data = capture()
-        url = 'https://jira.example.test/browse/NET-5'
+        data = capture(tickets=[ticket('NET-5')])
         body = {'type': 'doc', 'version': 1, 'content': [
             {'type': 'paragraph', 'content': [
                 {'type': 'mention', 'attrs': {'id': '712020:abc', 'text': '@Ana', 'accessLevel': ''}},
@@ -517,11 +428,7 @@ class CandidatesTest(unittest.TestCase):
                 {'type': 'text', 'text': '.'}, {'type': 'hardBreak'},
                 {'type': 'inlineCard', 'attrs': {'url': URL}}]},
             {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Closing.'}]}]}
-        data['jira'] = {'metadata': {'status': 'ok'}, 'issues': [
-            {'key': 'NET-5', 'url': url, 'title': 'Failover', 'status': 'Done', 'sensitive': False, 'roles': [],
-             'pr_links': [], 'review_links': []}],
-            'activity': [{'key': 'NET-5', 'kind': 'comment_created', 'occurred_at': '2026-10-12T00:00:00Z',
-                          'sensitive': False, 'source': {'body': body}}]}
+        data['jira']['activity'] = [{'key': 'NET-5', 'occurred_at': '2026-10-12T00:00:00Z', 'source': {'body': body}}]
         self.assertIn(f'  - your latest note: @Ana verified on AWS. {URL} Closing.\n', candidates(data))
 
     def test_latest_note_leaves_out_quoted_text_and_bot_commands(self):
@@ -552,52 +459,33 @@ class CandidatesTest(unittest.TestCase):
 
     def test_an_item_closed_after_the_window_is_not_shown_as_closed_in_it(self):
         issue = 'https://github.com/org/repo/issues/12'
-        for since in ('2026-10-09T00:00:00Z', '2026-07-01T00:00:00Z'):
-            data = capture()
-            data['metadata']['since_at'] = since
-            late = {**pr(OTHER, 8, 'me'), 'state': 'closed', 'closed_at': '2026-10-20T00:00:00Z'}
-            data['github'].update(context_prs=[late], issues=[{**late, 'url': issue, 'number': 12, 'title': 'Leak',
-                                                               'closed_at': '2026-10-14T00:00:00Z'}])
-            data['github']['activity'].append({'item_url': issue, 'repo': 'org/repo', 'number': 12, 'actor': 'me',
-                                               'action': 'opened', 'at': '2026-10-10T00:00:00Z', 'url': issue,
-                                               'id': 12, 'body': ''})
+        late = pull(8, state='closed', closed_at='2026-10-20T00:00:00Z')
+        closed = pull(12, url=issue, state='closed', closed_at='2026-10-14T00:00:00Z')
+        for data in (capture(context_prs=[late]), quarter(context_prs=[late])):
+            data['github']['issues'] = [closed]
+            data['github']['activity'].append(event(closed, 'opened', '2026-10-10T00:00:00Z'))
             digest = candidates(data)
             self.assertIn(f'[closed after window 10-20] {OTHER}', digest)
             self.assertIn(f'[closed] {issue}', digest)
 
     def test_personal_namespace_repositories_follow_work_repositories(self):
         data = capture()
-        own = [{'kind': 'github', 'host': 'github.com', 'repo': 'me/dotfiles', 'name': 'origin'}]
-        data['metadata']['repositories'].append({'path': '/home/me/dotfiles', 'identities': ['me@example.test'],
-                                                 'remotes': own})
+        data['metadata']['repositories'].append(checkout('/home/me/dotfiles', 'me/dotfiles'))
         data['commits']['/home/me/dotfiles'] = [commit(c, f'Tweak {c}') for c in 'def']
         digest = candidates(data)
         self.assertLess(digest.index('- /work/repo'), digest.index('- /home/me/dotfiles'))
         self.assertIn('[only your own namespace: side project or fork?]', digest)
 
     def test_quarter_collapses_fanned_out_changes_and_restricted_tickets(self):
-        data = capture()
-        data['metadata']['since_at'] = '2026-07-01T00:00:00Z'
-        data['github']['prs'] = []
-        data['github']['activity'] = []
-        for index, repo in enumerate(('org/a', 'org/b', 'org/c')):
-            for branch in ('devel', 'release-0.22'):
-                number = 10 * index + len(branch)
-                url = f'https://github.com/{repo}/pull/{number}'
-                data['github']['prs'].append({**pr(url, number, 'me', '2026-08-02T00:00:00Z'), 'repo': repo,
-                                              'title': f'Bump x/net for CVEs ({branch})'})
-        late = {**pr('https://github.com/org/a/pull/99', 99, 'me'), 'repo': 'org/a', 'title': 'Late fix',
-                'state': 'merged', 'merged_at': '2026-10-20T00:00:00Z'}
-        data['github']['prs'].append(late)
-        data['github']['activity'].append({'item_url': late['url'], 'repo': 'org/a', 'number': 99, 'actor': 'me',
-                                           'action': 'review', 'at': '2026-09-01T00:00:00Z', 'url': late['url'],
-                                           'id': 1, 'body': ''})
-        data['jira'] = {'metadata': {'status': 'ok'}, 'issues': [
-            {'key': f'SEC-{n}', 'url': f'https://jira.example.test/browse/SEC-{n}', 'title': 'Hidden', 'status': 'Closed',
-             'sensitive': True, 'roles': [], 'pr_links': [], 'review_links': [],
-             'detail': {'fields': {'issuetype': {'name': 'Vulnerability'}}}} for n in range(3)],
-            'activity': [{'key': f'SEC-{n}', 'kind': 'comment_created', 'occurred_at': '2026-08-03T00:00:00Z',
-                          'sensitive': True, 'source': {}} for n in range(3)]}
+        late = pull(99, repo='org/a', title='Late fix', merged_at='2026-10-20T00:00:00Z')
+        data = quarter(
+            prs=[pull(10 * index + len(branch), merged_at='2026-08-02T00:00:00Z', repo=repo, title=f'Bump x/net for CVEs ({branch})')
+                 for index, repo in enumerate(('org/a', 'org/b', 'org/c')) for branch in ('devel', 'release-0.22')] + [late],
+            activity=[event(late, 'review', '2026-09-01T00:00:00Z')],
+            tickets=[ticket(f'SEC-{n}', status='Closed', sensitive=True, fields={'issuetype': {'name': 'Vulnerability'}})
+                     for n in range(3)])
+        data['jira']['activity'] = [{'key': f'SEC-{n}', 'occurred_at': '2026-08-03T00:00:00Z', 'sensitive': True, 'source': {}}
+                                    for n in range(3)]
         digest = candidates(data)
         self.assertIn('## Cross-repository patterns', digest)
         self.assertIn('- 6× "Bump x/net for CVEs (devel)" (merged ×6; 3 repos: org/a, org/b, org/c; 08-02)', digest)

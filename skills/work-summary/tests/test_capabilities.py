@@ -13,8 +13,8 @@ from unittest.mock import Mock, patch
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
+from builders import GitSandbox  # noqa: E402
 import capabilities  # noqa: E402
-import evidence  # noqa: E402
 import local_sources  # noqa: E402
 
 
@@ -75,70 +75,6 @@ class CapabilitiesTest(unittest.TestCase):
         self.assertEqual(capability['status'], 'ok')
         self.assertEqual(len(warnings), 1)
 
-    def test_native_git_only_capture_works_without_home_environment_variable(self):
-        with tempfile.TemporaryDirectory(prefix='work-summary-capabilities.') as directory:
-            root = Path(directory).resolve()
-            repo = root / 'repo'
-            repo.mkdir()
-            env = {**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': str(root / 'empty-config'),
-                   'GIT_TERMINAL_PROMPT': '0', 'GIT_ALLOW_PROTOCOL': '', 'GIT_NO_LAZY_FETCH': '1'}
-            for key in ('HOME', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
-                        'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-                        'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'):
-                env.pop(key, None)
-
-            def git(*args):
-                return subprocess.run(['git', '-C', str(repo), *args], env=env,
-                                      check=True, capture_output=True, text=True).stdout.strip()
-
-            git('init', '-q', '--initial-branch=main')
-            git('config', 'user.name', 'Fixture Author')
-            git('config', 'user.email', 'fixture@example.test')
-            git('commit', '--allow-empty', '-qm', 'Concrete local work')
-            sha = git('rev-parse', 'HEAD')
-            end = datetime.now(timezone.utc).replace(microsecond=0)
-            warnings = []
-            with patch.dict(os.environ, env, clear=True), patch.dict(evidence.GIT_ENV, env, clear=True):
-                local, status, capability = capabilities.collect_local_safely(
-                    local_sources.collect_local, [str(repo)], end - timedelta(days=7), end, warnings.append)
-            self.assertEqual(status, 'ok', warnings)
-            self.assertEqual(capability['status'], 'ok')
-            self.assertEqual(local['metadata']['repos_searched'], 1)
-            self.assertEqual([row['hash'] for row in local['commits'][str(repo)]], [sha])
-            self.assertEqual(local['commits'][str(repo)][0]['author_email'], 'fixture@example.test')
-            # HOME plus passwd lookup can be unavailable in an isolated runtime.
-            # Explicit roots and cwd must still yield real Git evidence.
-            expanduser = Path.expanduser
-
-            def expand(path):
-                if str(path).startswith('~'):
-                    raise RuntimeError('No home')
-                return expanduser(path)
-
-            for roots in ([str(repo)], [], ['~/unavailable', str(repo)]):
-                with self.subTest(home_lookup='unavailable', roots=roots), \
-                        patch.dict(os.environ, env, clear=True), patch.dict(evidence.GIT_ENV, env, clear=True), \
-                        patch.object(local_sources.Path, 'home', side_effect=RuntimeError('No home')), \
-                        patch.object(local_sources.Path, 'expanduser', new=expand), \
-                        patch.object(local_sources.Path, 'cwd', return_value=repo):
-                    warnings = []
-                    local, status, capability = capabilities.collect_local_safely(
-                        local_sources.collect_local, roots, end - timedelta(days=7), end, warnings.append)
-                self.assertEqual(status, 'partial', warnings)
-                self.assertEqual(capability['status'], 'ok')
-                self.assertEqual(local['metadata']['scan_roots'], [str(repo)])
-                self.assertEqual([row['hash'] for row in local['commits'][str(repo)]], [sha])
-                self.assertTrue(any('Home directory could not be resolved' in warning for warning in warnings))
-            with patch.dict(os.environ, env, clear=True), patch.dict(evidence.GIT_ENV, env, clear=True), \
-                    patch.object(local_sources.Path, 'home', return_value=root / 'missing-home'), \
-                    patch.object(local_sources.Path, 'cwd', return_value=repo):
-                warnings = []
-                local, status, _ = capabilities.collect_local_safely(
-                    local_sources.collect_local, [], end - timedelta(days=7), end, warnings.append)
-            self.assertEqual(status, 'partial', warnings)
-            self.assertEqual([row['hash'] for row in local['commits'][str(repo)]], [sha])
-            self.assertTrue(any('Default scan root is missing' in warning for warning in warnings))
-
     def test_shell_entrypoints_missing_or_unusable_python_have_actionable_empty_stdout(self):
         with tempfile.TemporaryDirectory(prefix='work-summary-launcher.') as directory:
             root = Path(directory)
@@ -172,6 +108,57 @@ class CapabilitiesTest(unittest.TestCase):
             self.assertEqual(result.stdout, '')
             self.assertIn('Days must be a positive integer', result.stderr)
             self.assertNotIn('dirname', result.stderr)
+
+
+class LocalCaptureTest(GitSandbox):
+    def test_native_git_only_capture_works_without_home_environment_variable(self):
+        repo = self.repo('repo', 'Concrete local work')
+        self.env.pop('HOME')
+        self.isolate_collector()
+        env = self.env
+        sha = self.git(repo, 'rev-parse', 'HEAD')
+        end = datetime.now(timezone.utc).replace(microsecond=0)
+        warnings = []
+        with patch.dict(os.environ, env, clear=True):
+            local, status, capability = capabilities.collect_local_safely(
+                local_sources.collect_local, [str(repo)], end - timedelta(days=7), end, warnings.append)
+        self.assertEqual(status, 'ok', warnings)
+        self.assertEqual(capability['status'], 'ok')
+        self.assertEqual(local['metadata']['repos_searched'], 1)
+        self.assertEqual([row['hash'] for row in local['commits'][str(repo)]], [sha])
+        self.assertEqual(local['commits'][str(repo)][0]['author_email'], 'me@example.test')
+        # HOME plus passwd lookup can be unavailable in an isolated runtime.
+        # Explicit roots and cwd must still yield real Git evidence.
+        expanduser = Path.expanduser
+
+        def expand(path):
+            if str(path).startswith('~'):
+                raise RuntimeError('No home')
+            return expanduser(path)
+
+        for roots in ([str(repo)], [], ['~/unavailable', str(repo)]):
+            with self.subTest(home_lookup='unavailable', roots=roots), \
+                    patch.dict(os.environ, env, clear=True), \
+                    patch.object(local_sources.Path, 'home', side_effect=RuntimeError('No home')), \
+                    patch.object(local_sources.Path, 'expanduser', new=expand), \
+                    patch.object(local_sources.Path, 'cwd', return_value=repo):
+                warnings = []
+                local, status, capability = capabilities.collect_local_safely(
+                    local_sources.collect_local, roots, end - timedelta(days=7), end, warnings.append)
+            self.assertEqual(status, 'partial', warnings)
+            self.assertEqual(capability['status'], 'ok')
+            self.assertEqual(local['metadata']['scan_roots'], [str(repo)])
+            self.assertEqual([row['hash'] for row in local['commits'][str(repo)]], [sha])
+            self.assertTrue(any('Home directory could not be resolved' in warning for warning in warnings))
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(local_sources.Path, 'home', return_value=self.root / 'missing-home'), \
+                patch.object(local_sources.Path, 'cwd', return_value=repo):
+            warnings = []
+            local, status, _ = capabilities.collect_local_safely(
+                local_sources.collect_local, [], end - timedelta(days=7), end, warnings.append)
+        self.assertEqual(status, 'partial', warnings)
+        self.assertEqual([row['hash'] for row in local['commits'][str(repo)]], [sha])
+        self.assertTrue(any('Default scan root is missing' in warning for warning in warnings))
 
 
 if __name__ == '__main__':

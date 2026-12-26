@@ -6,8 +6,6 @@ done (PRs 59–68); their history is in git. Verify every change by diffing
 
 ## Open
 
-- **Tests:** one shared capture builder in `tests/`; collapse the scanner tests
-  into one table-driven test.
 - **Digest:** optionally show Jira field names ("status→Closed").
 - **Fallback renderer:** consider replacing the no-analysis list with the digest.
 
