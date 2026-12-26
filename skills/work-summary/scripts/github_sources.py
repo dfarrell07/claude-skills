@@ -97,29 +97,17 @@ class Github:
         base = query
         if created_until is not None:
             query = f'{base} created:<={iso(created_until)}'
-        info = self.coverage.setdefault(key, {'status': 'ok', 'pages': 0, 'count': 0,
-                                             'query': query, 'incomplete_results': False})
-        found, seen = [], set()
-        requests = 0
-        observed = datetime.now(UTC).replace(microsecond=0)
-        if created_until is not None:
-            observed = min(observed, created_until)
-        epoch = datetime(1970, 1, 1, tzinfo=UTC)
-        info['partition_observed_at'] = iso(observed)
+        info = self.coverage.setdefault(key, {'status': 'ok', 'pages': 0, 'count': 0, 'query': query})
+        found, requests = {}, 0
 
         def read(search_query, lower=None, upper=None):
+            """(reported total, results are cut short, every row was created inside the bounds)"""
             nonlocal requests
-            record = {'query': search_query, 'pages': 0, 'count': 0,
-                      'status': 'ok', 'incomplete_results': False}
-            if lower is not None:
-                record.update(since_at=iso(lower), to_at=iso(upper))
-                info.setdefault('created_partitions', []).append(record)
-            local_seen, first_total, capped, in_bounds = set(), None, False, True
+            seen, total, capped, in_bounds = set(), None, False, True
             for page in range(1, LIMIT // PAGE_SIZE + 1):
                 if requests >= MAX_SEARCH_REQUESTS:
-                    record['status'] = 'partial'
                     self.problem(key, 'search stopped at its request cap; results may be incomplete')
-                    return record, True, False
+                    return total, True, False
                 requests += 1
                 try:
                     response = self.api('--method', 'GET', 'search/issues', '-f', 'q=' + search_query,
@@ -127,64 +115,50 @@ class Github:
                     require(isinstance(response, dict) and integer(response.get('total_count'))
                             and type(response.get('incomplete_results')) is bool and isinstance(response.get('items'), list)
                             and len(response['items']) <= PAGE_SIZE, 'Malformed GitHub search')
-                    total = response['total_count']
-                    record['pages'] += 1
-                    info['pages'] += 1
-                    record['total_count'] = total
-                    if lower is None:
-                        info['total_count'] = total
-                    if first_total is not None and total != first_total:
-                        record['status'] = 'partial'
-                        self.problem(key, 'result count changed during collection')
-                    first_total = total if first_total is None else first_total
-                    record['incomplete_results'] |= response['incomplete_results']
-                    info['incomplete_results'] |= response['incomplete_results']
-                    capped |= response['incomplete_results'] or total > LIMIT
-                    for row in response['items']:
-                        try:
-                            item = rest_item(row, kind, self.host)
-                            identity = (self.host.casefold(), item['repo'].casefold(), item['number'])
-                            require(identity not in local_seen, 'Duplicate item during paging')
-                            local_seen.add(identity)
-                            if lower is not None and not lower <= timestamp(item['created_at']) <= upper:
-                                in_bounds = False
-                                record['status'] = 'partial'
-                            if identity not in seen:
-                                seen.add(identity)
-                                found.append(item)
-                        except ERRORS:
-                            record['status'] = 'partial'
-                            self.problem(key, 'an invalid/duplicate item was skipped')
-                    record['count'] = len(local_seen)
-                    info['count'] = len(found)
-                    # A capped child needs narrower queries, not another nine
-                    # pages of the same truncated inventory.
-                    if lower is not None and capped and in_bounds:
-                        break
-                    expected = min(PAGE_SIZE, max(0, min(total, LIMIT) - (page - 1) * PAGE_SIZE))
-                    if len(response['items']) < expected:
-                        if capped:
-                            break
-                        record['status'] = 'partial'
-                        self.problem(key, 'server returned fewer rows than its reported count')
-                        break
-                    if page * PAGE_SIZE >= min(total, LIMIT):
-                        if not capped and len(local_seen) != min(total, LIMIT):
-                            record['status'] = 'partial'
-                            self.problem(key, 'search count disagrees with retained rows')
-                        break
                 except ERRORS:
-                    record['status'] = 'partial'
                     self.problem(key, 'search failed; retained earlier pages')
+                    break
+                info['pages'] += 1
+                if total is not None and response['total_count'] != total:
+                    self.problem(key, 'result count changed during collection')
+                total = response['total_count']
+                capped |= response['incomplete_results'] or total > LIMIT
+                for row in response['items']:
+                    try:
+                        item = rest_item(row, kind, self.host)
+                        identity = item['url'].casefold()
+                        require(identity not in seen, 'Duplicate item during paging')
+                    except ERRORS:
+                        self.problem(key, 'an invalid/duplicate item was skipped')
+                        continue
+                    seen.add(identity)
+                    in_bounds &= lower is None or lower <= timestamp(item['created_at']) <= upper
+                    found.setdefault(identity, item)
+                info['count'] = len(found)
+                # A capped child needs narrower queries, not another nine
+                # pages of the same truncated inventory.
+                if lower is not None and capped and in_bounds:
+                    break
+                retrievable = min(total, LIMIT)
+                if len(response['items']) < min(PAGE_SIZE, retrievable - (page - 1) * PAGE_SIZE):
+                    if not capped:
+                        self.problem(key, 'server returned fewer rows than its reported count')
+                    break
+                if page * PAGE_SIZE >= retrievable:
+                    if not capped and len(seen) != retrievable:
+                        self.problem(key, 'search count disagrees with retained rows')
                     break
             if not in_bounds:
                 self.problem(key, 'GitHub ignored a creation-date filter used to split the search; results may be incomplete')
-            return record, capped, in_bounds
+            return total, capped, in_bounds
 
-        root, capped, _ = read(query)
+        total, capped, _ = read(query)
         if not capped:
-            return found
-        pending = deque([(epoch, observed)])
+            return list(found.values())
+        observed = datetime.now(UTC).replace(microsecond=0)
+        if created_until is not None:
+            observed = min(observed, created_until)
+        pending = deque([(datetime(1970, 1, 1, tzinfo=UTC), observed)])
         while pending and requests < MAX_SEARCH_REQUESTS:
             lower, upper = pending.popleft()
             if lower == upper:
@@ -192,18 +166,16 @@ class Github:
                 continue
             middle = lower + timedelta(seconds=int((upper - lower).total_seconds()) // 2)
             for lo, hi in ((lower, middle), (middle + timedelta(seconds=1), upper)):
-                partition = base + ' created:' + iso(lo) + '..' + iso(hi)
-                record, overflow, in_bounds = read(partition, lo, hi)
+                _, overflow, in_bounds = read(f'{base} created:{iso(lo)}..{iso(hi)}', lo, hi)
                 if overflow and in_bounds:
-                    record['partitioned'] = True
                     pending.append((lo, hi))
                 elif overflow:
                     self.problem(key, 'part of the split search could not be finished; results may be incomplete')
         if pending:
             self.problem(key, 'search stopped at its request cap; results may be incomplete')
-        if len(found) != root.get('total_count', 0):
+        if len(found) != (total or 0):
             self.problem(key, 'split search found a different number of results than the full search; results may be incomplete')
-        return found
+        return list(found.values())
 
     def own(self, item):
         return (item.get('author_login') or '').casefold() == self.login.casefold()

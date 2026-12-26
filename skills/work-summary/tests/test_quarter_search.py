@@ -86,13 +86,12 @@ class QuarterSearchTest(unittest.TestCase):
                 return {**response, 'incomplete_results': True, 'items': [rows[0]]}
             return response
 
-        client, _, warnings = self.client(rows, incomplete)
+        client, calls, warnings = self.client(rows, incomplete)
         found = client.search('is:pr author:me', 'quarter', 'prs')
         self.assertEqual({row['number'] for row in found}, {1, 2})
-        # The native incomplete observation remains, while verified partitions
-        # recover the full original inventory without an unresolved gap.
+        # Verified partitions recover the full original inventory without an unresolved gap.
+        self.assertTrue(any(' created:' in query for query, _ in calls))
         self.assertEqual(client.coverage['quarter']['status'], 'ok')
-        self.assertTrue(client.coverage['quarter']['incomplete_results'])
         self.assertEqual(warnings, [])
 
     def test_persistently_incomplete_empty_slices_stop_at_request_budget(self):

@@ -280,7 +280,7 @@ print(json.dumps(value))
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual([row['number'] for row in data['github']['prs']], [1])
-        self.assertTrue(data['metadata']['github_discovery']['recent_authored_prs']['created_partitions'])
+        self.assertRegex((self.root / 'gh.log').read_text(), r'author:test-user updated:\S+ created:1970-01-01T00:00:00Z\.\.')
         self.assertEqual(data['metadata']['github_status'], 'ok')
         self.env['GH_RECOVERY_FAIL'] = '1'
         failed = self.run_collect(*args)
