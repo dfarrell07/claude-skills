@@ -2032,19 +2032,19 @@ class PacketCase(unittest.TestCase):
         self.complete_discovery_imports()
         self.source("selected-pr", "git_pr", "example/demo#42", old)
         source = self.packet["sources"][-1]
-        for resource in ("example/demo#42", "EXAMPLE/demo#42"):
+        for name, resource in (("same", "example/demo#42"), ("upper", "EXAMPLE/demo#42")):
             source["resource"] = resource
             with self.subTest(resource=resource, offline=True):
-                destination = self.root / ("offline-" + resource[:7])
+                destination = self.root / ("offline-" + name)
                 result = self.invoke("collect", "--offline", "--imports", self.import_manifest(), "--run-dir", destination, "--pr", url)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             with self.subTest(resource=resource, offline=False):
                 responses, _ = self.native_responses([])
                 fresh = {**old, "head": {"sha": "fresh-head"}}
-                for name in ("Example/Demo", "example/demo"):
-                    responses[json.dumps([*argv[:-1], argv[-1] % name])] = {"stdout": json.dumps(fresh)}
+                for repo in ("Example/Demo", "example/demo"):
+                    responses[json.dumps([*argv[:-1], argv[-1] % repo])] = {"stdout": json.dumps(fresh)}
                 self.stub_clients(responses)
-                destination = self.root / ("online-" + resource[:7])
+                destination = self.root / ("online-" + name)
                 self.invoke("collect", "--imports", self.import_manifest(), "--run-dir", destination,
                             "--pr", url, "--pr", url.lower())
                 self.log.unlink()
