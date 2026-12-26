@@ -84,14 +84,14 @@ class Sim(unittest.TestCase):
             patch = unittest.mock.patch.object(cli, name, val)  # not this machine's real slots and leases
             patch.start()
             self.addCleanup(patch.stop)
-        self.saved = b.rows, b.caller, b.machine_profile, b.with_models
+        self.saved = b.rows, b.caller, b.machine_profile, b.with_models, cli.shared_ok
         b.machine_profile = lambda: "personal"
         b.caller = lambda: ("other", None)  # a timer script: no Claude session, so no account of its own to skip
         b.with_models = lambda rs: rs
         cli.shared_ok = lambda *a, **k: (True, "")
 
     def tearDown(self):
-        b.rows, b.caller, b.machine_profile, b.with_models = self.saved
+        b.rows, b.caller, b.machine_profile, b.with_models, cli.shared_ok = self.saved
 
     def week(self, seed, demand, interactive=0.0, accounts=ALL, check=None):
         """One simulated week: a scheduled run each step with `demand` percent of a week's quota (sometimes), the anchor drained
