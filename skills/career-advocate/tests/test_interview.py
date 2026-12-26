@@ -47,14 +47,15 @@ def texts(desired, keys=None):
     return [text for _, items, text, _ in desired.values() if keys in (None, items)]
 
 
-def run(tmp, level, draft_text):
-    """Run main() on files in tmp; returns its stderr."""
-    (tmp / 'level.md').write_text(level)
+def run(tmp, level, draft_text, out='q.md'):
+    """Run main() on files in tmp (no level file if level is None); returns its stderr."""
+    if level is not None:
+        (tmp / 'level.md').write_text(level)
     (tmp / 'draft.md').write_text(draft_text)
     stderr = io.StringIO()
     with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
         interview.main(['--level', str(tmp / 'level.md'), '--draft', str(tmp / 'draft.md'),
-                        '--state', str(tmp / 'q.json'), '--out', str(tmp / 'q.md')])
+                        '--state', str(tmp / 'q.json'), '--out', str(tmp / out)])
     return stderr.getvalue()
 
 
@@ -542,9 +543,7 @@ class InterviewTest(unittest.TestCase):
             (tmp / 'q.json').unlink()
             (tmp / 'level.md').unlink()
             with self.assertRaises(SystemExit) as error:
-                interview.main(['--level', str(tmp / 'level.md'), '--draft',
-                                str(tmp / 'draft.md'), '--state', str(tmp / 'q.json'),
-                                '--out', str(tmp / 'q.md')])
+                run(tmp, None, draft(r1='meets'))
             self.assertIn('level.md', str(error.exception.code))
 
     def test_bad_answer_or_output_leaves_files_untouched(self):
@@ -564,12 +563,8 @@ class InterviewTest(unittest.TestCase):
             state['questions'][0]['answer'] = None
             (tmp / 'q.json').write_text(json.dumps(state))
             before = (tmp / 'q.json').read_text()
-            with self.assertRaises(SystemExit) as error, \
-                    contextlib.redirect_stderr(io.StringIO()), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                interview.main(['--level', str(tmp / 'level.md'), '--draft',
-                                str(tmp / 'draft.md'), '--state', str(tmp / 'q.json'),
-                                '--out', str(tmp / 'missing' / 'q.md')])
+            with self.assertRaises(SystemExit) as error:
+                run(tmp, LEVEL, draft(r1='meets'), out='missing/q.md')
             self.assertIn('missing', str(error.exception.code))
             self.assertEqual((tmp / 'q.json').read_text(), before)
             self.assertFalse((tmp / 'q.json.tmp').exists())
@@ -776,21 +771,13 @@ class InterviewTest(unittest.TestCase):
     def test_unmatched_draft_subsections_fail_and_missing_ones_warn(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            (tmp / 'level.md').write_text(LEVEL)
-            (tmp / 'draft.md').write_text(draft(r1='meets', r7='exceeds'))
-            args = ['--level', str(tmp / 'level.md'), '--draft', str(tmp / 'draft.md'),
-                    '--state', str(tmp / 'q.json'), '--out', str(tmp / 'q.md')]
-            with self.assertRaises(SystemExit) as error, \
-                    contextlib.redirect_stderr(io.StringIO()):
-                interview.main(args)
+            with self.assertRaises(SystemExit) as error:
+                run(tmp, LEVEL, draft(r1='meets', r7='exceeds'))
             self.assertIn('Responsibilities/7', str(error.exception.code))
             self.assertFalse((tmp / 'q.json').exists())
-            (tmp / 'draft.md').write_text(draft(r1='meets'))
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
-                interview.main(args)
-            self.assertIn('Skills/1', stderr.getvalue())
-            self.assertIn('Responsibilities/2', stderr.getvalue())
+            stderr = run(tmp, LEVEL, draft(r1='meets'))
+            self.assertIn('Skills/1', stderr)
+            self.assertIn('Responsibilities/2', stderr)
 
     def test_swapped_headings_fail(self):
         swapped = draft(r1='meets', r2='meets').replace('1. Mentoring', '1. X').replace(
@@ -813,14 +800,8 @@ class InterviewTest(unittest.TestCase):
     def test_main_writes_state_and_markdown(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            (tmp / 'level.md').write_text(LEVEL)
-            (tmp / 'draft.md').write_text(draft(r2='meets'))
-            args = ['--level', str(tmp / 'level.md'), '--draft', str(tmp / 'draft.md'),
-                    '--state', str(tmp / 'q.json'), '--out', str(tmp / 'q.md')]
-            with contextlib.redirect_stderr(io.StringIO()), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                interview.main(args)
-                interview.main(args)
+            run(tmp, LEVEL, draft(r2='meets'))
+            run(tmp, LEVEL, draft(r2='meets'))
             state = json.loads((tmp / 'q.json').read_text())
             self.assertEqual(state['runs'], 2)
             text = (tmp / 'q.md').read_text()
