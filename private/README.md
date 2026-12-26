@@ -86,9 +86,9 @@ So an archive cannot make `git` run code there. A new copy gets a minimal
 config, and running `git status` or similar there is not counted as a change.
 
 Some repositories would not survive the trip, so they are refused: nested
-repositories, and repositories using reftable refs, SHA-256 objects, a
-shallow history or borrowed objects. So are symlinks, special files and names
-with line breaks.
+repositories, and repositories using reftable refs, SHA-256 objects, a split
+index, a shallow history or borrowed objects. So are symlinks, special files,
+names with line breaks and anything else that `open` would refuse.
 
 An archive is limited to 50 MB; ignore the bulky files that can be
 regenerated.

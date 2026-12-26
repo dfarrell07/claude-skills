@@ -661,6 +661,36 @@ class Lifecycle(unittest.TestCase):
         git('config', 'extensions.objectFormat', 'sha256', cwd=store)
         self.assertIn('SHA-256 objects', self.refused('a', 'sync', 'demo'))
 
+    def test_never_seals_what_could_not_be_opened(self):
+        self.needs_apart('.probe', '.Probe')
+        self.ok('a', 'sync', 'demo')
+        before = git('ls-remote', 'origin', 'private-data', cwd=self.tmp / 'a')
+        store = self.store['a']
+        (store / 'sub' / '.Git').mkdir()  # git on a Mac would run code from it, so no archive may carry it
+        (store / 'sub' / '.Git' / 'note.md').write_text('x\n')
+        for command in (('sync', 'demo'), ('seal', 'demo', '--force')):
+            message = self.refused('a', *command)
+            self.assertIn(f'{store} cannot be sealed, as no computer could open it: archive carries sub/.Git', message)
+            self.assertEqual(message.count('\n'), 1, message)
+        self.assertEqual(git('ls-remote', 'origin', 'private-data', cwd=self.tmp / 'a'), before)
+        shutil.rmtree(store / 'sub' / '.Git')
+        self.assertIn('up to date', self.ok('a', 'sync', 'demo'))
+
+    def test_a_split_index_is_refused(self):
+        # .git/index then needs .git/sharedindex.*, which does not travel: git could not read an opened copy
+        store = self.store['a']
+        git('init', '-q', cwd=store)
+        git('add', '-A', cwd=store)
+        git('update-index', '--split-index', cwd=store)
+        self.assertTrue(list((store / '.git').glob('sharedindex.*')))
+        self.assertIn('a split index (undo it with git update-index --no-split-index)',
+                      self.refused('a', 'sync', 'demo'))
+        git('update-index', '--no-split-index', cwd=store)
+        self.assertTrue(list((store / '.git').glob('sharedindex.*')))  # git leaves the unused file for two weeks
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        self.assertIn('up to date', self.ok('b', 'sync', 'demo'))
+
     def test_rekey_and_squash(self):
         self.ok('a', 'sync', 'demo')
         self.ok('b', 'sync', 'demo', key=1)
