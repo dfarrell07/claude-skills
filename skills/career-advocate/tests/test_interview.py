@@ -2,13 +2,17 @@
 """Offline tests for the interview generator; all criteria are synthetic."""
 
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'interview.py'
 sys.dont_write_bytecode = True
@@ -573,6 +577,42 @@ class InterviewTest(unittest.TestCase):
                 run(tmp, LEVEL, draft(r1='meets'))
             self.assertEqual((tmp / 'q.json').read_text(), before)
             self.assertFalse((tmp / 'q.md.tmp').exists())
+
+    def test_an_answer_recorded_during_a_run_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            run(tmp, LEVEL, draft(r1='meets'))
+            state = json.loads((tmp / 'q.json').read_text())
+            state['questions'][0]['answer'] = 'I led it.'
+            render = interview.render
+
+            def answered_meanwhile(*args):
+                (tmp / 'q.json').write_text(json.dumps(state))
+                return render(*args)
+            before = (tmp / 'q.md').read_text()
+            with mock.patch.object(interview, 'render', answered_meanwhile):
+                with self.assertRaises(SystemExit) as error:
+                    run(tmp, LEVEL, draft(r1='meets'))
+            self.assertIn('run it again', str(error.exception.code))
+            self.assertEqual(json.loads((tmp / 'q.json').read_text()), state)
+            self.assertEqual((tmp / 'q.md').read_text(), before)
+            self.assertEqual({path.name for path in tmp.iterdir()}, {'level.md', 'draft.md', 'q.json', 'q.md'})
+            run(tmp, LEVEL, draft(r1='meets'))
+            self.assertIn('**Answer:** I led it.', (tmp / 'q.md').read_text())
+
+    def test_a_second_run_waits_for_the_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            run(tmp, LEVEL, draft(r1='meets'))
+            folder = os.open(tmp, os.O_RDONLY)
+            self.addCleanup(os.close, folder)
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            with subprocess.Popen([sys.executable, str(SCRIPT), '--level', str(tmp / 'level.md'), '--draft', str(tmp / 'draft.md'),
+                                   '--state', str(tmp / 'q.json'), '--out', str(tmp / 'q.md')], stdout=subprocess.PIPE, text=True) as second:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    second.wait(1)
+                fcntl.flock(folder, fcntl.LOCK_UN)
+                self.assertTrue(second.communicate(timeout=60)[0].startswith('run 2: '))
 
     def test_bad_question_fields_leave_files_untouched(self):
         with tempfile.TemporaryDirectory() as tmp:

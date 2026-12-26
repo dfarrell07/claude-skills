@@ -10,6 +10,7 @@ Next step, or a renumbered or renamed criterion asks a new question.
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -431,9 +432,13 @@ def render(state, level):
     return '\n'.join(lines) + '\n'
 
 
-def load_state(path):
-    """The state file, checked since the agent edits it by hand; {} if there is none yet."""
-    state = json.loads(path.read_text()) if path.exists() else {}
+def saved(path):
+    return path.read_text() if path.exists() else None
+
+
+def load_state(path, text):
+    """The state file's text, checked since the agent edits it by hand; {} if there is none yet."""
+    state = {} if text is None else json.loads(text)
     questions = state.get('questions', []) if isinstance(state, dict) else None
     if not (isinstance(questions, list) and isinstance(state.get('runs', 0), int)
             and all(isinstance(q, dict) and STATE_KEYS <= set(q) for q in questions)):
@@ -462,7 +467,12 @@ def main(argv=None):
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        interview(args)
+        folder = os.open(args.state.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX)  # a second run waits for this one
+            interview(args)
+        finally:
+            os.close(folder)
     except json.JSONDecodeError as error:
         sys.exit(f'{args.state}: not valid JSON: {error}')
     except OSError as error:
@@ -493,7 +503,8 @@ def interview(args):
                  + '; '.join(f'{key} is "{name}" in the draft, "{want}" in the level'
                              for key, name, want in renamed)
                  + '. Use the level\'s numbers and names.')
-    state = load_state(args.state)
+    before = saved(args.state)
+    state = load_state(args.state, before)
     known = {question['id']: question for question in state.get('questions', [])}
     added, retired = update(state, wanted(level, rated, leads, steps, known))
     # Write both before replacing either, so a failure leaves both untouched.
@@ -502,7 +513,9 @@ def interview(args):
     try:
         out_temp.write_text(render(state, level))
         temp.write_text(json.dumps(state, indent=2) + '\n')
-    except OSError:
+        if saved(args.state) != before:  # the agent of another session edits it without the lock
+            raise ValueError(f'{args.state}: changed during this run, which wrote nothing; run it again')
+    except (OSError, ValueError):
         for path in (out_temp, temp):
             if path.is_file():
                 path.unlink()
