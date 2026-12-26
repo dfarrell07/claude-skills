@@ -140,7 +140,7 @@ loop count until `lease release` or the ttl. A lease checks only that a slot is 
 and count a session once: leased or passed in `--in-flight`, not both. `--probe-shared` re-reads another person's account
 whose reading is older than `SHARED_PROBE_MAX_AGE`, as `run` does, under the owner-first rule. `--baseline` is for a
 clock-driven run that must happen even when every account is behind its line: it takes the least-bad account that is not
-blocked and never goes past another person's hold. `--family` narrows to a tool or an agent-start pair, `--own-only` leaves
+blocked, a work account whose next run is not due yet last, and never goes past another person's hold. `--family` narrows to a tool or an agent-start pair, `--own-only` leaves
 out another person's accounts, and the JSON carries `room_min` (minutes before the 5h window is down to its margin) and
 `read_age_s`.
 
