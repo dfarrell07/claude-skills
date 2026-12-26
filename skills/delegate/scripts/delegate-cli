@@ -37,7 +37,7 @@ KINDS = mdl.KINDS  # what a run's --kind means: (tier, effort, use)
 HELP = """\
 delegate: hand a self-contained task to agents on other models and accounts.
 
-  delegate budget [--json] [--fresh] [--legend] [personal|work|<target>...]
+  delegate budget [--json] [--fresh] [--probe-shared] [--legend] [personal|work|<target>...]
       Who has room now and when each pool resets (cached 5 min). Unused quota lapses at reset. Each row is
       verdict (ok: picked; hold: behind pace, one run at most; blocked: none until its reset; metered:
       billed per token, work accounts 2 runs at most), account, pace (1.00 spends what is left exactly by
@@ -55,7 +55,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       A weekly allowance (ChatGPT work Codex): add --week and --resets (its reset day); it is paced on the same
       even line as a read week, and a fresh figure showing it under-used makes it ok to spend. Beside the monthly
       figure, whichever holds that account back counts. No figure: show.
-  delegate tokens [--json] [--fresh] [--verbose]
+  delegate tokens [--json] [--fresh] [-v|--verbose] [--probe-shared]
       Every account this machine should use, each window drawn as use against its even-spend target (a bar, used %,
       target %, the distance from it in points, the local reset time). Success is a small distance: "on target" is
       good, "+N ahead" is neutral (running an account down early is often the plan), "N behind" on a long window is
@@ -65,7 +65,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate pick --kind K [--content personal|internal|open] [--json]   the account for the next scheduled run, or skip and why
       [--baseline]  a run that must happen: the least-bad account that is not blocked (a hold counts as one run)
       [--family F]  only a tool (claude, codex, agy) or an agent-start pair (claude/personal)   [--own-only] never another person's
-      [--confine]  only an account whose run can take `run --confine`
+      [--confine]  only an account whose run can take `run --confine`   [--web off]  only one that can take `run --web off`
       [--in-flight TARGET=N]  sessions already started there (runs_now is net of them)   [--probe-shared] re-read a stale shared account
   delegate lease acquire TARGET --ttl MINUTES | release TARGET [ID] | list
       A slot hold on another person's account for a session you start yourself (it holds no slot); lapses at its ttl.
@@ -82,7 +82,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       outside the range); DELEGATE_LIMIT_<NAME>=v sets one for one process tree. A change reaches the next command.
   delegate run --kind lookup|review|audit [--content personal|internal|open] [--diverse N | --target T ...] [--chain]
                [--in-place [--write]] [--lapse-only] [--spill] [--wait SECS] (--prompt "text" | --prompt-file F | --prompt-file -)
-               [--confine [--allow-read DIR]... [--allow-write DIR]...]
+               [--web on|off] [--guard DIR] [--confine [--allow-read DIR]... [--allow-write DIR]...]
       Starts in the background and prints the run directory at once. --wait SECS (up to WAIT_MAX): when only accounts held by another
       run stand in the way, wait for one to free instead of refusing; a pace hold, spent or logged-out account refuses at once.
       --confine (not with --chain): the run starts in an empty folder and its

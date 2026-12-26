@@ -41,17 +41,19 @@ delegate subagent-gate                      the plugin's PreToolUse hook: an unn
                                             lifts it
 delegate group [--dir D] [--strict]         a stub for old launchers: prints personal, exits 0 (use `run --content`)
 delegate budget [--json] [--fresh] [--probe-shared] [--legend] who has room, what resets when (cached 5 min; a failed read 1 min)
-delegate tokens [--json] [--fresh] [--verbose]       every account this machine should use: each window's use against its even-spend target, and resets
+delegate used work --spent USD | TARGET PERCENT | TARGET --clear | --json   record a usage figure the owner gave (the work budget, below)
+delegate tokens [--json] [--fresh] [-v|--verbose] [--probe-shared]   every account this machine should use: each window's use against its even-spend target, and resets
 delegate tokens feedback "text"             report what looks wrong in tokens: reports it through `agent-issue` (alias: `tk feedback`)
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
 delegate limits list|get|set|reset [NAME [VALUE]]  the tunable limits (runs at once, pacing, timeouts, caps): references/limits.md
-delegate pick --kind K [--json]      the account for a scheduled run (agent-start pair), or skip with the next reset;
-                                            --baseline --family F --own-only --in-flight T=N --probe-shared: references/accounts.md
-delegate lease acquire|release TARGET [--ttl MIN]   a slot hold on another person's account for a session you start yourself
-delegate advice [--json]                    where work should go now: runs to start, urgency, prompt kind, and `unattended` when a lapsing account has had no ok run on this machine for IDLE_LAPSE_MIN minutes (read-only, for schedulers)
-delegate resets add|list|used|remove|advice          declared usage resets and when each is worth a click: references/resets.md
-delegate run --kind lookup|review|audit [--diverse N | --target T ...] [--chain]
-             [--in-place [--write]] [--lapse-only] [--spill] [--wait SECS] (--prompt "text" | --prompt-file F)
+delegate pick --kind K [--content personal|internal|open] [--json]      the account for a scheduled run (agent-start pair), or skip with the next reset;
+                                            --baseline --family F --own-only --in-flight T=N --probe-shared --confine --web off: references/accounts.md
+delegate lease acquire TARGET --ttl MIN | release TARGET [ID] | list   a slot hold on another person's account for a session you start yourself
+delegate advice [--content personal|internal|open] [--json]                    where work should go now: runs to start, urgency, prompt kind, and `unattended` when a lapsing account has had no ok run on this machine for IDLE_LAPSE_MIN minutes (read-only, for schedulers)
+delegate resets add|list|set|used|remove|advice          declared usage resets and when each is worth a click: references/resets.md
+delegate run --kind lookup|review|audit [--content personal|internal|open] [--diverse N | --target T ...] [--chain]
+             [--in-place [--write]] [--lapse-only] [--spill] [--wait SECS] [--web on|off] [--guard DIR]
+             [--confine [--allow-read DIR]... [--allow-write DIR]...] (--prompt "text" | --prompt-file F | --prompt-file -)
 delegate wait <dir> [--timeout S]           exit 0 all ok, 1 some failed, 124 still running: wait again
 delegate status <dir>                       never blocks; same exit codes as wait
 ```
