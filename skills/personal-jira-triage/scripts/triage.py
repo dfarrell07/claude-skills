@@ -868,10 +868,194 @@ class Collector:
         return 2 if self.packet['gaps'] else 0
 
 
+def check_sources(root, packet, require, provisional):
+    """The saved sources and their values, by ID, each checked against its raw file and the account that read it."""
+    sources, data = {}, {}
+    resources = {}
+    for s in packet.get('sources', []):
+        try:
+            require(s.get('id') not in sources, 'duplicate source id')
+            path = contained_file(root, s['raw_path'])
+            require(hashlib.sha256(path.read_bytes()).hexdigest() == s['sha256'], 'raw evidence hash mismatch: ' + s['id'])
+            value = read_source(path, s)
+            validate_shape(s['kind'], value)
+            for error in source_errors(s, value):
+                require(False, error)
+            require(all(s.get(k) for k in ['service', 'site', 'resource', 'schema', 'captured_at']), 'missing native source provenance')
+            require(source_fingerprint(value, s) == s['fingerprint'], 'source fingerprint mismatch: ' + s['id'])
+            resource_key = (s['service'], s['site'], s['kind'], s['resource'])
+            require(resource_key not in resources or resources[resource_key] == s['fingerprint'], 'contradictory duplicate native resource')
+            resources[resource_key] = s['fingerprint']
+            sources[s['id']], data[s['id']] = s, value
+        except (KeyError, ValueError, OSError) as e:
+            require(False, 'invalid source: ' + str(e))
+    for s in sources.values():
+        if s['kind'] in {'jira_identity', 'git_identity'}:
+            native = data[s['id']]
+            if not s.get('complete'):
+                provisional.append('incomplete native identity: ' + s['id'])
+            elif s['kind'] == 'jira_identity':
+                expected = packet.get('identities', {}).get('jira', {})
+                require((expected.get('account_id'), expected.get('site')) == (native['accountId'], s['site']), 'packet/native Jira identity mismatch')
+            else:
+                expected = packet.get('identities', {}).get('github', {})
+                require((expected.get('login'), expected.get('host')) == (native['login'], s['site']), 'packet/native Git identity mismatch')
+        # An artifact's reader is never a Jira/Git account, and whether a public artifact really is public is for reviewers.
+        if not needs_reader(s):
+            continue
+        identity = sources.get(s.get('identity_ref'))
+        require(not s.get('identity_ref') or identity is not None, 'dangling authenticated identity reference')
+        if identity:
+            require(is_reader_of(identity, s), 'mixed authenticated identity/site')
+        else:
+            provisional.append('missing native identity: ' + s['id'])
+    return sources, data
+
+
+def check_inventory(packet, sources, data, require, provisional):
+    """The issue keys that need a decision, once the inventory is shown to match the native one."""
+    inventory = packet.get('inventory', [])
+    require(len({i['key'] for i in inventory}) == len(inventory), 'duplicate inventory key')
+    assigned = [i for i in inventory if i.get('role') in {'assigned', 'specialist'}]
+    captures = [s for s in sources.values() if s['kind'] == 'jira_inventory']
+    native = {item['key']: (s['site'], status_category(item)) for s in captures for item in rows(data[s['id']], s['kind'])}
+    if captures:
+        require(set(native) == {i['key'] for i in assigned}, 'inventory omits/adds assigned native members')
+        for item in assigned:
+            if item['key'] in native:
+                site, category = native[item['key']]
+                require(item.get('site') == site, 'inventory site differs from native query')
+                if category in {'new', 'indeterminate', 'done'}:
+                    require(item.get('active') == (category != 'done'), 'inventory active category differs from native query')
+                else:
+                    provisional.append('unknown native assigned status category: ' + item['key'])
+                    require(item.get('active') is True, 'unknown assigned status category cannot exclude decision accounting')
+    require(all(i.get('role') in {'assigned', 'context', 'specialist'} for i in inventory), 'unsupported inventory role')
+    triage_keys = packet.get('scope', {}).get('triage_keys')
+    required_decisions = {i['key'] for i in assigned if i.get('active')}
+    if 'triage_keys' in packet.get('scope', {}):
+        valid_focus = (isinstance(triage_keys, list) and bool(triage_keys)
+                       and all(isinstance(key, str) and KEY.fullmatch(key) for key in triage_keys))
+        require(valid_focus, 'triage scope must be a nonempty list of valid issue keys')
+        if valid_focus:
+            require(len(set(triage_keys)) == len(triage_keys), 'duplicate triage scope key')
+            require(set(triage_keys) <= {i['key'] for i in inventory}, 'triage scope key outside inventory')
+            required_decisions = set(triage_keys)
+    return required_decisions
+
+
+def check_operation(draft, fields, comments, metadata, audited, require):
+    """Check the native request a draft would send against the saved issue, comments and operation metadata."""
+    request = draft.get('request', {})
+    kind = draft.get('kind')
+    if kind == 'fields':
+        changes = request.get('fields', {})
+        require(bool(changes) and set(request) == {'fields'}, 'invalid fields request')
+        for field, value in changes.items():
+            require(field in {'summary', 'description'} or field.startswith('customfield_'), 'unsupported field mutation: ' + field)
+            require(field in fields, 'field missing from native baseline: ' + field)
+            require(value != fields.get(field), 'no-op field mutation: ' + field)
+            fieldmeta = ((metadata.get('editmeta') or {}).get('fields') or {}).get(field) or {}
+            if field == 'summary':
+                require(isinstance(value, str) and bool(value.strip()), 'invalid summary')
+            elif field == 'description' or field.startswith('customfield_'):
+                require(valid_adf(value), 'only native ADF description/link changes supported')
+                old = fields.get(field)
+                require(adf_links(old) <= adf_links(value), 'existing content link removed')
+                schema = fieldmeta.get('schema', {})
+                textarea = schema.get('type') == 'string' and schema.get('custom') == 'com.atlassian.jira.plugin.system.customfieldtypes:textarea'
+                if old in (None, ''):
+                    old = {'type': 'doc', 'version': 1, 'content': []}
+                    require(field == 'description' or textarea and 'set' in fieldmeta.get('operations', []),
+                            'empty custom ADF field requires editable native textarea metadata')
+                if audited and field != 'description':
+                    require(valid_adf(fields.get(field)) or textarea, 'custom field lacks native ADF/textarea support')
+                try:  # The agent declares exactly which nodes change, so everything else is shown to be preserved.
+                    require(patched_adf(old, draft.get('adf_changes', {}).get(field)) == value, 'ADF diff exceeds declared exact patches')
+                except ValueError as e:
+                    require(False, str(e))
+                except (LookupError, TypeError) as e:
+                    require(False, 'invalid ADF patch: ' + str(e))
+            if audited:
+                require('set' in fieldmeta.get('operations', []), 'field not editable in native metadata')
+        for field in draft.get('preserved_fields', []):
+            require(field not in changes, 'preserved field included in mutation')
+        permission = 'EDIT_ISSUES'
+    elif kind == 'comment':
+        require(set(request) <= {'body', 'visibility'} and valid_adf(request.get('body')), 'invalid native comment request')
+        visibility = request.get('visibility')
+        valid_visibility = visibility is None or (
+            isinstance(visibility, dict) and visibility.get('type') in ('group', 'role')
+            and ('value' not in visibility or isinstance(visibility['value'], str))
+            and (visibility.get('identifier') is None or isinstance(visibility['identifier'], str))
+            and any(isinstance(visibility.get(k), str) and bool(visibility[k].strip())
+                    for k in ['value', 'identifier']))
+        require(valid_visibility, 'invalid native comment visibility')
+        require(bool(adf_text(request.get('body')).strip() or adf_links(request.get('body'))), 'empty native comment')
+        require(not any(c.get('body') == request.get('body') and same_visibility(c.get('visibility'), visibility) for c in comments), 'exact duplicate comment')
+        if audited:
+            require('comment_visibility' in metadata and request.get('visibility') == metadata['comment_visibility'].get('requested'), 'unverified comment visibility policy')
+        permission = 'ADD_COMMENTS'
+    elif kind == 'transition':
+        require(set(request) <= {'transition', 'fields'} and isinstance(request.get('transition'), dict), 'invalid transition request')
+        require(set(request.get('fields', {})) <= {'resolution'}, 'unexpected transition fields')
+        transitions = metadata.get('transitions', [])
+        if isinstance(transitions, dict):
+            transitions = transitions.get('transitions', [])
+        transition = next((t for t in transitions if t.get('id') == request.get('transition', {}).get('id')), None)
+        if audited:
+            require(transition is not None, 'transition not in current native metadata')
+        if transition:
+            specs = transition.get('fields', {})
+            resolution = request.get('fields', {}).get('resolution')
+            same_status = (fields.get('status') or {}).get('id') == transition.get('to', {}).get('id')
+            same_resolution = not resolution or (isinstance(resolution, dict) and (fields.get('resolution') or {}).get('id') == resolution.get('id'))
+            require(not (same_status and same_resolution), 'no-op workflow transition')
+            require(all(k in request.get('fields', {}) for k, v in specs.items() if v.get('required')), 'missing required transition field')
+            if specs.get('resolution', {}).get('required') or transition.get('to', {}).get('statusCategory', {}).get('key') == 'done':
+                require(isinstance(resolution, dict) and bool(resolution.get('id')), 'required/terminal transition lacks explicit resolution')
+            if resolution:
+                require(isinstance(resolution, dict) and any(v.get('id') == resolution.get('id') for v in specs.get('resolution', {}).get('allowedValues', [])), 'resolution not in current allowed values')
+        permission = 'TRANSITION_ISSUES'
+    else:
+        require(False, 'unsupported operation kind')
+        permission = ''
+    if audited:
+        permissions = metadata.get('permissions', {})
+        permissions = permissions.get('permissions', permissions)
+        require(permissions.get(permission, {}).get('havePermission') is True, 'native operation permission missing')
+
+
+def check_reviews(draft, reviews, sources, refresh, require):
+    """An audited draft needs two independent accepting reviews of this exact revision, and a final refresh."""
+    inputs = {i: sources[i] for i in draft.get('decision_inputs', []) if i in sources}
+    accepting = []
+    for r in [r for r in reviews if r.get('draft_id') == draft.get('id')]:
+        fingerprints = r.get('evidence_fingerprints', {})
+        current = r.get('draft_hash') == draft.get('hash') and all(fingerprints.get(i) == s['fingerprint'] for i, s in inputs.items())
+        current = current and all(i in sources and h == sources[i]['fingerprint'] for i, h in fingerprints.items())
+        if not current:
+            continue
+        valid = r.get('context_mode') == 'history_free' and r.get('verdict') == 'accept' and isinstance(r.get('execution_id'), str) and bool(r['execution_id'].strip()) and r['execution_id'] == r['execution_id'].strip()
+        require(r.get('verdict') not in {'hold', 'revise'}, 'unresolved material reviewer objection')
+        if valid:
+            accepting.append(r)
+    pairs = [(e, p) for e in accepting if e.get('lens') == 'evidence' and e.get('reviewer_id')
+             for p in accepting if p.get('lens') == 'preservation' and p.get('reviewer_id')
+             and e['reviewer_id'] != p['reviewer_id']]
+    require(bool(pairs), 'two independent revision-bound accepting reviews required')
+    require(any(e['execution_id'] != p['execution_id'] for e, p in pairs), 'review lenses require distinct actual returned context/execution IDs')
+    require(bool(refresh.get('captured_at')), 'missing final refresh cutoff')
+    cutoff = timestamp(refresh['captured_at']) if refresh.get('captured_at') else None
+    for sid, s in inputs.items():
+        if s['kind'] in MUTABLE:
+            require(sid in refresh.get('source_ids', []) and refresh.get('fingerprints', {}).get(sid) == s['fingerprint'], 'missing/stale decision-input final refresh: ' + sid)
+            require(cutoff is not None and cutoff >= timestamp(s['captured_at']), 'refresh cutoff predates decision-input capture')
+
+
 def check(directory):
     root = Path(directory).resolve()
-    errors = []
-    provisional = []
+    errors, provisional = [], []
     def require(condition, message):
         if not condition:
             errors.append(message)
@@ -882,86 +1066,17 @@ def check(directory):
         named = isinstance(g, dict) and isinstance(g.get('source'), str) and isinstance(g.get('reason'), str)
         # A hand-edited gap of another shape is shown as it is, without losing the rest of the report.
         provisional.append('collection gap: ' + (g['source'] + ': ' + g['reason'] if named else json.dumps(g)))
-    sources, data = {}, {}
-    resources = {}
-    for s in packet.get('sources', []):
-        try:
-            require(s.get('id') not in sources, 'duplicate source id')
-            path = contained_file(root, s['raw_path'])
-            require(hashlib.sha256(path.read_bytes()).hexdigest() == s['sha256'], 'raw evidence hash mismatch: ' + s['id'])
-            value = read_source(path, s)
-            validate_shape(s['kind'], value)
-            errors.extend(source_errors(s, value))
-            require(all(s.get(k) for k in ['service', 'site', 'resource', 'schema', 'captured_at']), 'missing native source provenance')
-            require(source_fingerprint(value, s) == s['fingerprint'], 'source fingerprint mismatch: ' + s['id'])
-            resource_key = (s['service'], s['site'], s['kind'], s['resource'])
-            require(resource_key not in resources or resources[resource_key] == s['fingerprint'], 'contradictory duplicate native resource')
-            resources[resource_key] = s['fingerprint']
-            sources[s['id']], data[s['id']] = s, value
-        except (KeyError, ValueError, OSError) as e:
-            errors.append('invalid source: ' + str(e))
-    for s in sources.values():
-        if s['kind'].endswith('identity'):
-            if s['kind'] == 'artifact_identity':
-                continue  # Reader provenance is never a Jira/Git account or issue-ownership assertion.
-            if not s.get('complete'):
-                provisional.append('incomplete native identity: ' + s['id'])
-                continue
-            expected = packet.get('identities', {}).get('jira' if s['service'] == 'jira' else 'github', {})
-            if s['service'] == 'jira':
-                require(expected.get('account_id') == data[s['id']].get('accountId') and expected.get('site') == s['site'], 'packet/native Jira identity mismatch')
-            else:
-                require(expected.get('login') == data[s['id']].get('login') and expected.get('host') == s['site'], 'packet/native Git identity mismatch')
-            continue
-        if not needs_reader(s):
-            continue  # Actual publicness remains an evidence/reviewer judgment, not an authenticated-user claim.
-        identity = sources.get(s.get('identity_ref'))
-        require(not s.get('identity_ref') or identity is not None, 'dangling authenticated identity reference')
-        if identity:
-            require(is_reader_of(identity, s), 'mixed authenticated identity/site')
-        else:
-            provisional.append('missing native identity: ' + s['id'])
-    inventory = packet.get('inventory', [])
-    require(len({i['key'] for i in inventory}) == len(inventory), 'duplicate inventory key')
-    native_assigned = set()
-    native_members = {}
-    for s in sources.values():
-        if s['kind'] == 'jira_inventory':
-            for item in rows(data[s['id']], 'jira_inventory'):
-                native_assigned.add(item['key'])
-                native_members[item['key']] = (s['site'], status_category(item))
-    if any(s['kind'] == 'jira_inventory' for s in sources.values()):
-        require(native_assigned == {i['key'] for i in inventory if i.get('role') in {'assigned', 'specialist'}}, 'inventory omits/adds assigned native members')
-        for item in inventory:
-            if item['key'] in native_members and item.get('role') in {'assigned', 'specialist'}:
-                site, category = native_members[item['key']]
-                require(item.get('site') == site, 'inventory site differs from native query')
-                if category in {'new', 'indeterminate', 'done'}:
-                    require(item.get('active') == (category != 'done'), 'inventory active category differs from native query')
-                else:
-                    provisional.append('unknown native assigned status category: ' + item['key'])
-                    require(item.get('active') is True, 'unknown assigned status category cannot exclude decision accounting')
-    active = {i['key'] for i in inventory if i.get('active') and i.get('role') in {'assigned', 'specialist'}}
-    require(all(i.get('role') in {'assigned', 'context', 'specialist'} for i in inventory), 'unsupported inventory role')
-    triage_keys = packet.get('scope', {}).get('triage_keys')
-    required_decisions = active
-    if 'triage_keys' in packet.get('scope', {}):
-        valid_focus = (isinstance(triage_keys, list) and bool(triage_keys)
-                       and all(isinstance(key, str) and KEY.fullmatch(key) for key in triage_keys))
-        require(valid_focus, 'triage scope must be a nonempty list of valid issue keys')
-        if valid_focus:
-            require(len(set(triage_keys)) == len(triage_keys), 'duplicate triage scope key')
-            require(set(triage_keys) <= {i['key'] for i in inventory}, 'triage scope key outside inventory')
-            required_decisions = set(triage_keys)
-    decisions = load_json(root / 'decisions.json') if (root / 'decisions.json').exists() else []
-    drafts = load_json(root / 'drafts.json') if (root / 'drafts.json').exists() else []
-    reviews = load_json(root / 'reviews.json') if (root / 'reviews.json').exists() else []
-    if not isinstance(decisions, list) or not isinstance(drafts, list) or not isinstance(reviews, list):
+    sources, data = check_sources(root, packet, require, provisional)
+    required_decisions = check_inventory(packet, sources, data, require, provisional)
+    inventory, scope = packet.get('inventory', []), packet.get('scope', {})
+    authored = [root / name for name in ['decisions.json', 'drafts.json', 'reviews.json']]
+    decisions, drafts, reviews = (load_json(path) if path.exists() else [] for path in authored)
+    if not all(isinstance(value, list) for value in (decisions, drafts, reviews)):
         raise ValueError('decision/draft/review files must be lists')
-    if (root / 'decisions.json').exists() or drafts:
+    if authored[0].exists() or drafts:
         require(len({d['key'] for d in decisions}) == len(decisions), 'duplicate decision key')
         require(required_decisions <= {d['key'] for d in decisions},
-                'missing scoped triage decision' if triage_keys is not None else 'missing active assigned decision')
+                'missing scoped triage decision' if scope.get('triage_keys') is not None else 'missing active assigned decision')
     else:
         provisional.append('collection only; deep triage not yet recorded')
     allowed_dispositions = {'no_change', 'candidate', 'held', 'needs_decision', 'specialist'}
@@ -977,19 +1092,19 @@ def check(directory):
     for draft in drafts:
         ident = draft.get('id', '?')
         key = draft.get('key')
-        if 'triage_keys' in packet.get('scope', {}):
+        if 'triage_keys' in scope:
             require(key in required_decisions, 'draft outside declared triage scope')
         audited = draft.get('ready', 'provisional') == 'audited'
         if audited:
-            user_request = packet.get('scope', {}).get('user_request')
+            user_request = scope.get('user_request')
             require(isinstance(user_request, str) and bool(user_request.strip()), 'audited draft lacks recorded user request')
         if audited or 'scope_hash' in draft:
-            require(draft.get('scope_hash') == canonical_hash(packet.get('scope', {})), 'draft user scope changed since review')
+            require(draft.get('scope_hash') == canonical_hash(scope), 'draft user scope changed since review')
         decision = next((d for d in decisions if d['key'] == key), None)
         require(decision is not None and decision.get('disposition') == 'candidate' and ident in decision.get('draft_ids', []), 'orphan/noncandidate draft: ' + ident)
-        hashed = {k: v for k, v in draft.items() if k != 'hash'}
-        require(draft.get('hash') == canonical_hash(hashed), 'draft hash mismatch: ' + ident)
+        require(draft.get('hash') == canonical_hash({k: v for k, v in draft.items() if k != 'hash'}), 'draft hash mismatch: ' + ident)
         inputs = draft.get('decision_inputs', [])
+        used = [sources[i] for i in inputs if i in sources]
         require(bool(inputs) and all(i in sources for i in inputs), 'missing/unknown decision inputs: ' + ident)
         require(set(draft.get('evidence', [])) <= set(inputs), 'draft evidence missing from decision inputs')
         if decision is not None:
@@ -999,7 +1114,7 @@ def check(directory):
         require({issue_id, comment_id} <= set(inputs), 'native issue/comments baseline missing from decision inputs')
         if audited:
             require(metadata_id in inputs, 'native operation metadata missing from decision inputs')
-            require(all(sources[i].get('identity_ref') in inputs for i in inputs if i in sources and sources[i].get('identity_ref')), 'native reader identity missing from decision inputs')
+            require(all(s['identity_ref'] in inputs for s in used if s.get('identity_ref')), 'native reader identity missing from decision inputs')
         for sid, kind in [(issue_id, 'jira_issue'), (comment_id, 'jira_comments')]:
             require(sid in sources and sources[sid]['kind'] == kind and sources[sid]['resource'] == key, 'missing/wrong draft baseline ' + kind)
         if issue_id not in data or comment_id not in data:
@@ -1010,122 +1125,20 @@ def check(directory):
                 require(sources[sid]['site'] == sources[issue_id]['site'] and sources[sid].get('identity_ref') == sources[issue_id].get('identity_ref'), 'cross-site/account draft baseline')
         owner = (fields.get('assignee') or {}).get('accountId')
         identity = packet.get('identities', {}).get('jira', {})
-        in_scope = key in packet.get('scope', {}).get('selected_context_keys', [])
+        in_scope = key in scope.get('selected_context_keys', [])
         owned = bool(identity.get('account_id')) and owner == identity['account_id']
         if audited:
             require(owned or in_scope, 'audited draft lacks ownership/explicit context scope')
-            require(all(sources[i].get('complete') for i in inputs if i in sources), 'audited draft has incomplete evidence')
-            require(all(sources[i].get('identity_ref') in sources for i in inputs if i in sources and needs_reader(sources[i])), 'audited draft lacks authenticated source identity')
-            require(all(sources[sources[i]['identity_ref']].get('complete') for i in inputs if i in sources and sources[i].get('identity_ref') in sources), 'audited draft relies on incomplete identity')
+            require(all(s.get('complete') for s in used), 'audited draft has incomplete evidence')
+            require(all(s.get('identity_ref') in sources for s in used if needs_reader(s)), 'audited draft lacks authenticated source identity')
+            require(all(sources[s['identity_ref']].get('complete') for s in used if s.get('identity_ref') in sources), 'audited draft relies on incomplete identity')
             require(comment_fidelity(data[comment_id]) == 'native', 'audited operation requires complete native comment ADF/authors/visibility, not rendered CLI projection')
+            require(metadata_id in sources and sources[metadata_id]['kind'] == 'jira_metadata' and sources[metadata_id]['resource'] == key, 'audited draft lacks native metadata')
         elif not owned and not in_scope:
             provisional.append('unverified ownership/scope: ' + ident)
-        request = draft.get('request', {})
-        kind = draft.get('kind')
-        metadata = data.get(metadata_id, {})
+        check_operation(draft, fields, rows(data[comment_id], 'jira_comments'), data.get(metadata_id, {}), audited, require)
         if audited:
-            require(metadata_id in sources and sources[metadata_id]['kind'] == 'jira_metadata' and sources[metadata_id]['resource'] == key and sources[metadata_id].get('complete'), 'audited draft lacks native metadata')
-        if kind == 'fields':
-            changes = request.get('fields', {})
-            require(bool(changes) and set(request) == {'fields'}, 'invalid fields request')
-            for field, value in changes.items():
-                require(field in {'summary', 'description'} or field.startswith('customfield_'), 'unsupported field mutation: ' + field)
-                require(field in fields, 'field missing from native baseline: ' + field)
-                require(value != fields.get(field), 'no-op field mutation: ' + field)
-                fieldmeta = ((metadata.get('editmeta') or {}).get('fields') or {}).get(field) or {}
-                if field == 'summary':
-                    require(isinstance(value, str) and bool(value.strip()), 'invalid summary')
-                elif field == 'description' or field.startswith('customfield_'):
-                    require(valid_adf(value), 'only native ADF description/link changes supported')
-                    old = fields.get(field)
-                    require(adf_links(old) <= adf_links(value), 'existing content link removed')
-                    schema = fieldmeta.get('schema', {})
-                    textarea = schema.get('type') == 'string' and schema.get('custom') == 'com.atlassian.jira.plugin.system.customfieldtypes:textarea'
-                    if old in (None, ''):
-                        old = {'type': 'doc', 'version': 1, 'content': []}
-                        require(field == 'description' or textarea and 'set' in fieldmeta.get('operations', []),
-                                'empty custom ADF field requires editable native textarea metadata')
-                    if audited and field != 'description':
-                        require(valid_adf(fields.get(field)) or textarea, 'custom field lacks native ADF/textarea support')
-                    try:  # The agent declares exactly which nodes change, so everything else is shown to be preserved.
-                        require(patched_adf(old, draft.get('adf_changes', {}).get(field)) == value, 'ADF diff exceeds declared exact patches')
-                    except ValueError as e:
-                        errors.append(str(e))
-                    except (LookupError, TypeError) as e:
-                        errors.append('invalid ADF patch: ' + str(e))
-                if audited:
-                    require('set' in fieldmeta.get('operations', []), 'field not editable in native metadata')
-            for field in draft.get('preserved_fields', []):
-                require(field not in changes, 'preserved field included in mutation')
-            permission = 'EDIT_ISSUES'
-        elif kind == 'comment':
-            require(set(request) <= {'body', 'visibility'} and valid_adf(request.get('body')), 'invalid native comment request')
-            visibility = request.get('visibility')
-            valid_visibility = visibility is None or (
-                isinstance(visibility, dict) and visibility.get('type') in ('group', 'role')
-                and ('value' not in visibility or isinstance(visibility['value'], str))
-                and (visibility.get('identifier') is None or isinstance(visibility['identifier'], str))
-                and any(isinstance(visibility.get(k), str) and bool(visibility[k].strip())
-                        for k in ['value', 'identifier']))
-            require(valid_visibility, 'invalid native comment visibility')
-            require(bool(adf_text(request.get('body')).strip() or adf_links(request.get('body'))), 'empty native comment')
-            existing = rows(data[comment_id], 'jira_comments')
-            require(not any(c.get('body') == request.get('body') and same_visibility(c.get('visibility'), visibility) for c in existing), 'exact duplicate comment')
-            if audited:
-                require('comment_visibility' in metadata and request.get('visibility') == metadata['comment_visibility'].get('requested'), 'unverified comment visibility policy')
-            permission = 'ADD_COMMENTS'
-        elif kind == 'transition':
-            require(set(request) <= {'transition', 'fields'} and isinstance(request.get('transition'), dict), 'invalid transition request')
-            require(set(request.get('fields', {})) <= {'resolution'}, 'unexpected transition fields')
-            transitions = metadata.get('transitions', [])
-            if isinstance(transitions, dict):
-                transitions = transitions.get('transitions', [])
-            transition = next((t for t in transitions if t.get('id') == request.get('transition', {}).get('id')), None)
-            if audited:
-                require(transition is not None, 'transition not in current native metadata')
-            if transition:
-                specs = transition.get('fields', {})
-                resolution = request.get('fields', {}).get('resolution')
-                same_status = (fields.get('status') or {}).get('id') == transition.get('to', {}).get('id')
-                same_resolution = not resolution or (isinstance(resolution, dict) and (fields.get('resolution') or {}).get('id') == resolution.get('id'))
-                require(not (same_status and same_resolution), 'no-op workflow transition')
-                require(all(k in request.get('fields', {}) for k, v in specs.items() if v.get('required')), 'missing required transition field')
-                if specs.get('resolution', {}).get('required') or transition.get('to', {}).get('statusCategory', {}).get('key') == 'done':
-                    require(isinstance(resolution, dict) and bool(resolution.get('id')), 'required/terminal transition lacks explicit resolution')
-                if resolution:
-                    require(isinstance(resolution, dict) and any(v.get('id') == resolution.get('id') for v in specs.get('resolution', {}).get('allowedValues', [])), 'resolution not in current allowed values')
-            permission = 'TRANSITION_ISSUES'
-        else:
-            require(False, 'unsupported operation kind')
-            permission = ''
-        if audited:
-            permissions = metadata.get('permissions', {})
-            permissions = permissions.get('permissions', permissions)
-            require(permissions.get(permission, {}).get('havePermission') is True, 'native operation permission missing')
-            matching = [r for r in reviews if r.get('draft_id') == ident]
-            accepting = []
-            for r in matching:
-                fingerprints = r.get('evidence_fingerprints', {})
-                current = r.get('draft_hash') == draft.get('hash') and all(fingerprints.get(i) == sources[i]['fingerprint'] for i in inputs if i in sources)
-                current = current and all(i in sources and h == sources[i]['fingerprint'] for i, h in fingerprints.items())
-                if not current:
-                    continue
-                valid = r.get('context_mode') == 'history_free' and r.get('verdict') == 'accept' and isinstance(r.get('execution_id'), str) and bool(r['execution_id'].strip()) and r['execution_id'] == r['execution_id'].strip()
-                require(r.get('verdict') not in {'hold', 'revise'}, 'unresolved material reviewer objection')
-                if valid:
-                    accepting.append(r)
-            pairs = [(e, p) for e in accepting if e.get('lens') == 'evidence' and e.get('reviewer_id')
-                     for p in accepting if p.get('lens') == 'preservation' and p.get('reviewer_id')
-                     and e['reviewer_id'] != p['reviewer_id']]
-            require(bool(pairs), 'two independent revision-bound accepting reviews required')
-            require(any(e['execution_id'] != p['execution_id'] for e, p in pairs), 'review lenses require distinct actual returned context/execution IDs')
-            refresh = packet.get('refresh', {})
-            require(bool(refresh.get('captured_at')), 'missing final refresh cutoff')
-            cutoff = timestamp(refresh['captured_at']) if refresh.get('captured_at') else None
-            for sid in inputs:
-                if sid in sources and sources[sid]['kind'] in MUTABLE:
-                    require(sid in refresh.get('source_ids', []) and refresh.get('fingerprints', {}).get(sid) == sources[sid]['fingerprint'], 'missing/stale decision-input final refresh: ' + sid)
-                    require(cutoff is not None and cutoff >= timestamp(sources[sid]['captured_at']), 'refresh cutoff predates decision-input capture')
+            check_reviews(draft, reviews, sources, packet.get('refresh', {}), require)
     for decision in decisions:
         for ident in decision.get('draft_ids', []):
             require(any(d.get('id') == ident and d.get('key') == decision['key'] for d in drafts), 'orphan decision draft reference')
