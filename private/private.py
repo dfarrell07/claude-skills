@@ -58,7 +58,7 @@ GIT_FILES = {'head', 'orig_head', 'fetch_head', 'commit_editmsg', 'description',
 GIT_TREES = ('refs', 'logs', 'objects')
 GIT_DENIED = {'objects/info/alternates', 'objects/info/http-alternates'}
 INVISIBLE = re.compile('[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]')
-VOLATILE = ('.git/index', '.git/FETCH_HEAD', '.git/ORIG_HEAD')  # sealed, but git rewrites them while reading
+VOLATILE = {f'data/.git/{f}' for f in ('index', 'FETCH_HEAD', 'ORIG_HEAD')}  # sealed, but git rewrites them on reads
 MINIMAL_CONFIG = '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n'
 SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.excludesFile=/dev/null')
 
@@ -467,10 +467,14 @@ def manifest_of(folder):
     return ''.join(manifest_line(p.read_bytes(), arc) for p, arc in walk(folder, selection(folder)) if p.is_file())
 
 
-def comparable(manifest):
-    """A manifest without the files git rewrites on reads, for deciding whether anything really changed."""
-    volatile = {f'data/{v}' for v in VOLATILE}
-    return ''.join(l + '\n' for l in (manifest or '').split('\n')[:-1] if l.partition('  ')[2] not in volatile)
+def digests(manifest):
+    """{archive path: SHA-256} of a manifest's lines."""
+    return {arc: digest for digest, _, arc in (line.partition('  ') for line in manifest.split('\n')[:-1])}
+
+
+def content(manifest):
+    """A manifest's digests without the files git rewrites on reads, for deciding whether anything really changed."""
+    return {arc: digest for arc, digest in digests(manifest or '').items() if arc not in VOLATILE}
 
 
 def is_empty(folder):
@@ -549,11 +553,7 @@ def verify_tar(data):
         if parent != 'data/.git' and looks_like_repository(names):
             raise Refused(f'archive carries {parent[len("data/"):] or "a top level"} laid out as a bare git '
                           f'repository: refusing it')
-    listed = {}
-    for line in manifest.split('\n')[:-1]:
-        digest, _, arc = line.partition('  ')
-        listed[arc] = digest
-    if found != listed:
+    if found != digests(manifest):
         raise Refused('archive files differ from its manifest')
     return manifest
 
@@ -564,8 +564,8 @@ def now_ignored(folder, before, after):
     keep = selection(folder)
     if keep is None:
         return set()
-    before, after = ({l.partition('  ')[2][len('data/'):] for l in m.split('\n')[:-1]} for m in (before or '', after))
-    gone = {path for path in before - after if not path.startswith('.git/') and composed(path) not in keep}
+    gone = {arc[len('data/'):] for arc in digests(before or '').keys() - digests(after)}
+    gone = {path for path in gone if not path.startswith('.git/') and composed(path) not in keep}
     return matching_rules(folder, gone)
 
 
@@ -674,8 +674,7 @@ def decrypt(name, cipher, identity=None):
 # Commands: main has fetched before each one but check
 
 def changed_files(old, new):
-    a, b = set(comparable(old).split('\n')), set(comparable(new).split('\n'))
-    return sorted({l.split('  ', 1)[1][len('data/'):] for l in a ^ b if '  ' in l})
+    return sorted({arc[len('data/'):] for arc, _ in content(old).items() ^ content(new).items()})
 
 
 def describe(names, limit=8):
@@ -744,7 +743,7 @@ def open_archive(name, folder=None, force=False, identity=None, adopt=False):
         if not folder.is_dir() or folder.is_symlink():
             raise Refused(f'{folder} exists and is not a directory')
         local = manifest_of(folder)
-        if not force and (not synced or comparable(local) != comparable(state.get('manifest'))):
+        if not force and (not synced or content(local) != content(state.get('manifest'))):
             changes = changed_files(state.get('manifest'), local) if synced else []
             raise Refused(f'{folder} has data this computer has not sealed '
                           f'({describe(changes) or "it is not where this computer syncs " + name}): run sync, '
@@ -784,7 +783,7 @@ def open_archive(name, folder=None, force=False, identity=None, adopt=False):
         if force and local is not None:
             reasons.append('replaced with --force')
         try:
-            changed = comparable(manifest_of(aside)) != comparable(local) if local is not None else not is_empty(aside)
+            changed = content(manifest_of(aside)) != content(local) if local is not None else not is_empty(aside)
         except Refused:
             changed = True
         if changed:
@@ -821,7 +820,7 @@ def assess(name, folder=None):
     present = folder.is_dir() and not is_empty(folder)
     local = manifest_of(folder) if present else None
     pulled = cipher is not None and state.get('archive') != sha256(cipher)
-    edited = present and comparable(local) != comparable(state.get('manifest'))
+    edited = present and content(local) != content(state.get('manifest'))
     return folder, state, cipher, local, pulled, edited
 
 
@@ -846,11 +845,11 @@ def sync(name, folder=None, identity=None):
     if pulled and not edited and state:
         return open_archive(name, folder, identity=identity, adopt=True)
     manifest = verify_tar(decrypt(name, cipher, identity))  # first sync here, or both changed
-    if comparable(manifest) == comparable(local):
+    if content(manifest) == content(local):
         save_state(name, sha256(cipher), folder, manifest)
         print(f'{name}: up to date ({folder} matches the archive)')
         return
-    if state and comparable(manifest) == comparable(state.get('manifest')):  # resealed (rekey), same content
+    if state and content(manifest) == content(state.get('manifest')):  # resealed (rekey), same content
         save_state(name, sha256(cipher), folder, state['manifest'])
         return seal(name, folder, identity=identity)
     raise Refused(f'{name}: the archive and {folder} both changed ({describe(changed_files(manifest, local))}). '
