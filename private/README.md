@@ -53,10 +53,10 @@ guarantees:
   computer syncs. Merge by hand into your directory, then run `make
   private-seal NAME=<name> FORCE=1`. If the pushed archive changed meanwhile,
   that says so once instead of replacing it: open and merge again.
-- `open` with `FORCE=1` sets the old directory aside as
-  `<dir>.replaced-<time>`. So does any open that finds the directory changed
-  during the YubiKey touch, or a branch rewritten by `squash`. Nothing is
-  deleted unless it matches a version still on the branch.
+- `open` with `FORCE=1` keeps the old directory as
+  `<dir>.replaced-*/previous`. So does any open that finds the directory
+  changed during the YubiKey touch, or a branch rewritten by `squash`. Nothing
+  is deleted unless it matches a version still on the branch.
 - After an `open` or `sync` that was interrupted (Ctrl-C, a crash) while it
   replaced the directory, `status` and `sync` name what it left behind until
   you delete it. That may be the only copy of edits that were never sealed and
@@ -64,8 +64,8 @@ guarantees:
   place yet, nothing is sealed until you do.
 - Plaintext never opens where a git repository would track it. Inside another
   work tree, `open` and `sync` need its `.gitignore` to cover the directory
-  and the copies they keep beside it (`.<name>.*` and `<name>.replaced-*`),
-  and name the lines to add.
+  and the copies they keep beside it (`<name>.replaced-*`), and name the lines
+  to add.
 - A rejected push changes nothing, and says what to run again.
 
 ## Data directories that are git repositories
