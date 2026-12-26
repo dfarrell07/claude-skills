@@ -789,6 +789,10 @@ def sync(name, folder=None, identity=None):
                       f'seal {name} {folder} --force')
     if cipher is None and local is None:
         raise Refused(f'neither a {name} archive nor data in {folder} exists')
+    if cipher is None and state:
+        raise Refused(f'the {name} archive is gone from {REMOTE}/{BRANCH}, and {folder} may be older than it was. If '
+                      f'it was removed on purpose, delete {state_file(name)} to forget {name} here. If not, run make '
+                      f'private-seal NAME={name} on the computer with the newest copy')
     if local is None:
         return _open(name, folder, identity=identity, adopt=True)
     if cipher is None or (edited and not pulled):
@@ -826,7 +830,7 @@ def status():
             print(f'{name}: sync would refuse: {error}')
             continue
         if cipher is None:
-            word = f'no archive on {REMOTE}/{BRANCH} any more'
+            word = f'no archive on {REMOTE}/{BRANCH} any more: run sync for what to do'
         elif not state:
             word = 'not opened on this computer: run sync'
         elif local is None:
