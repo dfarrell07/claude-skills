@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -439,6 +440,30 @@ class Lifecycle(unittest.TestCase):
         remembered = re.search(r'on purpose, delete (\S+) to forget demo here', self.refused('b', 'sync', 'demo'))
         Path(remembered[1]).unlink()
         self.assertEqual(self.ok('b', 'status'), 'no archives on origin/private-data\n')
+
+    def test_two_syncs_at_once_take_turns(self):
+        # Both opened the same archive: one moved the other's half-finished copy, ignored files and all, aside
+        git('init', '-q', cwd=self.store['a'])
+        (self.store['a'] / '.gitignore').write_text('raw/\n')
+        self.ok('a', 'sync', 'demo')
+        self.ok('b', 'sync', 'demo')
+        (self.store['b'] / 'raw').mkdir()
+        (self.store['b'] / 'raw' / 'mine.json').write_text('b only')
+        (self.store['a'] / 'a.md').write_text('newer\n')
+        self.ok('a', 'sync', 'demo')
+        second = (f'PATH={os.environ["PATH"]}; XDG_DATA_HOME={self.home["b"]} {sys.executable} -I '
+                  f'{self.tmp}/b/private/private.py sync demo -i {self.keys[0]} >{self.tmp}/second 2>&1; '
+                  f'echo $? >{self.tmp}/ended')
+        env = self.on_age('--decrypt', f'({second}) & for _ in $(seq 300); do [ -s {self.tmp}/second ] && break; '
+                                       'sleep 0.1; done')  # the first goes on once the second has said something
+        self.assertIn('opened demo', self.ok('b', 'sync', 'demo', extra_env=env))
+        for _ in range(300):
+            if (self.tmp / 'ended').exists():
+                break
+            time.sleep(0.1)
+        self.assertRegex((self.tmp / 'second').read_text(), r'^waiting for another private.py.*\ndemo: up to date')
+        self.assertEqual((self.store['b'] / 'raw' / 'mine.json').read_text(), 'b only')
+        self.assertEqual([p.name for p in self.home['b'].iterdir()], ['demo'])
 
     def test_empty_directory_counts_as_absent(self):
         self.ok('a', 'sync', 'demo')
