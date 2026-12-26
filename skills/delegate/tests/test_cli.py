@@ -3069,6 +3069,7 @@ class Advice(unittest.TestCase):
                          "claude:personal")
         self.assertEqual(cli.pick_from([adv("a", 1, 0.2, far), adv("b", 1, 0.5, far), adv("c", 1, 0.5, near),
                                         adv("d", 0, 1.0, near)])["target"], "c")
+        self.assertEqual(cli.pick_from([adv("x", 1, 0.9, far), adv("y", 1, 0.5, near)])["target"], "x")  # urgency before reset
         self.assertIsNone(cli.pick_from([adv("a", 0, 0.9), adv("b", 0, 0.9)]))
 
     def test_every_target_has_an_agent_start_pair(self):
