@@ -2454,9 +2454,8 @@ def cmd_tokens(argv):
                                 and not b.work_expected(b.TARGETS[x["target"]].tool))]
     rs.sort(key=lambda x: b.harness_key(x["target"]))  # one stable order in every view: harness, then account
     targets = [x["target"] for x in rs]
-    for x in rs:  # each target's own windows, as budget shows them: agy and agy-claude share a login, not pools
-        t = b.TARGETS[x["target"]]
-        x["pools"] = [b.fresh(p, now) for p in x["pools"] if b.routed(t.tool, p, t.family) or p.model]
+    for x in rs:
+        x["pools"] = [b.fresh(p, now) for p in x["pools"]]
     unauthenticated = [x for x in rs if x["verdict"].startswith(("logged out", "not set up"))]
     accounts = [x for x in rs if not x["verdict"].startswith(("logged out", "not set up"))]
     if a.json:

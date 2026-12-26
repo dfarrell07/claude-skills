@@ -1099,6 +1099,14 @@ class AgyClaude(unittest.TestCase):
         self.assertEqual([p.name for p in (gem, cl) if b.routed("agy", p, "claude")], ["Claude/GPT week"])
         self.assertEqual([p.name for p in (gem, cl) if b.routed("agy", p)], ["Gemini week"])
 
+    def test_a_row_holds_only_the_pools_its_target_draws_on(self):
+        """agy and agy-claude share a login and its reading, not pools; a single-model limit stays."""
+        read = [b.Pool(n, 41.0, b.WEEK, None, m) for n, m in (("Gemini week", None), ("Claude/GPT week", None), ("week opus", "opus"))]
+        want = {"agy:personal": ["Gemini week", "week opus"], "agy-claude:personal": ["Claude/GPT week", "week opus"],
+                "claude:personal": ["Gemini week", "Claude/GPT week", "week opus"]}
+        with unittest.mock.patch.object(b, "readings", lambda ts, *a: {t: (read, 5) for t in ts}):
+            self.assertEqual({x["target"]: [p.name for p in x["pools"]] for x in b.rows(list(want), NOW)}, want)
+
     def test_an_unstarted_pool_with_a_zero_reset_survives_the_cache(self):
         now = datetime.now(timezone.utc)
         cl = b.Pool("Claude/GPT week", 100.0, timedelta(days=7), datetime.fromtimestamp(0, timezone.utc))

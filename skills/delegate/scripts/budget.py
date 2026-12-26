@@ -1642,7 +1642,8 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
 
 
 def rows(targets, now, refresh=False, probe_shared=(), reuse=0):
-    """[{target, verdict, r, why, pools, age}] best first. `reuse`: see readings()."""
+    """[{target, verdict, r, why, pools, age}] best first; `pools`: those the target draws on, plus single-model limits
+    (agy and agy-claude share one reading, not pools). `reuse`: see readings()."""
     _, own = caller()
     got = readings(targets, now, refresh, probe_shared, reuse)
     learned = load_cache()
@@ -1653,7 +1654,8 @@ def rows(targets, now, refresh=False, probe_shared=(), reuse=0):
         if TARGETS[t].shared and age is not None and age > SHARED_PROBE_MAX_AGE and verdict in ("ok", "spare"):
             verdict = "stale"  # display only; a run re-reads it first
         res.append({"target": t, "verdict": verdict, "r": r, "why": why, "age": age,
-                    "pools": [] if isinstance(pools, str) else pools, "own": t == own})
+                    "pools": [] if isinstance(pools, str) else
+                    [p for p in pools if routed(TARGETS[t].tool, p, TARGETS[t].family) or p.model], "own": t == own})
     ordered = order([(x["target"], x["verdict"], x["r"], x["why"]) for x in res])
     by = {x["target"]: x for x in res}
     return [by[t] for t, *_ in ordered]
@@ -1706,8 +1708,7 @@ def print_rows(title, rs, now, routes=None):
         route = (routes or {}).get(x["target"])
         if route and route["state"] != "ok":
             print(f"            delegate: {ROUTE_WORDS[route['state']]}: {route['why']}")
-        for p in sorted([p for p in x["pools"] if routed(t.tool, p, t.family) or p.model],
-                        key=lambda p: p.reset or now + timedelta(days=999)):
+        for p in sorted(x["pools"], key=lambda p: p.reset or now + timedelta(days=999)):
             when = f"{p.reset:%Y-%m-%dT%H:%MZ}  {until(p.reset, now)}" if p.reset else "unknown"
             tag = " (model only)" if p.model else " unstarted" if unstarted(p, now) else ""
             print(f"            {p.name:<22} {p.left:>3.0f}% left  resets {when}{tag}")
