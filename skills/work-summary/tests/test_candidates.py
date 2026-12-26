@@ -397,12 +397,22 @@ class CandidatesTest(unittest.TestCase):
                 self.assertIn('- 3× "[release-4.21] NET-12: Fix leak" (merged ×3; 3 repos: ', digest.split('## GitHub workstreams')[0])
                 self.assertNotIn('different tickets', digest)
 
+    def test_quarter_lists_each_ticket_of_one_repository_as_its_own_pattern(self):
+        titles = [('r1', f'[release-4.{n}] NET-{key}: Fix flaky test') for key, count in ((11, 6), (12, 7), (13, 1))
+                  for n in range(10, 10 + count)]
+        patterns = self.fan_out(titles).split('## GitHub workstreams')[0]
+        self.assertIn('- 6× "[release-4.10] NET-11: Fix flaky test" (merged ×6; 1 repo: org/r1; 08-20): varies: ', patterns)
+        self.assertIn('- 7× "[release-4.10] NET-12: Fix flaky test" (merged ×7; 1 repo: org/r1; 08-20): varies: ', patterns)
+        self.assertNotIn('NET-13', patterns)
+        self.assertNotIn('different tickets', patterns)
+
     def test_quarter_keeps_alike_titles_of_different_work_apart(self):
         repos = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8']
         for name, titles in {
                 'tickets in one repository': [('r1', f'NET-{n}: Fix flaky test') for n in range(11, 19)],
                 'projects': [*zip(repos, ('NET-11: Address review comments', 'OPS-7: Address review comments',
                                           'WEB-3: Address review comments'))],
+                'versions alone': [*zip(repos, ('v0.24.0', '[release-4.20]', 'devel'))],
                 'protocols': [*zip(repos, ('HTTP-1 keepalive', 'HTTP-2 keepalive', 'HTTP-3 keepalive'))],
                 'brackets later on': [*zip(repos, ('Fix [ci] NET-1: retry', 'Fix [ci] NET-2: retry', 'Fix [ci] NET-3: retry'))],
                 'CVEs': [*zip(repos, ('CVE-2026-1001: rebuild', 'CVE-2026-1002: rebuild', 'CVE-2026-1003: rebuild'))]}.items():

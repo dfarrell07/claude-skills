@@ -108,6 +108,13 @@ def family(title):
 TICKET = re.compile(r'(?P<key>[a-z][a-z0-9_]*-[1-9][0-9]*)(?:(?P<mark>\s*:|\s+[-–—]\s)|(?=\s))')
 
 
+def grouped(urls, key):
+    groups = {}
+    for url in urls:
+        groups.setdefault(key(url), []).append(url)
+    return groups.values()
+
+
 def nothing(source, status, gone):
     """An empty section, without passing a gap off as nothing to report."""
     return {'unavailable': '- ' + gone,
@@ -199,9 +206,9 @@ class Digest:
             self.items[url]['merged_at'] for url in urls if self.landed(self.items[url])]
 
     def family_key(self, url):
-        # A teammate's PR with the same title is their work, however alike the change.
+        # A teammate's PR with the same title is their work, however alike the change. A bare "v0.24.0" is like no other.
         item = self.items[url]
-        return self.own(item), family(item['title'])
+        return self.own(item), family(item['title']) or url
 
     def ticket_and_change(self, name):
         """(leading ticket key or '', the rest) of a family; "HTTP-2" counts only if marked off or captured."""
@@ -333,17 +340,17 @@ class Digest:
             lines.append(f"- {repo}: " + ', '.join(f'{month} {count}' for month, count in counts.items()))
         if len(months) > LIMIT_CONTEXT:
             lines.append(f'- (+{len(months) - LIMIT_CONTEXT} more repositories)')
-        families = {}
-        for url in self.events:
-            families.setdefault(self.pattern_key(url), []).append(url)
-        # Alike titles under different tickets are listed together only once they span three repositories; two tickets
-        # of one repository can then share a line, so the line names every ticket and claims no more than the titles.
-        patterns = [(name, urls) for (_, _, name), urls in families.items()
-                    if name and (len({self.items[u]['repo'] for u in urls}) >= 3
-                                 or max(Counter(map(self.family_key, urls)).values()) >= 6)]
+        patterns = []
+        for alike in grouped(self.events, self.pattern_key):
+            # Alike titles under different tickets share a line only once they span three repositories, and the line
+            # then names every ticket. Short of that, a ticket is a pattern only by its own number of PRs.
+            if len({self.items[url]['repo'] for url in alike}) >= 3:
+                patterns.append(alike)
+            else:
+                patterns += [urls for urls in grouped(alike, self.family_key) if len(urls) >= 6]
         if patterns:
             lines.extend(['', '## Cross-repository patterns (one change fanned out across repositories or branches)'])
-            for name, urls in sorted(patterns, key=lambda row: (-self.merged(row[1]), -len(row[1]))):
+            for urls in sorted(patterns, key=lambda urls: (-self.merged(urls), -len(urls))):
                 lines.append(self.family_line(urls))
         clusters, labels = {}, {}
         for url in self.events:
@@ -364,11 +371,7 @@ class Digest:
             mine = sum(1 for url in urls if self.own(self.items[url]))
             lines.append(f'### {kind} {key}{title}: {len(urls)} items ({mine} yours, '
                          f'{self.merged(urls)} merged in window), {span(self.dates(urls))}')
-            grouped = {}
-            for url in urls:
-                own, name = self.family_key(url)
-                grouped.setdefault((own, name or url), []).append(url)
-            for members in sorted(grouped.values(), key=lambda m: (-self.merged(m), not self.own(self.items[m[0]]), m[0])):
+            for members in sorted(grouped(urls, self.family_key), key=lambda m: (-self.merged(m), not self.own(self.items[m[0]]), m[0])):
                 if len(members) > 1:
                     lines.append(self.family_line(members))
                     continue
