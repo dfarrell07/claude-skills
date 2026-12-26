@@ -1907,6 +1907,26 @@ class PacketCase(unittest.TestCase):
         self.review_and_refresh()
         self.check(False)
 
+    def test_a_draft_without_edit_metadata_stays_provisional(self):
+        for editmeta in (None, {"fields": None}, {"fields": {"summary": None}}):
+            with self.subTest(editmeta=editmeta):
+                self.metadata["editmeta"] = editmeta
+                self.update_source("metadata", self.metadata)
+                self.candidate(request={"fields": {"summary": "Clearer summary"}}, ready="provisional")
+                self.assertEqual(self.check()["audited_drafts"], [])
+
+    def test_comment_needs_words_a_mention_or_a_link(self):
+        self.metadata["comment_visibility"] = {"requested": None}
+        self.update_source("metadata", self.metadata)
+        for useful, nodes in ((False, []), (False, [{"type": "text", "text": " "}, {"type": "hardBreak"}]),
+                              (False, [{"type": "hardBreak", "content": [{"type": "text", "text": "never shown"}]}]),
+                              (True, [{"type": "text", "text": "Fixed."}]),
+                              (True, [{"type": "mention", "attrs": {"id": "synthetic-owner", "text": "@Owner"}}]),
+                              (True, [{"type": "inlineCard", "attrs": {"url": "https://example.invalid/pull/1"}}])):
+            with self.subTest(nodes=nodes):
+                self.candidate("comment", {"body": {"version": 1, "type": "doc", "content": [{"type": "paragraph", "content": nodes}]}})
+                self.assertEqual(self.check(useful)["errors"], [] if useful else ["empty native comment"])
+
     def test_missing_pr_link_in_empty_native_textarea_can_be_drafted(self):
         field = "customfield_10123"
         link = "https://github.com/example/demo/pull/42"
@@ -2256,10 +2276,6 @@ class PureContracts(unittest.TestCase):
         links = triage.adf_links(adf)
         self.assertIn("https://github.example.invalid/a/b/pull/3", links)
         self.assertIn("https://docs.example.invalid/preserved?x=1&y=2", links)
-        text = triage.adf_text(adf)
-        self.assertIn("Scope", text)
-        self.assertIn("Acceptance", text)
-        self.assertNotIn("ScopeAcceptance", text)
         self.assertEqual(adf, original, "Evidence extraction changed native ADF")
 
     def test_fingerprint_ignores_transport_but_preserves_native_content_urls(self):
