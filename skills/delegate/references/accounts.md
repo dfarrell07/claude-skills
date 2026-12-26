@@ -15,7 +15,7 @@ the window, whatever the window), so all of them burn down together. The rule is
 
 It is enforced before anything else, with no fallback. A named `--target` that breaks it exits 4 and nothing starts; a
 run that names none and finds no allowed account with room exits 3 (`delegate pick --content` answers `skip`). `--spill`
-and the baseline pick draw from the same allowed set. An unknown class exits 2, so a typo never reads as `open`.
+draws from the same allowed set. An unknown class exits 2, so a typo never reads as `open`.
 Delegate cannot see what a prompt holds: marking the run is the only guard. `--group` is accepted and ignored,
 `delegate group` prints `personal`, and the machine profile no longer gates accounts. What stays besides is the
 protection of other people's accounts and of the caller's own scarce week, below.
@@ -75,8 +75,8 @@ or with no readable week: its verdict is `reserved`, and a named `--target claud
 that is already going is not cut off, and the floor is checked when a run or a chain's step starts, so the margin covers
 what a session spends meanwhile (the reading a step uses may be up to `CACHE_TTL`, 5 minutes, old). An empty or
 unreadable week stops a run or step at its start, too. Above the floor it is the last tier: every other allowed account with room
-goes first; it never surges, never takes a first-tier slot, and `pick` (the scheduler's) does not read it at all unless `--baseline` has no
-other account. A panel takes it once at most, and only for a model family nobody else has. `advice` never asks for work on
+goes first; it never surges, never takes a first-tier slot, and `pick` (the scheduler's) does not read it at all.
+A panel takes it once at most, and only for a model family nobody else has. `advice` never asks for work on
 it. An exhausted or unreadable anchor changes nothing about what the other accounts can do. `budget` and `advice --json`
 show the floor and the room above it. An automatic `run` that finds no other account may read the anchor with one tiny
 request; that read is how it learns whether the anchor is reserved. The session's own nudge about its own pool near
@@ -140,9 +140,7 @@ A scheduler that starts sessions itself (agent-start holds no slot file) passes 
 makes `runs_now` net of N, and `delegate lease acquire TARGET --ttl MIN` takes a slot hold that `run`, advice and the lapse
 loop count until `lease release` or the ttl. A lease checks only that a slot is free, not the account's room, so pick first,
 and count a session once: leased or passed in `--in-flight`, not both. `--probe-shared` re-reads another person's account
-whose reading is older than `SHARED_PROBE_MAX_AGE`, as `run` does, under the owner-first rule. `--baseline` is for a
-clock-driven run that must happen even when every account is behind its line: it takes the least-bad account that is not
-blocked, a work account whose next run is not due yet last, and never goes past another person's hold. `--family` narrows
+whose reading is older than `SHARED_PROBE_MAX_AGE`, as `run` does, under the owner-first rule. `--family` narrows
 to a tool or an agent-start pair, `--own-only` leaves out another person's accounts, and the JSON carries `room_min`
 (minutes before the 5h window is down to its margin) and `read_age_s`.
 
@@ -155,7 +153,7 @@ Schedulers such as delegate-cron read these keys; tests pin them (`Advice` in `t
 never renamed or dropped.
 
 - `pick --json`, action `run`: `action group kind target pair urgency long_prompts prefer_kind runs_now reason tier
-  room_min read_age_s baseline`. Action `skip`: `action group kind reason next_reset`. Both add `click content note
+  room_min read_age_s`. Action `skip`: `action group kind reason next_reset`. Both add `click content note
   accounts`. Each of its `accounts` has the `advice` account keys below plus `tier` and `in_flight`, and its
   `runs_now` is net of the sessions in flight.
 - `advice --json`: `{now, accounts, resets, anchor, notes}`; each account has `target verdict pace room_min
@@ -170,8 +168,7 @@ never renamed or dropped.
   --target`, itself. `pick --web off` names only an account that can take `run --web off`.
   A call with `DELEGATE_SCHEDULED=1` (delegate-cron sets it on every call) never reads, picks or starts another
   person's account, as `--own-only` does for `pick`; `run` refuses a named one with exit 1 (`a scheduled run never
-  uses one`), and `delegate.sh` refuses it too. When `pick --baseline` reads the anchor and does not take it, the skip
-  `reason` names it with its verdict (`claude:personal reserved`); it is never one of the listed `accounts`.
+  uses one`), and `delegate.sh` refuses it too.
 - A scheduler may also read `run`'s stdout (first line the run folder, later a `next: delegate wait DIR` line) and exit
   codes (2 usage, 3 no usable target, 4 content refused, 1 a named account of another person not started); `status DIR`'s
   exit codes for a run folder (0 ok, 1 failed, 124 running); and in that folder `N.md` (the answer, when there is one),

@@ -47,7 +47,7 @@ delegate tokens feedback "text"             report what looks wrong in tokens: r
 delegate models [--json]                    what each kind of run gets on each account here: the model and effort
 delegate limits list|get|set|reset [NAME [VALUE]]  the tunable limits (runs at once, pacing, timeouts, caps): references/limits.md
 delegate pick --kind K [--content personal|internal|open] [--json]      the account for a scheduled run (agent-start pair), or skip with the next reset;
-                                            --baseline --family F --own-only --in-flight T=N --probe-shared --confine --web off: references/accounts.md
+                                            --family F --own-only --in-flight T=N --probe-shared --confine --web off: references/accounts.md
 delegate lease acquire TARGET --ttl MIN | release TARGET [ID] | list   a slot hold on another person's account for a session you start yourself
 delegate advice [--content personal|internal|open] [--json]                    where work should go now: runs to start, urgency, prompt kind, and `unattended` when a lapsing account has had no ok run on this machine for IDLE_LAPSE_MIN minutes (read-only, for schedulers)
 delegate resets add|list|set|used|remove|advice          declared usage resets and when each is worth a click: references/resets.md

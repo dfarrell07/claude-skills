@@ -2663,7 +2663,7 @@ class Scheduled(unittest.TestCase):
     def test_pick_leaves_them_out_without_own_only(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            cli.cmd_pick(["--content", "open", "--kind", "review", "--json", "--probe-shared", "--baseline"])
+            cli.cmd_pick(["--content", "open", "--kind", "review", "--json", "--probe-shared"])
         got = json.loads(out.getvalue())
         self.assertFalse(self.OTHERS & {a["target"] for a in got["accounts"]}, got["accounts"])
         self.assertNotIn(got.get("target"), self.OTHERS)
@@ -2847,7 +2847,7 @@ class Advice(unittest.TestCase):
     # The schema delegate-cron and other schedulers read (docs: references/accounts.md, "JSON for schedulers"):
     # keys may be added, never renamed or dropped.
     PICK_RUN = {"action", "group", "kind", "target", "pair", "urgency", "long_prompts", "prefer_kind", "runs_now",
-                "reason", "tier", "room_min", "read_age_s", "baseline", "click", "content", "note", "accounts"}
+                "reason", "tier", "room_min", "read_age_s", "click", "content", "note", "accounts"}
     PICK_SKIP = {"action", "group", "kind", "reason", "next_reset", "click", "content", "note", "accounts"}
     ADVICE_ACCOUNT = {"target", "verdict", "pace", "room_min", "pace_with_resets", "reset_extra_pct", "clicks", "pair",
                       "reason", "runs_now", "urgency", "next_reset", "long_prompts", "prefer_kind", "week_days_left",
@@ -2908,37 +2908,7 @@ class Advice(unittest.TestCase):
         self.assertEqual(self.pick_json(rows, b.group_targets("open"), "--web", "off")["target"], "codex:personal")
         self.assertEqual(self.pick_json(rows[:1], b.group_targets("open"), "--web", "off")["action"], "skip")
 
-    def test_pick_baseline_takes_the_least_bad_account_and_skips_only_when_all_are_blocked(self):
-        rows = [self.week_row("codex:personal", "hold", 80, 5), {**row("claude:work", "metered"), "pools": "no usage source"}]
-        targets = ["claude:work", "codex:personal"]
-        self.assertEqual(self.pick_json(rows, targets)["action"], "skip", "no figure for claude:work, codex held")
-        got = self.pick_json(rows, targets, "--baseline")
-        self.assertEqual((got["action"], got["target"], got["baseline"], got["runs_now"]), ("run", "claude:work", True, 1))
-        blocked = [self.week_row("codex:personal", "blocked", 80, 5), {**row("claude:work", "blocked"), "pools": "no usage source"}]
-        self.assertEqual(self.pick_json(blocked, targets, "--baseline")["action"], "skip")
-        held = [self.week_row("codex:personal", "hold", 80, 5), self.week_row("claude:personal2", "ok", 20, 2)]
-        with unittest.mock.patch.object(cli, "held_slots", return_value=1):  # her one slot is taken
-            got = self.pick_json(held, ["codex:personal", "claude:personal2"], "--baseline")
-        self.assertEqual(got["target"], "codex:personal", "a baseline never takes the slot another run holds")
-        shared = [self.week_row("claude:personal2", "hold", 80, 5)]
-        self.assertEqual(self.pick_json(shared, ["claude:personal2"], "--baseline")["action"], "skip",
-                         "a baseline never goes past another person's hold")
-
-    def test_pick_baseline_takes_the_anchor_only_when_no_other_account_can(self):
-        held = self.week_row("codex:personal", "hold", 80, 5)
-        anchor = self.week_row(b.ANCHOR, "ok", 40, 3)
-        targets = [b.ANCHOR, "codex:personal"]
-        got = self.pick_json([anchor, held], targets, "--baseline")
-        self.assertEqual(got["target"], "codex:personal", "a held account goes before the anchor")
-        got = self.pick_json([anchor], targets, "--baseline")
-        self.assertEqual(got["target"], b.ANCHOR, "the anchor is the last resort, not never")
-        reserved = self.week_row(b.ANCHOR, "reserved", 80, 3)
-        self.assertEqual(self.pick_json([reserved, held], targets, "--baseline")["target"], "codex:personal")
-        self.assertEqual(self.pick_json([reserved], targets, "--baseline")["action"], "skip", "never below the floor")
-        for verdict in ("reserved", "hold", "logged out"):  # say why the last resort was not taken
-            got = self.pick_json([self.week_row(b.ANCHOR, verdict, 80, 3)], targets, "--baseline")
-            self.assertIn(f"{b.ANCHOR} {verdict}", got["reason"])
-            self.assertEqual(got["accounts"], [], "it is still not one of the listed accounts")
+    def test_pick_in_flight_leaves_an_ordinary_accounts_verdict_alone(self):
         got = self.pick_json([self.week_row("codex:personal", "ok", 80, 5)], ["codex:personal"], "--in-flight", "codex:personal=1")
         self.assertEqual(got["reason"], "codex:personal ok", "an ordinary account keeps its own verdict")
 

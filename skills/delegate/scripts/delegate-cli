@@ -63,7 +63,6 @@ delegate: hand a self-contained task to agents on other models and accounts.
       --json: unchanged (machine-readable).
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
   delegate pick --kind K [--content personal|internal|open] [--json]   the account for the next scheduled run, or skip and why
-      [--baseline]  a run that must happen: the least-bad account that is not blocked (a hold counts as one run)
       [--family F]  only a tool (claude, codex, agy) or an agent-start pair (claude/personal)   [--own-only] never another person's
       [--confine]  only an account whose run can take `run --confine`   [--web off]  only one that can take `run --web off`
       [--in-flight TARGET=N]  sessions already started there (runs_now is net of them)   [--probe-shared] re-read a stale shared account
@@ -2675,7 +2674,6 @@ def cmd_pick(argv):
     p.add_argument("--kind", required=True, choices=list(KINDS), metavar="{lookup,review,audit}")
     p.add_argument("--dir", default=os.getcwd())
     p.add_argument("--json", action="store_true")
-    p.add_argument("--baseline", action="store_true")
     p.add_argument("--own-only", action="store_true")
     p.add_argument("--probe-shared", action="store_true")
     p.add_argument("--family")
@@ -2702,7 +2700,6 @@ def cmd_pick(argv):
         unfit = unfit | {t for t in b.TARGETS if mdl.quota_spent(t, tier="top")}
     here = [x for x in b.here(b.group_targets(group)) if x and x not in unfit and not left_out(x, None, no_box, skip_other, ())
             and (not a.family or a.family in (b.TARGETS[x].tool, pair_of(x)))]
-    anchor_here = b.ANCHOR in here  # never asked for filler, and not even read unless a baseline needs it
 
     def advised(t):
         """The advice for these accounts: a shared account is re-read first when --probe-shared and its reading is older than the
@@ -2717,31 +2714,15 @@ def cmd_pick(argv):
 
     flat = advised([x for x in here if x != b.ANCHOR])
     got = pick_from(flat)
-    baseline, anchor_read = None, []
-    if not got and a.baseline:  # a clock-driven run that must happen: the least-bad account that is not blocked
-        cands = [x for x in flat if x["verdict"] in ("ok", "spare", "surge", "metered", "hold")
-                 and (not b.TARGETS[x["target"]].other or x["verdict"] in ("ok", "spare", "surge"))  # never past a shared hold
-                 and not (b.TARGETS[x["target"]].other and not x["runs_now"])]  # held, or all its runs already going
-        if not cands and anchor_here:  # last resort: the anchor, read only now, and never below its floor
-            anchor_read = advised([b.ANCHOR])
-            cands = [x for x in anchor_read if x["verdict"] in ("ok", "spare")
-                     and not b.TARGETS[b.ANCHOR].other
-                     and not any(b.reserved(b.ANCHOR, r["pools"], now) for r in b.rows([b.ANCHOR], now))]  # even the caller's own
-        if cands:
-            # a work account whose next run is not due comes last: `run` would not take it, and the budget is spaced by that
-            baseline = min(cands, key=lambda x: (b.hold_gap(x["target"], now) > 0, b.RANK[x["verdict"]], -x["urgency"]))
-            got = {**baseline, "runs_now": 1}
     clicks = [{"target": x["target"], "pair": x["pair"], **c} for x in flat for c in x["clicks"]]
     if got:
         out = {"action": "run", "group": group, "kind": a.kind, "target": got["target"], "pair": got["pair"],
                "urgency": got["urgency"], "long_prompts": got["long_prompts"], "prefer_kind": got["prefer_kind"],
                "runs_now": got["runs_now"], "reason": got["reason"], "tier": got["tier"], "room_min": got["room_min"],
-               "read_age_s": got["read_age_s"], "baseline": baseline is not None}
+               "read_age_s": got["read_age_s"]}
     else:
         soon = min((x["next_reset"] for x in flat if x["next_reset"]), default=None)
-        anchor_why = [f"{x['target']} {x['verdict'] if x['verdict'] not in ('ok', 'spare') else 'reserved'}"
-                      for x in anchor_read]  # read as the last resort and not taken: say why (ok or spare: under its floor)
-        why = "; ".join([f"{x['target']} {x['verdict']}" for x in flat] + anchor_why) or "no account may take this group here"
+        why = "; ".join(f"{x['target']} {x['verdict']}" for x in flat) or "no account may take this group here"
         unknown = [x["target"] for x in flat if x["verdict"] == "metered" and not b.recorded(x["target"], now)]
         hint = f"; no figure for {', '.join(unknown)}: record one with `delegate used`" if unknown else ""
         out = {"action": "skip", "group": group, "kind": a.kind, "reason": why + hint, "next_reset": soon}
