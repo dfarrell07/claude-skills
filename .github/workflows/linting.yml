@@ -125,6 +125,14 @@ jobs:
         if: runner.os == 'macOS'
         run: bash skills/delegate/tests/test_seatbelt.sh
 
+      - name: Test the CVE, Jira, interview, peers and hook scripts on macOS (bash 3.2, BSD tools)
+        if: runner.os == 'macOS' && matrix.python == '3.10'
+        run: |
+          command -v go || brew install go  # check-source.sh reads go.mod with it
+          /bin/bash --version | head -1
+          /bin/bash skills/cve-agent/scripts/test.sh --level 1
+          make triage-test jira-test interview-test peers-test hooks-test
+
   skillsaw:
     name: Plugin Lint
     runs-on: ubuntu-latest
