@@ -282,7 +282,7 @@ class Sim(unittest.TestCase):
         import json
         import unittest.mock
         out = io.StringIO()
-        with unittest.mock.patch.object(b, "group_tiers", return_value=[[ANCHOR]]), unittest.mock.patch.object(b, "here", lambda ts: list(ts)), \
+        with unittest.mock.patch.object(b, "group_targets", return_value=[ANCHOR]), unittest.mock.patch.object(b, "here", lambda ts: list(ts)), \
                 contextlib.redirect_stdout(out):
             cli.cmd_pick(["--kind", "review", "--json", "--baseline"])
         self.assertEqual(json.loads(out.getvalue())["action"], "skip")
@@ -299,8 +299,8 @@ class Sim(unittest.TestCase):
         import contextlib
         import io
         import unittest.mock
-        tiers = [[ANCHOR, "codex:personal"]]
-        with unittest.mock.patch.object(b, "group_tiers", return_value=tiers), unittest.mock.patch.object(b, "here", lambda ts: list(ts)), \
+        targets = [ANCHOR, "codex:personal"]
+        with unittest.mock.patch.object(b, "group_targets", return_value=targets), unittest.mock.patch.object(b, "here", lambda ts: list(ts)), \
                 contextlib.redirect_stdout(io.StringIO()):
             cli.cmd_pick(["--kind", "review", "--json"])
             self.assertNotIn(ANCHOR, asked, "a slow anchor cannot delay a scheduled pick")

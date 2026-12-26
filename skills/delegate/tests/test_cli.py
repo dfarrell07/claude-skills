@@ -2842,7 +2842,7 @@ class Advice(unittest.TestCase):
         self.assertEqual(a["runs_now"], 1)
         self.assertGreater(a["urgency"], 0)
 
-    def pick_json(self, rows, tiers, *args, group="open", asked=None):
+    def pick_json(self, rows, targets, *args, group="open", asked=None):
         out = io.StringIO()
 
         def read(ts, now, **k):
@@ -2853,7 +2853,7 @@ class Advice(unittest.TestCase):
                 unittest.mock.patch.object(b, "here", side_effect=lambda ts: list(ts)), \
                 unittest.mock.patch.object(cli, "slot_held", lambda t, k=0: False), \
                 unittest.mock.patch.object(cli, "leases_active", lambda t: []), \
-                unittest.mock.patch.object(b, "group_tiers", return_value=tiers), \
+                unittest.mock.patch.object(b, "group_targets", return_value=targets), \
                 unittest.mock.patch.object(b, "rows", side_effect=read), contextlib.redirect_stdout(out):
             cli.cmd_pick(["--content", group, "--kind", "review", "--json", *args])
         return json.loads(out.getvalue())
@@ -2869,10 +2869,10 @@ class Advice(unittest.TestCase):
 
     def test_pick_json_keeps_the_keys_a_scheduler_reads(self):
         rows = [self.week_row("codex:personal", "surge", 20, 2)]
-        run = self.pick_json(rows, [b.group_targets("personal")], group="personal")
+        run = self.pick_json(rows, b.group_targets("personal"), group="personal")
         self.assertEqual(run["action"], "run")
         self.assertLessEqual(self.PICK_RUN, set(run))
-        skip = self.pick_json([], [b.group_targets("personal")], group="personal")
+        skip = self.pick_json([], b.group_targets("personal"), group="personal")
         self.assertEqual(skip["action"], "skip")
         self.assertLessEqual(self.PICK_SKIP, set(skip))
         self.assertLessEqual(self.ADVICE_ACCOUNT | {"tier", "in_flight"}, set(run["accounts"][0]))
@@ -2909,77 +2909,77 @@ class Advice(unittest.TestCase):
 
     def test_pick_with_content_never_names_an_account_the_class_forbids(self):
         rows = [self.week_row("codex:personal", "surge", 20, 2), self.week_row("codex:work", "surge", 20, 2)]
-        got = self.pick_json(rows, [b.group_targets("personal")], group="personal")
+        got = self.pick_json(rows, b.group_targets("personal"), group="personal")
         self.assertEqual((got["target"], got["content"]), ("codex:personal", "personal"))
-        self.assertEqual(self.pick_json(rows[1:], [b.group_targets("personal")], group="personal")["action"], "skip",
+        self.assertEqual(self.pick_json(rows[1:], b.group_targets("personal"), group="personal")["action"], "skip",
                          "only a work account has room: personal content waits")
-        self.assertEqual(self.pick_json(rows, [b.group_targets("internal")], group="internal")["target"], "codex:work")
-        self.assertEqual(self.pick_json(rows[:1], [b.group_targets("internal")], group="internal")["action"], "skip")
+        self.assertEqual(self.pick_json(rows, b.group_targets("internal"), group="internal")["target"], "codex:work")
+        self.assertEqual(self.pick_json(rows[:1], b.group_targets("internal"), group="internal")["action"], "skip")
 
     def test_pick_with_web_off_never_names_an_account_that_cannot_switch_it_off(self):
         rows = [self.week_row("agy:personal", "surge", 20, 2), self.week_row("codex:personal", "surge", 90, 2)]
-        self.assertEqual(self.pick_json(rows, [b.group_targets("open")])["target"], "agy:personal")
-        self.assertEqual(self.pick_json(rows, [b.group_targets("open")], "--web", "off")["target"], "codex:personal")
-        self.assertEqual(self.pick_json(rows[:1], [b.group_targets("open")], "--web", "off")["action"], "skip")
+        self.assertEqual(self.pick_json(rows, b.group_targets("open"))["target"], "agy:personal")
+        self.assertEqual(self.pick_json(rows, b.group_targets("open"), "--web", "off")["target"], "codex:personal")
+        self.assertEqual(self.pick_json(rows[:1], b.group_targets("open"), "--web", "off")["action"], "skip")
 
     def test_pick_baseline_takes_the_least_bad_account_and_skips_only_when_all_are_blocked(self):
         rows = [self.week_row("codex:personal", "hold", 80, 5), {**row("claude:work", "metered"), "pools": "no usage source"}]
-        tiers = [["claude:work"], ["codex:personal"]]
-        self.assertEqual(self.pick_json(rows, tiers)["action"], "skip", "no figure for claude:work, codex held")
-        got = self.pick_json(rows, tiers, "--baseline")
+        targets = ["claude:work", "codex:personal"]
+        self.assertEqual(self.pick_json(rows, targets)["action"], "skip", "no figure for claude:work, codex held")
+        got = self.pick_json(rows, targets, "--baseline")
         self.assertEqual((got["action"], got["target"], got["baseline"], got["runs_now"]), ("run", "claude:work", True, 1))
         blocked = [self.week_row("codex:personal", "blocked", 80, 5), {**row("claude:work", "blocked"), "pools": "no usage source"}]
-        self.assertEqual(self.pick_json(blocked, tiers, "--baseline")["action"], "skip")
+        self.assertEqual(self.pick_json(blocked, targets, "--baseline")["action"], "skip")
         held = [self.week_row("codex:personal", "hold", 80, 5), self.week_row("claude:personal2", "ok", 20, 2)]
         with unittest.mock.patch.object(cli, "held_slots", return_value=1):  # her one slot is taken
-            got = self.pick_json(held, [["codex:personal", "claude:personal2"]], "--baseline")
+            got = self.pick_json(held, ["codex:personal", "claude:personal2"], "--baseline")
         self.assertEqual(got["target"], "codex:personal", "a baseline never takes the slot another run holds")
         shared = [self.week_row("claude:personal2", "hold", 80, 5)]
-        self.assertEqual(self.pick_json(shared, [["claude:personal2"]], "--baseline")["action"], "skip",
+        self.assertEqual(self.pick_json(shared, ["claude:personal2"], "--baseline")["action"], "skip",
                          "a baseline never goes past another person's hold")
 
     def test_pick_baseline_takes_the_anchor_only_when_no_other_account_can(self):
         held = self.week_row("codex:personal", "hold", 80, 5)
         anchor = self.week_row(b.ANCHOR, "ok", 40, 3)
-        tiers = [[b.ANCHOR, "codex:personal"]]
-        got = self.pick_json([anchor, held], tiers, "--baseline")
+        targets = [b.ANCHOR, "codex:personal"]
+        got = self.pick_json([anchor, held], targets, "--baseline")
         self.assertEqual(got["target"], "codex:personal", "a held account goes before the anchor")
-        got = self.pick_json([anchor], tiers, "--baseline")
+        got = self.pick_json([anchor], targets, "--baseline")
         self.assertEqual(got["target"], b.ANCHOR, "the anchor is the last resort, not never")
         reserved = self.week_row(b.ANCHOR, "reserved", 80, 3)
-        self.assertEqual(self.pick_json([reserved, held], tiers, "--baseline")["target"], "codex:personal")
-        self.assertEqual(self.pick_json([reserved], tiers, "--baseline")["action"], "skip", "never below the floor")
+        self.assertEqual(self.pick_json([reserved, held], targets, "--baseline")["target"], "codex:personal")
+        self.assertEqual(self.pick_json([reserved], targets, "--baseline")["action"], "skip", "never below the floor")
         for verdict in ("reserved", "hold", "logged out"):  # say why the last resort was not taken
-            got = self.pick_json([self.week_row(b.ANCHOR, verdict, 80, 3)], tiers, "--baseline")
+            got = self.pick_json([self.week_row(b.ANCHOR, verdict, 80, 3)], targets, "--baseline")
             self.assertIn(f"{b.ANCHOR} {verdict}", got["reason"])
             self.assertEqual(got["accounts"], [], "it is still not one of the listed accounts")
-        got = self.pick_json([self.week_row("codex:personal", "ok", 80, 5)], [["codex:personal"]], "--in-flight", "codex:personal=1")
+        got = self.pick_json([self.week_row("codex:personal", "ok", 80, 5)], ["codex:personal"], "--in-flight", "codex:personal=1")
         self.assertEqual(got["reason"], "codex:personal ok", "an ordinary account keeps its own verdict")
 
     def test_pick_family_and_own_only_narrow_the_accounts(self):
         rows = [self.week_row("codex:personal", "surge", 20, 2), self.week_row("claude:personal2", "ok", 20, 2)]
-        tiers = [["codex:personal", "claude:personal2"]]
-        self.assertEqual(self.pick_json(rows, tiers, "--family", "claude")["target"], "claude:personal2")
-        self.assertEqual(self.pick_json(rows, tiers, "--family", "codex/personal")["target"], "codex:personal")
-        self.assertEqual(self.pick_json(rows, tiers, "--own-only", "--family", "claude")["action"], "skip")
-        self.assertEqual(self.pick_json(rows, tiers, "--own-only")["target"], "codex:personal")
+        targets = ["codex:personal", "claude:personal2"]
+        self.assertEqual(self.pick_json(rows, targets, "--family", "claude")["target"], "claude:personal2")
+        self.assertEqual(self.pick_json(rows, targets, "--family", "codex/personal")["target"], "codex:personal")
+        self.assertEqual(self.pick_json(rows, targets, "--own-only", "--family", "claude")["action"], "skip")
+        self.assertEqual(self.pick_json(rows, targets, "--own-only")["target"], "codex:personal")
 
     def test_pick_counts_sessions_already_started_and_reports_room_and_age(self):
         rows = [self.week_row("codex:personal", "surge", 20, 2)]
-        tiers = [["codex:personal"]]
-        got = self.pick_json(rows, tiers)
+        targets = ["codex:personal"]
+        got = self.pick_json(rows, targets)
         self.assertEqual(got["runs_now"], cli.ADVICE_SURGE_RUNS)
         self.assertIn("read_age_s", got)
         self.assertIn("room_min", got)
-        full = self.pick_json(rows, tiers, "--in-flight", f"codex:personal={cli.ADVICE_SURGE_RUNS}")
+        full = self.pick_json(rows, targets, "--in-flight", f"codex:personal={cli.ADVICE_SURGE_RUNS}")
         self.assertEqual(full["action"], "skip", "every run it would start is already going")
 
     def test_pick_probes_a_shared_account_only_when_asked(self):
         rows = [self.week_row("claude:personal2", "ok", 20, 2)]
         asked = []
-        self.pick_json(rows, [["claude:personal2"]], asked=asked)
+        self.pick_json(rows, ["claude:personal2"], asked=asked)
         self.assertEqual(asked, [()])
-        self.pick_json(rows, [["claude:personal2"]], "--probe-shared", asked=asked)
+        self.pick_json(rows, ["claude:personal2"], "--probe-shared", asked=asked)
         self.assertEqual(asked[-1], ["claude:personal2"])
 
     def lapse_advice(self, log_lines, held=0):
@@ -3061,15 +3061,15 @@ class Advice(unittest.TestCase):
         self.assertIsNotNone(a["room_min"])
         self.assertGreater(a["pace_with_resets"], 1)
 
-    def test_pick_takes_the_first_tier_with_runs_then_the_most_urgent_then_the_nearest_reset(self):
+    def test_pick_takes_the_most_urgent_then_the_nearest_reset(self):
         def adv(t, runs, urg, reset=None):
             return {"target": t, "runs_now": runs, "urgency": urg, "next_reset": reset}
         far, near = "2026-12-20T00:00:00+00:00", "2026-12-15T00:00:00+00:00"
-        self.assertEqual(cli.pick_from([[adv("codex:work", 0, 0.0)], [adv("claude:personal", 1, 0.2, far)]])["target"],
+        self.assertEqual(cli.pick_from([adv("codex:work", 0, 0.0), adv("claude:personal", 1, 0.2, far)])["target"],
                          "claude:personal")
-        self.assertEqual(cli.pick_from([[adv("a", 1, 0.2, far), adv("b", 1, 0.5, far), adv("c", 1, 0.5, near)],
-                                        [adv("d", 3, 1.0, near)]])["target"], "c")
-        self.assertIsNone(cli.pick_from([[adv("a", 0, 0.9)], [adv("b", 0, 0.9)]]))
+        self.assertEqual(cli.pick_from([adv("a", 1, 0.2, far), adv("b", 1, 0.5, far), adv("c", 1, 0.5, near),
+                                        adv("d", 0, 1.0, near)])["target"], "c")
+        self.assertIsNone(cli.pick_from([adv("a", 0, 0.9), adv("b", 0, 0.9)]))
 
     def test_every_target_has_an_agent_start_pair(self):
         self.assertEqual({cli.pair_of(t) for t in b.TARGETS},

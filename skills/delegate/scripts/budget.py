@@ -129,11 +129,6 @@ def content_ok(target, content):
     return {"open": True, "personal": not work, "internal": work}.get(content, False)
 
 
-def group_tiers(content):
-    """One tier: the targets that may take the content, ranked like any other by their pace."""
-    return [group_targets(content)]
-
-
 def group_targets(content):
     """The targets a run of this content may be routed to: the data rule (content_ok), and for a work account the
     running phase of the shared work budget (work_routable). A named target skips the phase rule, not the data rule."""

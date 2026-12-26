@@ -723,38 +723,28 @@ def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=Fals
 
 
 def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False, skip=(), cheap_first=(), last=()):
-    """-> ([targets], [notes]). Tier by tier (b.group_tiers returns one tier: every account here), a
-    later tier only for the slots an earlier one left empty. A first_tier account goes first in its own tier, and for a
-    single ordinary run ahead of every tier; `careful` (--write, high effort) keeps the tier order, since a personal
-    account's best model may be far below the work account's. `skip`: targets already tried and failed."""
+    """-> ([targets], [notes]). Tier by tier: every account here, then Haiku-only ones (`last`), then the anchor; a
+    later tier only for the slots an earlier one left empty. A first_tier account goes first in the main tier, and for a
+    single ordinary run ahead of every tier. `skip`: targets already tried and failed."""
     want = diverse or 1
-    picked, notes, held, repeats = [], [], {}, []
+    picked, notes, repeats = [], [], []
     hot = [t for t in first_tier(group, now, exclude_agy, exclude_shared, careful, skip, cheap_first) if t not in last]
-    tiers = [[t for t in tier if t not in hot] for tier in b.group_tiers(group)]
-    if len(tiers) > 1 and not careful:  # a work account behind pace waits with the personal ones: they go first
-        billed = b.rows([t for t in b.here(tiers[0]) if t in METERED_TARGETS and t not in skip], now)
-        held = {r["target"]: r["why"] for r in billed if r["verdict"] == "hold"}
-        tiers = [[t for t in tiers[0] if t not in held], tiers[1] + list(held)]
-        notes += [f"{t}: {why}; used only when nothing else has room" for t, why in held.items()]
+    tiers = [[t for t in b.group_targets(group) if t not in hot]]
     if last:  # a Haiku-only account (quota spent) waits behind every account with room
         tiers = [[t for t in tier if t not in last] for tier in tiers]
-        tiers = (tiers or [[]]) + [list(last)]
+        tiers = tiers + [list(last)]
     if any(b.ANCHOR in tier for tier in tiers):  # the anchor (claude:personal) goes after every other account, Haiku-only too
         tiers = [[t for t in tier if t != b.ANCHOR] for tier in tiers] + [[b.ANCHOR]]
     if diverse or careful:  # a panel keeps its family order; a first_tier account takes its family's slot first
-        tiers = tiers or [[]]
-        home = [next((i for i, tier in enumerate(b.group_tiers(group)) if t in tier), len(tiers) - 1) for t in hot]
-        tiers = [[t for t, i in zip(hot, home) if i == n] + tier for n, tier in enumerate(tiers)]
+        tiers = [hot + tiers[0]] + tiers[1:]
     elif hot:  # a single run goes to them first: their quota lapses unless used
         tiers = [hot] + tiers
-    for i, tier in enumerate(tiers):  # a moved account is held, so taken once: METERED_MAX still holds
+    for i, tier in enumerate(tiers):
         if not tier:
             continue
         n = diverse and want - len(picked)
         if n and tier == [b.ANCHOR]:  # the anchor is one reviewer at most, and only for a family nobody else has
             n = 1
-        if n and held and i < len(tiers) - 1:  # one moved down: no repeats while a later tier may add an account
-            n = min(n, len(tier))
         if diverse and tier == [b.ANCHOR] and b.TARGETS[b.ANCHOR].family in {b.TARGETS[t].family for t in picked}:
             continue  # its family is already there: not even read
         got, more = pick_tier(tier, n, now, exclude_agy, exclude_shared,
@@ -2688,15 +2678,12 @@ def pair_of(target):
     return "agy/personal" if target == "agy-claude:personal" else target.replace(":", "/")
 
 
-def pick_from(tiers):
-    """The advice to run on, from tiers (lists of account_advice, preferred tier first): the first tier with an account that
-    has runs to start, the most urgent first, then the one nearest its reset. None when nothing in any tier may start."""
-    for tier in tiers:
-        ready = [a for a in tier if a["runs_now"] > 0]
-        if ready:
-            return max(ready, key=lambda a: (a["urgency"], -(datetime.fromisoformat(a["next_reset"]).timestamp()
-                                                              if a["next_reset"] else 9e12)))
-    return None
+def pick_from(advice):
+    """The advice to run on, from a list of account_advice: of those with runs to start, the most urgent first, then the
+    one nearest its reset. None when no account may start one."""
+    ready = [a for a in advice if a["runs_now"] > 0]
+    return max(ready, key=lambda a: (a["urgency"], -(datetime.fromisoformat(a["next_reset"]).timestamp()
+                                                      if a["next_reset"] else 9e12)), default=None)
 
 
 def cmd_lease(argv):
@@ -2801,33 +2788,30 @@ def cmd_pick(argv):
     no_box = not box_usable()  # an agy run needs the box: `run --target` refuses it without one
     if a.kind == "audit":  # and an audit on an account whose quota is spent
         unfit = unfit | {t for t in b.TARGETS if mdl.quota_spent(t, tier="top")}
-    tiers = [[x for x in b.here(t) if x and x not in unfit and not left_out(x, None, no_box, skip_other, ())
-              and (not a.family or a.family in (b.TARGETS[x].tool, pair_of(x)))] for t in b.group_tiers(group)]
-    anchor_here = any(b.ANCHOR in t for t in tiers)  # never asked for filler, and not even read unless a baseline needs it
-    tiers = [[x for x in t if x != b.ANCHOR] for t in tiers]
-    names = ["accounts"]
+    here = [x for x in b.here(b.group_targets(group)) if x and x not in unfit and not left_out(x, None, no_box, skip_other, ())
+            and (not a.family or a.family in (b.TARGETS[x].tool, pair_of(x)))]
+    anchor_here = b.ANCHOR in here  # never asked for filler, and not even read unless a baseline needs it
 
-    def advised(i, t):
-        """A tier's advice: a shared account is re-read first when --probe-shared and its reading is older than the bound (the
-        read is delegate's own, under the owner-first rule); sessions the scheduler already started count against its runs."""
+    def advised(t):
+        """The advice for these accounts: a shared account is re-read first when --probe-shared and its reading is older than the
+        bound (the read is delegate's own, under the owner-first rule); sessions the scheduler already started count against its runs."""
         probe = [x for x in t if b.TARGETS[x].shared] if a.probe_shared else ()
         out = []
         for r in b.rows(t, now, probe_shared=probe, reuse=b.SHARED_PROBE_MAX_AGE):
-            adv = {**account_advice(r, now), "tier": names[min(i, len(names) - 1)], "in_flight": flying.get(r["target"], 0)}
+            adv = {**account_advice(r, now), "tier": "accounts", "in_flight": flying.get(r["target"], 0)}
             adv["runs_now"] = max(0, adv["runs_now"] - flying.get(r["target"], 0))
             out.append(adv)
         return out
 
-    advice = [advised(i, t) for i, t in enumerate(tiers) if t]
-    got = pick_from(advice)
-    flat = [x for t in advice for x in t]
+    flat = advised([x for x in here if x != b.ANCHOR])
+    got = pick_from(flat)
     baseline, anchor_read = None, []
     if not got and a.baseline:  # a clock-driven run that must happen: the least-bad account that is not blocked
         cands = [x for x in flat if x["verdict"] in ("ok", "spare", "surge", "metered", "hold")
                  and (not b.TARGETS[x["target"]].other or x["verdict"] in ("ok", "spare", "surge"))  # never past a shared hold
                  and not (b.TARGETS[x["target"]].other and not x["runs_now"])]  # held, or all its runs already going
         if not cands and anchor_here:  # last resort: the anchor, read only now, and never below its floor
-            anchor_read = advised(0, [b.ANCHOR])
+            anchor_read = advised([b.ANCHOR])
             cands = [x for x in anchor_read if x["verdict"] in ("ok", "spare")
                      and not b.TARGETS[b.ANCHOR].other
                      and not any(b.reserved(b.ANCHOR, r["pools"], now) for r in b.rows([b.ANCHOR], now))]  # even the caller's own
