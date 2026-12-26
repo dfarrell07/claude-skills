@@ -7,7 +7,6 @@ from evidence import UTC, iso, require, timestamp
 
 
 MICROSECOND = timedelta(microseconds=1)
-DAY_MICROSECONDS = 86_400_000_000
 # The documented `date +%z` on macOS prints the offset without a colon.
 RFC3339 = re.compile(
     r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)\Z")
@@ -19,14 +18,6 @@ def endpoint(value):
     return timestamp(value[:-1] + 'Z' if value.endswith('z') else value)
 
 
-def elapsed_days(start, until):
-    duration = until - start
-    microseconds = ((duration.days * 86400 + duration.seconds) * 1_000_000
-                    + duration.microseconds)
-    require(microseconds > 0, "Reporting end must be after its start")
-    return (microseconds + DAY_MICROSECONDS - 1) // DAY_MICROSECONDS
-
-
 def resolve_window(days_text, now=None, *, since=None, until=None):
     """Return inclusive provider bounds and capture metadata for either mode."""
     explicit = since is not None or until is not None
@@ -34,7 +25,8 @@ def resolve_window(days_text, now=None, *, since=None, until=None):
         require(days_text is None, "Choose rolling days or --since/--until, not both")
         require(since is not None and until is not None, "Both --since and --until are required")
         start, exclusive = endpoint(since), endpoint(until)
-        days = elapsed_days(start, exclusive)
+        require(exclusive > start, "Reporting end must be after its start")
+        days = -((start - exclusive) // timedelta(days=1))  # a part of a day counts as one
         end = exclusive - MICROSECOND
         extra = {'window_kind': 'explicit', 'until_exclusive': iso(exclusive)}
     else:
