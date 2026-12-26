@@ -861,14 +861,16 @@ class Lifecycle(unittest.TestCase):
         self.ok('a', 'sync', 'demo')
         before = git('ls-remote', 'origin', 'private-data', cwd=self.tmp / 'a')
         store = self.store['a']
-        (store / 'sub' / '.Git').mkdir()  # git on a Mac would run code from it, so no archive may carry it
-        (store / 'sub' / '.Git' / 'note.md').write_text('x\n')
-        for command in (('sync', 'demo'), ('seal', 'demo', '--force')):
-            message = self.refused('a', *command)
-            self.assertIn(f'{store} cannot be sealed, as no computer could open it: archive carries sub/.Git', message)
-            self.assertEqual(message.count('\n'), 1, message)
-        self.assertEqual(git('ls-remote', 'origin', 'private-data', cwd=self.tmp / 'a'), before)
-        shutil.rmtree(store / 'sub' / '.Git')
+        for name in ('sub/.Git', '.Git', '.git.'):  # git on a Mac would run code from it, so no archive may carry it
+            (store / name).mkdir()
+            (store / name / 'note.md').write_text('x\n')
+            for command in (('sync', 'demo'), ('seal', 'demo', '--force')):
+                message = self.refused('a', *command)
+                self.assertIn(f'{store} cannot be sealed, as no computer could open it: archive carries {name}',
+                              message)
+                self.assertEqual(message.count('\n'), 1, message)
+            self.assertEqual(git('ls-remote', 'origin', 'private-data', cwd=self.tmp / 'a'), before)
+            shutil.rmtree(store / name)
         self.assertIn('up to date', self.ok('a', 'sync', 'demo'))
 
     def test_a_split_index_is_refused(self):

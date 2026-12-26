@@ -407,8 +407,8 @@ def git_sealable(inner):
 
 def kept(rel, keep):
     top, _, inner = rel.partition('/')
-    if plain(top) == '.git':
-        return top == '.git' and (not inner or git_sealable(inner))
+    if top == '.git':
+        return not inner or git_sealable(inner)
     return keep is None or composed(rel) in keep
 
 
@@ -514,7 +514,7 @@ def verify_tar(data):
             rel = m.name[len('data/'):] if m.name.startswith('data/') else ''
             parts = rel.split('/')
             if rel and (any(p in ('', '.', '..') for p in parts) or not kept(rel, None)
-                        or any(plain(p) == '.git' for p in parts[1:])):
+                        or any(plain(p) == '.git' for p in parts[1 if parts[0] == '.git' else 0:])):
                 raise Refused(f'archive carries {rel}, which is never sealed: refusing it')
             if m.name == MANIFEST and m.isreg():
                 manifest = tar.extractfile(m).read().decode('utf-8')
