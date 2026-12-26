@@ -99,6 +99,12 @@ class Lifecycle(unittest.TestCase):
         os.chmod(folder / program, 0o755)
         return {'PATH': f'{folder}:{os.environ["PATH"]}'}
 
+    def patched(self, computer, patch, *command):
+        """Run a command after Python code that changes the module (imported as private) or what it calls."""
+        code = (f'import os, signal, sys\nsys.path.insert(0, {str(self.tmp / computer / "private")!r})\n'
+                f'import private\n{patch}\nsys.exit(private.main({[*command, "-i", str(self.keys[0])]!r}))\n')
+        return run(sys.executable, '-c', code, env=dict(os.environ, XDG_DATA_HOME=str(self.home[computer])))
+
     def branch_files(self):
         return git('--git-dir', str(self.tmp / 'remote.git'), 'ls-tree', '--name-only', 'private-data',
                    cwd=self.tmp).split()
@@ -131,21 +137,15 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('sealed and pushed', self.ok('a', 'sync', 'demo', key=1))
 
     def test_seal_checks_the_plugged_in_yubikey(self):
-        shim = self.tmp / 'shim'
-        shim.mkdir()
-        plugin = shim / 'age-plugin-yubikey'
-        env = {'PATH': f'{shim}:{os.environ["PATH"]}'}
-
         def plugged(*keys, status=0):
             lines = ''.join(f'#       Serial: {n}, Slot: 1\\n#   PIN policy: Once\\n{self.pub(k)}\\n'
                             for n, k in enumerate(keys))
-            plugin.write_text(f'#!/bin/sh\n[ "$1" = --list ] || exit 2\nprintf "{lines}"\nexit {status}\n')
-            os.chmod(plugin, 0o755)
+            return self.shim('age-plugin-yubikey', f'[ "$1" = --list ] || exit 2\nprintf "{lines}"\nexit {status}')
 
         def seal(*args):
             return self.tool('a', 'seal', 'demo', *args, key=None, extra_env=env)
 
-        plugged(self.keys[2])
+        env = plugged(self.keys[2])
         self.assertEqual(seal().returncode, 1)
         self.assertIn('none of your keys', seal().stderr)
         plugged(self.keys[0], status=1)
@@ -219,12 +219,7 @@ class Lifecycle(unittest.TestCase):
 
     def on_push(self, script):
         """An environment where git push runs, then a shell script decides how it ends."""
-        shim = self.tmp / 'shim'
-        shim.mkdir(exist_ok=True)
-        (shim / 'git').write_text(f'#!/bin/sh\ncase " $* " in *" push "*) {shutil.which("git")} "$@"; {script};; '
-                                  f'esac\nexec {shutil.which("git")} "$@"\n')
-        os.chmod(shim / 'git', 0o755)
-        return {'PATH': f'{shim}:{os.environ["PATH"]}'}
+        return self.shim('git', f'case " $* " in *" push "*) $REAL "$@"; {script};; esac')
 
     def test_a_push_that_arrived_is_no_conflict(self):
         killed = self.on_push('kill -9 $PPID; exit 1')
@@ -257,13 +252,11 @@ class Lifecycle(unittest.TestCase):
         self.ok('b', 'sync', 'demo')
         (self.store['a'] / 'a.md').write_text('newer\n')
         self.ok('a', 'sync', 'demo')
-        for step in ('private.tarfile.TarFile.extractall = full', 'private.now_ignored = full'):
+        for step in ('private.tarfile.TarFile.extractall = full', 'private.now_ignored = full',
+                     'rename = os.rename\nos.rename = lambda a, b: full() if a.name == "data" else rename(a, b)'):
             with self.subTest(step=step):
-                result = run(sys.executable, '-c', 'import errno, sys\n'
-                             f'sys.path.insert(0, {str(self.tmp / "b" / "private")!r})\nimport private\n'
-                             'def full(*a, **k):\n    raise OSError(errno.ENOSPC, "No space left on device")\n'
-                             f'{step}\nsys.exit(private.main(["sync", "demo", "-i", {str(self.keys[0])!r}]))\n',
-                             env=dict(os.environ, XDG_DATA_HOME=str(self.home['b'])))
+                result = self.patched('b', 'def full(*a, **k):\n    raise OSError(28, "No space left on device")\n'
+                                      + step, 'sync', 'demo')
                 self.assertEqual(result.returncode, 1)
                 self.assertRegex(result.stderr, r'^private.py: stopped: .*No space left on device')
                 self.assertEqual([p.name for p in self.home['b'].iterdir()], ['demo'])
@@ -302,15 +295,8 @@ class Lifecycle(unittest.TestCase):
         (self.store['a'] / 'a.md').write_text('newer\n')
         self.ok('a', 'sync', 'demo')
         # killed when the new copy is in place and the ignored files are about to move into it
-        def kill(*command):
-            killed = run(sys.executable, '-c', 'import os, signal, sys\n'
-                         f'sys.path.insert(0, {str(self.tmp / "b" / "private")!r})\nimport private\n'
-                         'private.carry_unselected = lambda *a: os.kill(os.getpid(), signal.SIGKILL)\n'
-                         f'private.main({[*command, "-i", str(self.keys[0])]!r})\n',
-                         env=dict(os.environ, XDG_DATA_HOME=str(self.home['b'])))
-            self.assertEqual(killed.returncode, -9, killed.stderr)
-
-        kill('sync', 'demo')
+        kill = 'private.carry_unselected = lambda *a: os.kill(os.getpid(), signal.SIGKILL)'
+        self.assertEqual(self.patched('b', kill, 'sync', 'demo').returncode, -9)
         aside = next(p for p in self.home['b'].iterdir() if '.replaced-' in p.name)
         self.assertEqual((aside / 'raw' / 'mine.json').read_text(), 'b only')
         left = f'left the previous {self.store["b"]} at {aside}: it may hold edits that were never sealed'
@@ -328,7 +314,7 @@ class Lifecycle(unittest.TestCase):
         look = self.tmp / 'look'
         self.ok('b', 'open', 'demo', str(look))
         (look / 'a.md').write_text('edited while looking\n')
-        kill('open', 'demo', str(look), '--force')
+        self.assertEqual(self.patched('b', kill, 'open', 'demo', str(look), '--force').returncode, -9)
         aside = next(p for p in self.tmp.iterdir() if '.replaced-' in p.name)
         self.assertIn(f'left the previous {look} at {aside}', self.ok('b', 'status'))
         self.assertIn(f'Compare it with {look}, keep', self.ok('b', 'status'))
@@ -342,19 +328,16 @@ class Lifecycle(unittest.TestCase):
         self.ok('b', 'sync', 'demo')
         (self.store['a'] / 'a.md').write_text('newer\n')
         self.ok('a', 'sync', 'demo')
-        result = run(sys.executable, '-c', 'import os, sys\n'
-                     f'sys.path.insert(0, {str(self.tmp / "b" / "private")!r})\nimport private\n'
-                     'fsync, rename, done = os.fsync, os.rename, set()\n'
-                     'def note(*what):\n    print(*what, file=sys.stderr)\n'
-                     'def flushed(fd):\n    fsync(fd)\n    done.add(os.fstat(fd).st_ino)\n    note("fsync")\n'
-                     'def renamed(old, new):\n'
-                     '    copy = new.parent.glob(".demo.*/data/**/*")\n'
-                     '    note("rename", old.name, sorted(p.name for p in copy if p.stat().st_ino not in done))\n'
-                     '    rename(old, new)\n'
-                     'os.fsync, os.rename = flushed, renamed\n'
-                     'private.fcntl.F_FULLFSYNC, private.fcntl.fcntl = 51, lambda *a: note("full")\n'  # as on a Mac
-                     f'sys.exit(private.main(["sync", "demo", "-i", {str(self.keys[0])!r}]))\n',
-                     env=dict(os.environ, XDG_DATA_HOME=str(self.home['b'])))
+        watch = ('fsync, rename, done = os.fsync, os.rename, set()\n'
+                 'def note(*what):\n    print(*what, file=sys.stderr)\n'
+                 'def flushed(fd):\n    fsync(fd)\n    done.add(os.fstat(fd).st_ino)\n    note("fsync")\n'
+                 'def renamed(old, new):\n'
+                 '    copy = old.parent.glob("*demo.*/data/**/*")\n'
+                 '    note("rename", old.name, sorted(p.name for p in copy if p.stat().st_ino not in done))\n'
+                 '    rename(old, new)\n'
+                 'os.fsync, os.rename = flushed, renamed\n'
+                 'private.fcntl.F_FULLFSYNC, private.fcntl.fcntl = 51, lambda *a: note("full")')  # as on a Mac
+        result = self.patched('b', watch, 'sync', 'demo')
         self.assertEqual(result.returncode, 0, result.stderr)
         steps = result.stderr.split('\n')
         self.assertEqual([s for s in steps if s != 'fsync'], ['full', 'rename demo []', 'rename data []', ''])
@@ -365,13 +348,8 @@ class Lifecycle(unittest.TestCase):
         self.ok('a', 'sync', 'demo')
         store = self.store['a']
         (store / 'draft.md').write_text('never sealed\n')
-        killed = run(sys.executable, '-c', 'import os, signal, sys\n'
-                     f'sys.path.insert(0, {str(self.tmp / "a" / "private")!r})\nimport private\n'
-                     'rename = os.rename\n'
-                     'os.rename = lambda *a: (rename(*a), os.kill(os.getpid(), signal.SIGKILL))\n'
-                     f'private.main(["open", "demo", "--force", "-i", {str(self.keys[0])!r}])\n',
-                     env=dict(os.environ, XDG_DATA_HOME=str(self.home['a'])))
-        self.assertEqual(killed.returncode, -9, killed.stderr)
+        kill = 'rename = os.rename\nos.rename = lambda *a: (rename(*a), os.kill(os.getpid(), signal.SIGKILL))'
+        self.assertEqual(self.patched('a', kill, 'open', 'demo', '--force').returncode, -9)
         self.assertFalse(store.exists())
         aside = next(p for p in self.home['a'].iterdir() if '.replaced-' in p.name)
         store.mkdir()
@@ -391,12 +369,7 @@ class Lifecycle(unittest.TestCase):
 
     def on_age(self, mode, script):
         """An environment where age --encrypt/--decrypt first runs a shell script, as if while it waits."""
-        shim = self.tmp / 'shim'
-        shim.mkdir(exist_ok=True)
-        (shim / 'age').write_text(f'#!/bin/sh\ncase "$1" in {mode}) ({script}) </dev/null >/dev/null 2>&1;; esac\n'
-                                  f'exec {shutil.which("age")} "$@"\n')
-        os.chmod(shim / 'age', 0o755)
-        return {'PATH': f'{shim}:{os.environ["PATH"]}'}
+        return self.shim('age', f'case "$1" in {mode}) ({script}) </dev/null >/dev/null 2>&1;; esac')
 
     def test_a_git_fetch_meanwhile_never_hides_another_computers_push(self):
         # b pushes, and something runs "git fetch" in a's clone, while a encrypts (seal) or waits for a touch (rekey).
@@ -500,27 +473,19 @@ class Lifecycle(unittest.TestCase):
         self.ok('b', 'sync', 'demo')
         (self.store['a'] / 'a.md').write_text('newer\n')
         self.ok('a', 'sync', 'demo')
-        shim = self.tmp / 'shim'
-        shim.mkdir()
-        (shim / 'age').write_text(f'#!/bin/sh\ncase "$1" in --decrypt) echo late >> "$JOURNAL";; esac\n'
-                                  f'exec {shutil.which("age")} "$@"\n')
-        os.chmod(shim / 'age', 0o755)
-        out = self.ok('b', 'sync', 'demo', extra_env={'PATH': f'{shim}:{os.environ["PATH"]}',
-                                                      'JOURNAL': str(self.store['b'] / 'journal.md')})
+        late = self.on_age('--decrypt', f'echo late >> {self.store["b"]}/journal.md')
+        out = self.ok('b', 'sync', 'demo', extra_env=late)
         self.assertIn('changed while decrypting', out)
         aside = [p for p in self.home['b'].iterdir() if '.replaced-' in p.name]
         self.assertEqual((aside[0] / 'journal.md').read_text(), 'late\n')
 
     def test_writes_into_a_new_directory_during_decrypt_are_kept(self):
         self.ok('a', 'sync', 'demo')
-        shim = self.tmp / 'shim'
-        shim.mkdir()
-        (shim / 'age').write_text(f'#!/bin/sh\ncase "$1" in --decrypt) mkdir -p "$(dirname "$JOURNAL")"; '
-                                  f'echo first >> "$JOURNAL";; esac\nexec {shutil.which("age")} "$@"\n')
-        os.chmod(shim / 'age', 0o755)
-        out = self.ok('b', 'sync', 'demo', extra_env={'PATH': f'{shim}:{os.environ["PATH"]}',
-                                                      'JOURNAL': str(self.store['b'] / 'journal.md')})
-        self.assertIn('changed while decrypting', out)
+        store = self.store['b']
+        first = self.on_age('--decrypt', f'mkdir -p {store}; echo first >> {store}/journal.md')
+        self.assertIn('changed while decrypting', self.ok('b', 'sync', 'demo', extra_env=first))
+        aside = [p for p in self.home['b'].iterdir() if '.replaced-' in p.name]
+        self.assertEqual((aside[0] / 'journal.md').read_text(), 'first\n')
 
     def test_old_version_dropped_by_squash_is_kept(self):
         self.ok('a', 'sync', 'demo')
@@ -720,20 +685,15 @@ class Lifecycle(unittest.TestCase):
     def test_decomposed_names_are_sealed_where_git_composes_them(self):
         # git on macOS (core.precomposeunicode, set by git init) reports "e + accent" names as one character,
         # while listing the directory returns them as stored. This shim does the same anywhere.
-        shim = self.tmp / 'shim'
-        shim.mkdir()
-        (shim / 'git').write_text(
-            f'#!{sys.executable}\nimport subprocess, sys, unicodedata\n'
-            f'done = subprocess.run([{shutil.which("git")!r}, *sys.argv[1:]], '
-            'stdout=subprocess.PIPE if "ls-files" in sys.argv else None)\n'
-            'if done.stdout:\n    sys.stdout.buffer.write(unicodedata.normalize("NFC", done.stdout.decode()).encode())\n'
-            'sys.exit(done.returncode)\n')
-        os.chmod(shim / 'git', 0o755)
+        compose = ('import sys, unicodedata; '
+                   'sys.stdout.buffer.write(unicodedata.normalize("NFC", sys.stdin.buffer.read().decode()).encode())')
+        mac = self.shim('git', f'case " $* " in *" ls-files "*) $REAL "$@" | {sys.executable} -c \'{compose}\'; exit;; '
+                               'esac')
         store, stored = self.store['a'], 're\u0301sume\u0301'
         git('init', '-q', cwd=store)
         (store / stored).mkdir()
         (store / stored / f'{stored}.md').write_text('mine\n')
-        self.ok('a', 'sync', 'demo', extra_env={'PATH': f'{shim}:{os.environ["PATH"]}'})
+        self.ok('a', 'sync', 'demo', extra_env=mac)
         self.ok('b', 'sync', 'demo')
         self.assertEqual((self.store['b'] / stored / f'{stored}.md').read_text(), 'mine\n')
 
@@ -1044,16 +1004,12 @@ class Lifecycle(unittest.TestCase):
         self.write_recipients(self.tmp / 'b', [self.keys[0], self.keys[2]])
         git('commit', '-qam', 'swap', cwd=self.tmp / 'b')
         (self.store['a'] / 'a.md').write_text('edited\n')
-        shim, real = self.tmp / 'shim', shutil.which('git')
-        shim.mkdir()
-        (shim / 'git').write_text(
-            f'#!/bin/sh\n{real} "$@"; status=$?\n'
-            f'case " $* " in *" fetch "*) if mkdir {self.tmp}/raced 2>/dev/null; then\n'
-            f'PATH={os.environ["PATH"]}; {real} -C {self.tmp}/b push -q origin HEAD:main\n'
-            f'{sys.executable} -I {self.tmp}/b/private/private.py rekey -i {self.keys[0]} >{self.tmp}/raced/log 2>&1\n'
-            'fi;; esac\nexit $status\n')
-        os.chmod(shim / 'git', 0o755)
-        result = self.tool('a', 'sync', 'demo', extra_env={'PATH': f'{shim}:{os.environ["PATH"]}'})
+        raced = self.shim('git', '$REAL "$@"; status=$?\n'
+                          f'case " $* " in *" fetch "*) if mkdir {self.tmp}/raced 2>/dev/null; then\n'
+                          f'PATH={os.environ["PATH"]}; $REAL -C {self.tmp}/b push -q origin HEAD:main\n'
+                          f'{sys.executable} -I {self.tmp}/b/private/private.py rekey -i {self.keys[0]} '
+                          f'>{self.tmp}/raced/log 2>&1\nfi;; esac\nexit $status')
+        result = self.tool('a', 'sync', 'demo', extra_env=raced)
         self.assertIn('resealed to 2 keys', (self.tmp / 'raced' / 'log').read_text())
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('differs from origin/main', result.stderr)
@@ -1069,18 +1025,14 @@ class Lifecycle(unittest.TestCase):
         other = self.home['a'] / 'other'
         other.mkdir()
         (other / 'o.md').write_text('other\n')
-        shim = self.tmp / 'shim'
-        shim.mkdir()
         for replacement, command in ((2, ('seal', 'other')), (1, ('seal', 'demo', '--force'))):
             with self.subTest(command=command):
                 self.write_recipients(self.tmp / 'b', [self.keys[0], self.keys[replacement]])
                 git('commit', '-qam', 'swap', cwd=self.tmp / 'b')
-                (shim / 'age-keygen').write_text(
-                    f'#!/bin/sh\n(PATH={os.environ["PATH"]}; git -C {self.tmp}/b push -q origin HEAD:main; '
-                    f'{sys.executable} -I {self.tmp}/b/private/private.py rekey -i {self.keys[0]}; '
-                    f'git -C {self.tmp}/a fetch -q) >{self.tmp}/raced 2>&1\nexec {shutil.which("age-keygen")} "$@"\n')
-                os.chmod(shim / 'age-keygen', 0o755)
-                result = self.tool('a', *command, extra_env={'PATH': f'{shim}:{os.environ["PATH"]}'})
+                raced = self.shim('age-keygen', f'(PATH={os.environ["PATH"]}; git -C {self.tmp}/b push -q origin '
+                                  f'HEAD:main; {sys.executable} -I {self.tmp}/b/private/private.py rekey '
+                                  f'-i {self.keys[0]}; git -C {self.tmp}/a fetch -q) >{self.tmp}/raced 2>&1')
+                result = self.tool('a', *command, extra_env=raced)
                 self.assertIn('demo: resealed to 2 keys', (self.tmp / 'raced').read_text())
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn('nothing changed; another computer may have pushed', result.stderr)
