@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Run one prompt on one agent CLI under one account; write the final answer to a file.
 # Usage: delegate.sh <tool>:<account> <prompt-file> [out-file]
-#   tool:    agy | codex | claude
+#   tool:    agy | agy-claude | codex | claude
 #   account: work | personal | personal2
-# Prints only the output path and size, so callers never pay for the answer
-# until they choose to read it. On failure prints FAIL, leaves no out-file and
+# Prints the model used, then the output path and size, so callers never pay for
+# the answer until they choose to read it. On failure prints FAIL, leaves no out-file and
 # keeps the tool's stderr in <out-file>.err.
 # Optional env:
 #   DELEGATE_TIER (cheap|balanced|top), set by `delegate run --kind`: the models.py chain for that tier, best first.
 #   DELEGATE_MODEL, DELEGATE_EFFORT (low|medium|high|xhigh|max). Unset: per-target defaults
 #     below, trying fallback models in order. Setting DELEGATE_MODEL uses only that model.
 #   DELEGATE_SHARED_OK=1   set only by `delegate run` after it checks a shared account's headroom (claude:personal2, codex:personal2)
-#   DELEGATE_MAX_USD   spend cap for a shared-account run (default and maximum 1; shared runs ignore model, and effort above medium)
-#                      and a claude:work run (default and maximum 3)
+#   DELEGATE_MAX_USD   spend cap for a shared-account run (default and maximum 1, or 5 in a lapse; shared runs ignore model, and effort
+#                      above medium outside a lapse) and a claude:work run (default and maximum 3)
 #   DELEGATE_WRITE=1   allow edits (default read-only; agy always runs with edits allowed)
 #   DELEGATE_CONFINE=1 `run --confine` (confine.py): the model's tools read only the system, the run's folders and those in
 #     DELEGATE_ALLOW_READ and DELEGATE_ALLOW_WRITE (real directories, one per line); read-only, snapshot runs only

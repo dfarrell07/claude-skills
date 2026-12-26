@@ -6,7 +6,8 @@ Models are picked at run time, newest first, so delegation follows new releases 
 - **claude**: aliases, which Claude Code resolves to the newest release (`opus`, `sonnet`, `haiku`).
 - **codex**: the account's own list (`codex debug models`, local, about 0.25 s). The model Codex describes as its "most
   capable" goes first (Codex's own order puts its fast default first; the label moves to each new flagship, whatever
-  it is called), then `CODEX_PREFER` tiers, then the provider's order: the two best, then the last model that
+  it is called), then the provider's order (with no such label, a `CODEX_PREFER` tier of the newest generation leads
+  instead): the two best, then the last model that
   answered, then delegate.sh's static fallbacks.
 - **agy-claude**: the Claude models in `agy models`, Opus first, newest version first (`agy_claude_ids`).
 - **agy**: `agy models` (one list for every agy account): the measured variants `neon`, `hydrogen`, `carbon`

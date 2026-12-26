@@ -38,7 +38,7 @@ protection of other people's accounts and of the caller's own scarce week, below
 - **A week that lapses**: from 36 hours before the shared account's week resets, what is left is lost whoever it belongs
   to, so the caps below stop. Any run of an eligible class (open or personal) may use each 5h window down to 5% left
   (the owner's own use counts too), the owner-active test no longer applies, the account is picked first (`spare`, reason `shared lapse`),
-  and a run may use the best model for its kind (Opus for reviews and audits), high effort, up to 20 minutes
+  and a run may use its kind's own model tier, uncapped (Sonnet for reviews, Opus for audits), high effort, up to 20 minutes
   (`LAPSE_RUN_MAX`) and $5. A reading within 15 minutes of the reset still takes no run. Still read-only, but up to 3
   runs (`LAPSE_SLOTS`, see [limits.md](limits.md)) may hold the account at once while its
   5h window has room (the slot ladder allows a second at 20% left or more and a third at 35% or more, but each run

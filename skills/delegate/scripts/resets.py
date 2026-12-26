@@ -3,7 +3,7 @@
 
 A limit reset is a gift from the provider that expires: Anthropic's "Reset for free" button (Settings > Usage on the
 web, desktop or mobile; not Claude Code, no API) refills one limit at once and the account's usual reset day and time
-stay as they are. Three kinds exist:
+stay as they are. Four kinds exist:
   5h      refills the 5h session window.
   weekly  refills the weekly limit (usage back to zero; the weekly reset keeps its day and time).
   fable   gives back the weekly usage spent on Fable models (usage on other models stays) and refills the 5h window.
