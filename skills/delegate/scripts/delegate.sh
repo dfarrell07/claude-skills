@@ -127,13 +127,13 @@ fi
 # out of the child: ghbroker.py runs here with the caller's environment and only answers calls it judges read-only.
 # Another person's account never gets it.
 ghsock=''
-if [[ -n $snap && -z $shared && $account != personal2 && -z $fenced ]] && command -v gh >/dev/null; then
+if [[ -n $snap && $account != personal2 && -z $fenced ]] && command -v gh >/dev/null; then
   ghsock=$out.tmp/gh  # inside the run's scratch dir, which delegate-cli removes; a child can write there
   mkdir -p "$ghsock"
   # gh runs in the caller's own repository (DELEGATE_GH_CWD, from delegate-cli) so `gh pr view 5` finds its remote.
   python3 -I "$(dirname -- "${BASH_SOURCE[0]}")/ghbroker.py" "$ghsock" </dev/null >/dev/null 2>&1 &
   ghpid=$!
-  trap '{ [[ -z ${ghpid:-} ]] || { kill "$ghpid" 2>/dev/null; wait "$ghpid" 2>/dev/null; }; rm -r -f "$ghsock"; } || true' EXIT
+  trap '{ [[ -z ${ghpid:-} ]] || { kill "$ghpid" 2>/dev/null; wait "$ghpid" 2>/dev/null; }; rm -r -f "$ghsock"; free_slot; } || true' EXIT
 fi
 unset DELEGATE_GH_CWD
 # Nothing of the caller's session reaches the child (budget.py STRIP is the same list): Claude Code's messaging socket
@@ -178,7 +178,7 @@ fi
 fence=''  # the guard project's hooks and deny rules, for a Claude child
 if [[ -n $guard ]]; then fence=$(python3 -I "$here/fence.py" "$guard") || { echo "FAIL $target: the guard cannot be applied" >&2; exit 2; }; fi
 ghnote="Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)."
-[[ -z $fenced ]] || ghnote="GitHub cannot be read from this run."
+[[ -n $ghsock ]] || ghnote="GitHub cannot be read from this run."  # no broker: fenced, another person's account, or no gh here
 # GNU timeout bounds every run. Stock macOS has none, and Homebrew's coreutils names it gtimeout unless its gnubin is on
 # PATH (a scheduled job's PATH often lacks it). Without either no target can run here.
 timeout_bin=$(command -v timeout || command -v gtimeout) ||
@@ -312,7 +312,7 @@ case $tool in
     export WAYLAND_DISPLAY='' BROWSER=$nobrowser/xdg-open PATH=$nobrowser:$PATH
     ctmp=${TMPDIR:-/tmp}
     [[ -z $snap || -n $write ]] || { ctmp=$out.tmp; mkdir -p "$ctmp"; }
-    [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "Use \`$here/ghshim/gh\`, not a bare \`gh\`, for GitHub reads (pr view/diff/list/checks, issue view/list, run view/list, api GET)." "The network is yours to read from (dependencies, public pages), never to send anything out with.")
+    [[ -z $snap || -n $write ]] || lp="$(snapnote "$ctmp" "$ghnote" "The network is yours to read from (dependencies, public pages), never to send anything out with.")
 
 $prompt"
     box=()

@@ -64,6 +64,7 @@ check "claude snapshot: Read tool refused in credential dirs" "$log" "^Read\\(/$
 check "claude snapshot: not the narrow allowlist" "$log" 'dontAsk' 'rgs:\*'
 check "claude snapshot: told how to work" "$log" 'throwaway copy'
 check "claude snapshot: gh through the shim" "$STUB_LOG.claude.spool" '/gh$' '^nospool$'
+check "claude snapshot: told to use the gh shim" "$log" 'not a bare' 'GitHub cannot be read'
 # a marker that is not the directory the run works in is refused, not trusted
 mkdir -p "$tmp/other"
 run DELEGATE_SNAPSHOT="$tmp/other" -- claude:personal
@@ -90,6 +91,7 @@ check "claude in place: no gh" "$STUB_LOG.claude.spool" '^nospool$'
 run DELEGATE_SNAPSHOT="$repo" DELEGATE_SHARED_OK=1 -- claude:personal2
 check "shared claude snapshot: sandboxed" "$STUB_LOG.claude" '"enabled": true'
 check "shared claude snapshot: no gh" "$STUB_LOG.claude.spool" '^nospool$'
+check "shared claude snapshot: not told to use a gh it does not have" "$STUB_LOG.claude" 'GitHub cannot be read' 'not a bare'
 check "shared claude: capped at 1 dollar" "$STUB_LOG.claude" '^1$'
 # its week lapses (delegate run says so after its own check): a higher cap; a caller cannot set it
 run DELEGATE_SNAPSHOT="$repo" DELEGATE_SHARED_OK=1 DELEGATE_SHARED_LAPSE=1 -- claude:personal2
@@ -128,6 +130,10 @@ run DELEGATE_SNAPSHOT="$repo" -- codex:work
 check "codex snapshot: workspace-write" "$STUB_LOG.codex" '^--sandbox=workspace-write$'
 check "codex snapshot: git dir writable" "$STUB_LOG.codex" 'writable_roots=\[".*/repo/.git"\]'
 check "codex snapshot: gh through the shim" "$STUB_LOG.codex.spool" '/gh$'
+check "codex snapshot: told to use the gh shim" "$STUB_LOG.codex" 'not a bare' 'GitHub cannot be read'
+mkdir -p "$tmp/home/.codex-personal2"  # its login dir: delegate.sh refuses the run without it
+run DELEGATE_SNAPSHOT="$repo" DELEGATE_SHARED_OK=1 -- codex:personal2
+check "shared codex snapshot: not told to use a gh it does not have" "$STUB_LOG.codex" 'GitHub cannot be read' 'not a bare'
 run -- codex:work
 check "codex in place: read-only" "$STUB_LOG.codex" '^--sandbox=read-only$' 'writable_roots'
 # --web off and --guard: no web tools, a shell with no network and no gh, and the guard's hooks in place of none
