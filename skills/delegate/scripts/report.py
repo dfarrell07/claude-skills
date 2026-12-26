@@ -219,17 +219,6 @@ def collect(home, since):
     return s
 
 
-def window_split(sessions, cutoff):
-    """Sessions started before and after `cutoff`: count, turns, and peak context (median, p90, max)."""
-    out, cutoff = {}, aware(cutoff)
-    for side, keep in (("before", lambda t: t < cutoff), ("after", lambda t: t >= cutoff)):
-        got = [x for x in sessions if when({"timestamp": x["start"]}) and keep(when({"timestamp": x["start"]}))]
-        peaks = sorted(x["peak"] for x in got)
-        out[side] = {"sessions": len(got), "turns": sum(x["turns"] for x in got), "peak_median": pct(peaks, .5),
-                     "peak_p90": pct(peaks, .9), "peak_max": peaks[-1] if peaks else 0}
-    return out
-
-
 RUNS = os.path.expanduser("~/.cache/delegate/runs")
 
 
@@ -288,9 +277,6 @@ def render(s, r, home, since):
                f" first turn above {k(LARGE)} (fork or resume): {s['fork_large']}")
     out.append(f"  resumes above {k(LARGE)} after idle: " + ", ".join(
         f">{n} {v['turns']} turns, {k(v['tokens'])} tokens" for n, v in s["idle"].items()))
-    for side, v in (s.get("window") or {}).items():
-        out.append(f"  started {side} the cutoff: {v['sessions']} sessions, {v['turns']} turns, peak median"
-                   f" {k(v['peak_median'])}, p90 {k(v['peak_p90'])}, max {k(v['peak_max'])}")
     g = sum(s["growth"].values())
     out.append("  context grows from: " + ", ".join(f"{n} {share(v, g)}" for n, v in s["growth"].most_common())
                + "; tool results by tool: " + ", ".join(f"{n} {share(v, g)}" for n, v in s["growth_tool"].most_common(4)))
@@ -311,13 +297,7 @@ def main(argv):
     p = argparse.ArgumentParser(prog="delegate report", add_help=False)
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
-    p.add_argument("--window-since", metavar="TS", help="split sessions by start, before and after this ISO time")
     a = p.parse_args(argv)
-    if a.window_since is not None:
-        try:  # before the slow read of the transcripts
-            a.window_since = datetime.fromisoformat(a.window_since.replace("Z", "+00:00"))
-        except ValueError:
-            p.error(f"--window-since takes an ISO time such as 2026-01-31T12:00:00Z, not {a.window_since!r}")
     if budget.scheduled():  # a timer has no business in this home's session transcripts, whichever home it names
         print("delegate: report is not available in a scheduled call: it reads the local Claude session transcripts",
               file=sys.stderr)
@@ -325,8 +305,6 @@ def main(argv):
     home = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
     since = datetime.now(timezone.utc) - timedelta(days=a.days)
     s, r = collect(home, since), runs(since)
-    if a.window_since:
-        s["window"] = window_split(s["sessions"], a.window_since)
     if a.json:
         json.dump({"home": home, "since": since.isoformat(), "stats": s, "runs": r}, sys.stdout, default=list)
         print()

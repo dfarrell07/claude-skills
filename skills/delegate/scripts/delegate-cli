@@ -2304,7 +2304,7 @@ def newer_copy(me):
     return clone if skill_version(clone) > skill_version(me) else None
 
 
-FEEDBACK_REPO = os.environ.get("DELEGATE_FEEDBACK_REPO") or "dfarrell07/claude-skills"
+FEEDBACK_REPO = "dfarrell07/claude-skills"
 FEEDBACK_GAP = 3600  # seconds before the same report is filed again
 
 

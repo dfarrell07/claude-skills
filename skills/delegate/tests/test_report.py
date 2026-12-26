@@ -164,14 +164,6 @@ class Report(unittest.TestCase):
         s = report.collect(home, NOW - timedelta(days=1))
         self.assertEqual(list(s["project"]), ["-src-app"])
 
-    def test_a_bad_window_since_is_a_usage_error(self):
-        for bad in ("yesterday", ""):
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
-                report.main(["--window-since", bad, "--days", "0"])
-            self.assertEqual(stop.exception.code, 2, bad)
-            self.assertIn("--window-since", err.getvalue())
-
     def test_a_scheduled_call_reads_no_transcripts(self):
         """A timer's call must not open this home's session transcripts, whatever CLAUDE_CONFIG_DIR names."""
         opened = []
@@ -181,7 +173,7 @@ class Report(unittest.TestCase):
         saved = report.RUNS
         report.RUNS = os.path.join(self.home, "no-runs")  # never the real delegate run cache
         self.addCleanup(setattr, report, "RUNS", saved)
-        for args in ([], ["--json"], ["--days", "30", "--window-since", "2026-01-01T00:00:00Z"]):
+        for args in ([], ["--json"], ["--days", "30"]):
             err = io.StringIO()
             with unittest.mock.patch.dict(os.environ, {"DELEGATE_SCHEDULED": "1", "CLAUDE_CONFIG_DIR": self.home}), \
                     contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
@@ -209,12 +201,8 @@ class Report(unittest.TestCase):
         self.assertEqual(s["fork_large"], 2)  # s1 opens at 250k too
         self.assertEqual(s["idle"], {"1h": {"turns": 1, "tokens": 170_000}, "4h": {"turns": 1, "tokens": 170_000}})
         self.assertEqual(s["compact_unused"], 1)
-        s["window"] = report.window_split(s["sessions"], NOW - timedelta(minutes=100))
-        self.assertEqual((s["window"]["before"]["sessions"], s["window"]["after"]["sessions"]), (1, 1))
-        self.assertEqual(s["window"]["before"]["peak_max"], 170_000)
         text = report.render(s, report.Counter(), self.home, NOW)
         self.assertIn("1 never used after", text)
-        self.assertIn("started after the cutoff: 1 sessions", text)
 
     def test_a_session_older_than_the_window_keeps_its_start_and_last_turn(self):
         proj = os.path.join(self.home, "projects", "-src-app")
@@ -233,8 +221,6 @@ class Report(unittest.TestCase):
         self.assertEqual(s["fork_large"], 1, "only s1: s3 was already running")
         self.assertEqual(s["idle"]["4h"]["turns"], 1, "the resume after 8 days, despite the synthetic turn")
         self.assertEqual(s["compact_unused"], 1, "the first of two compactions in a row")
-        split = report.window_split(s["sessions"], (NOW - timedelta(days=3)).replace(tzinfo=None))
-        self.assertEqual(split["before"]["sessions"], 1)
 
     def test_prices_follow_the_model_family(self):
         u = {"output_tokens": 1_000_000}
