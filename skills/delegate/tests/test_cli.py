@@ -27,6 +27,7 @@ sys.path.insert(0, SCRIPTS)
 for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:  # the tests see the defaults, not this machine's settings
     del os.environ[_k]
 os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
+os.environ["DELEGATE_LIMIT_OPEN_WORK_PICK"] = "1"  # the picks below use the work accounts; one test turns it off
 os.environ["DELEGATE_RESETS_FILE"] = os.path.join(tempfile.mkdtemp(), "no-resets.json")  # not this machine's declared resets
 _loader = importlib.machinery.SourceFileLoader("delegate_cli", os.path.join(SCRIPTS, "delegate-cli"))
 _spec = importlib.util.spec_from_loader("delegate_cli", _loader)
@@ -1139,6 +1140,30 @@ class Pick(unittest.TestCase):
                 cli.main()
             self.assertNotEqual(e.exception.code, 0)
             self.assertIn(text, err.getvalue())
+
+    def test_open_content_is_not_picked_onto_a_work_account_unless_the_knob_says_so(self):
+        """Work accounts are saved for Jira-linked work: a named --target is the way in, and tokens says the same as run."""
+        self.addCleanup(setattr, b, "OPEN_WORK_PICK", b.OPEN_WORK_PICK)
+        self.addCleanup(setattr, cli, "leases_active", cli.leases_active)
+        cli.leases_active = lambda *a, **k: []
+        self.readings_all([row("agy:personal2", "blocked"), row("claude:personal2", "blocked"), row("codex:work", "ok", 1.5),
+                           row("claude:work", "ok", 1.4)])
+        b.OPEN_WORK_PICK = 1
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["codex:work"], "with the knob on, as before")
+        b.OPEN_WORK_PICK = 0
+        self.assertEqual(cli.pick("open", 0, NOW)[0], [], "nothing else has room, and a work account is not picked")
+        self.assertEqual(cli.pick("open", 3, NOW)[0], [])
+        self.assertEqual({t for t in b.group_targets("internal") if b.TARGETS[t].group == "work"}, set(b.WORK_TARGETS),
+                         "internal content runs only on work accounts, so they stay")
+        d = cli.explain("open", NOW)
+        for t in b.WORK_TARGETS:
+            self.assertEqual(d["accounts"][t]["state"], "left out", t)
+            self.assertIn("named with --target for open content", d["accounts"][t]["why"], t)
+        self.assertEqual(d["targets"], [], "what tokens shows is what run picks")
+        code, targets, err = self.run_it()
+        self.assertEqual(code, 3, err)
+        code, targets, err = self.run_it(target=["codex:work"])
+        self.assertEqual((code, targets), (0, ["codex:work"]), "named: the way in")
 
     def test_the_view_follows_this_sessions_content_class(self):
         """An internal-content session sees only work accounts (as run does), and the advice for no account is the class's."""
@@ -3474,6 +3499,15 @@ class Used(NudgeFixture, unittest.TestCase):
         self.verdicts["claude:personal"] = ("hold", 1.5, "5h 20% near its 25% floor")
         self.assertIsNone(cli.behind_note(self.now), "near a floor")
 
+    def test_with_open_work_picks_off_a_held_work_account_is_no_advice_for_a_session(self):
+        """The hooks ask with no group: a work account a pick never takes is not where an open session's runs would go."""
+        self.behind()
+        self.idle_others()
+        self.assertIsNotNone(cli.behind_note(self.now))
+        self.addCleanup(setattr, b, "OPEN_WORK_PICK", b.OPEN_WORK_PICK)
+        b.OPEN_WORK_PICK = 0
+        self.assertIsNone(cli.behind_note(self.now))
+
     def test_a_pool_just_under_pace_does_not_count_as_tight_while_a_work_account_is_further_behind(self):
         self.assertIsNotNone(cli.nudge_parts(self.now), "no figure: the own pool is on hold at 0.98")
         self.behind()
@@ -4398,6 +4432,20 @@ esac
         self.assertIn("snapshot=unset", self.run_one("snap")["line"])
         with unittest.mock.patch.dict(os.environ, {"DELEGATE_SNAPSHOT": "1"}):  # never inherited from the caller
             self.assertIn("snapshot=unset", self.run_one("snap")["line"])
+
+    def test_an_automatic_run_of_open_content_on_a_work_account_fails_when_open_picks_are_off(self):
+        self.addCleanup(setattr, b, "OPEN_WORK_PICK", b.OPEN_WORK_PICK)
+        b.OPEN_WORK_PICK = 0
+        self.plan["group"] = "open"
+        with unittest.mock.patch.object(b, "WORK_POOL_FILE", f"{self.tmp}/none.json"):  # the shipped rule: codex:work is routable
+            res = self.run_one("ok", "codex:work")
+            self.assertFalse(res["ok"])
+            self.assertIn("open content is not picked onto a work account", res["line"])
+            self.plan["named"] = True
+            self.assertTrue(self.run_one("ok", "codex:work")["ok"], "a script that names it still runs")
+            del self.plan["named"]
+            self.plan["group"] = "internal"
+            self.assertTrue(self.run_one("ok", "codex:work")["ok"], "internal content still runs there")
 
     def test_the_runs_tier_and_effort_reach_delegate_sh(self):
         self.plan.update(tier="top", effort="high")

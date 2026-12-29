@@ -129,10 +129,16 @@ def content_ok(target, content):
     return {"open": True, "personal": not work, "internal": work}.get(content, False)
 
 
+OPEN_WORK_PICK = knob("OPEN_WORK_PICK", 0, 0, 1,
+    "1: open content may be picked onto a work account; 0: only `--target` names one (saved for Jira work)")
+
+
 def group_targets(content):
     """The targets a run of this content may be routed to: the data rule (content_ok), and for a work account the
-    running phase of the shared work budget (work_routable). A named target skips the phase rule, not the data rule."""
-    return [t for t in TARGETS if content_ok(t, content) and work_routable(t)]
+    running phase of the shared work budget (work_routable). Open content is not routed to a work account unless
+    OPEN_WORK_PICK says so. A named target skips the phase and routing rules, not the data rule."""
+    return [t for t in TARGETS if content_ok(t, content) and work_routable(t)
+            and (OPEN_WORK_PICK or content != "open" or TARGETS[t].group != "work")]
 
 
 def scheduled():

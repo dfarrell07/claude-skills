@@ -149,8 +149,11 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   `--write` or `--chain`; open content only) says so in its notes: add one built-in subagent reviewer on the other Claude model, from a
   pool that would otherwise lapse.
 - **`--not TARGET`** (repeatable, with `--diverse` or alone, never with `--target`) keeps an account out of the pick: a pick gives
-  a held work account its one run when nothing else can take it, and a caller that is saving that account (say `--not codex:work`)
+  a held work account its one run when nothing else can take it, and a caller that is saving that account (say `--not agy:personal`)
   gets the other accounts or the refusal instead. Unknown names are refused.
+- **Work accounts are named, not picked.** For `--content open`, a pick never takes `codex:work` or `claude:work` (their
+  budget is saved for Jira-linked work); name one with `--target codex:work` when the task needs it. Internal content still
+  runs on them. `DELEGATE_LIMIT_OPEN_WORK_PICK=1` puts them back in open picks.
 - **Even drain**: every run, and every panel slot, goes to the usable account with the most spare for the time left
   (best pace first), so accounts drain evenly without naming targets. All limits today are account-wide; if an account
   gains a limit for one model only, a model whose limit is tight is tried last. A single run uses the account's best

@@ -31,6 +31,7 @@ for k in list(os.environ):
     if k.startswith(("CLAUDE", "DELEGATE", "ANTHROPIC", "CODEX", "ANTIGRAVITY", "GIT_")):
         del os.environ[k]
 os.environ["HOME"] = HOME
+os.environ["DELEGATE_LIMIT_OPEN_WORK_PICK"] = "1"  # the picks below use the work accounts
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 sys.path.insert(0, SCRIPTS)
 loader = importlib.machinery.SourceFileLoader("delegate_cli", os.path.join(SCRIPTS, "delegate-cli"))

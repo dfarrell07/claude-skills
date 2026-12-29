@@ -24,6 +24,7 @@ sys.path.insert(0, SCRIPTS)
 for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:
     del os.environ[_k]
 os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
+os.environ["DELEGATE_LIMIT_OPEN_WORK_PICK"] = "1"  # the picks below use the work accounts; one test turns it off
 os.environ["DELEGATE_RESETS_FILE"] = os.path.join(tempfile.mkdtemp(), "no-resets.json")
 _loader = importlib.machinery.SourceFileLoader("delegate_cli", os.path.join(SCRIPTS, "delegate-cli"))
 _spec = importlib.util.spec_from_loader("delegate_cli", _loader)

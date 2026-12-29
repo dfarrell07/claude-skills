@@ -1140,7 +1140,7 @@ def behind_note(now, group=None, floor=None, alone=True):
         return None
     own, _, pools = reading
     held = [(t, got) for t in sorted(METERED_TARGETS)  # the budget is shared: name an account the phase routes to
-            if b.work_routable(t, now) and (not group or t in b.group_targets(group)) and (got := b.recorded(t, now)) and got[0] in ("hold", "blocked")]
+            if b.work_routable(t, now) and t in b.group_targets(group or resolve_content(None)) and (got := b.recorded(t, now)) and got[0] in ("hold", "blocked")]
     if not held:
         return None
     verdict, r, deciding = b.judge(own, pools, now, own)
@@ -1535,9 +1535,11 @@ def explain(group, now, exclude_agy=False, write=False, kind=None, effort=None, 
 
 
 def out_of_scope(t, group):
-    """Why group_targets(group) leaves the account out: the content rule, else the work budget's phase."""
+    """Why group_targets(group) leaves the account out: the content rule, else the routing rules for a work account."""
     if not b.content_ok(t, group):
         return f"{group} content {'never runs on a work account' if group == 'personal' else 'runs only on a work account'}"
+    if group == "open" and b.TARGETS[t].group == "work" and b.work_routable(t) and not b.OPEN_WORK_PICK:
+        return "a work account is named with --target for open content, not picked (OPEN_WORK_PICK)"
     return "not used in this phase of the shared work budget"
 
 
@@ -1740,7 +1742,7 @@ def surge_line(now):
     cache, stamp = b.load_cache(), now.timestamp()
     _, own = b.caller()
     hot = []
-    for t in b.here(b.group_targets("open")):
+    for t in b.here(b.group_targets(resolve_content(None))):
         c = cache.get(t)
         if b.TARGETS[t].other or t == own or not c or stamp - c.get("at", 0) > NUDGE_MAX_AGE:
             continue
@@ -2046,6 +2048,9 @@ def run_one(rundir, i, target, prompt_file, plan):
     if target in b.WORK_TARGETS and not plan.get("named") and not b.work_routable(target):  # the budget's phase moved meanwhile
         return {"target": target, "ok": False, "secs": 0,
                 "line": f"FAIL {target}: not routed to in this phase of the work budget (a run that names it still runs)"}
+    if target in b.WORK_TARGETS and not plan.get("named") and plan.get("group") == "open" and not b.OPEN_WORK_PICK:
+        return {"target": target, "ok": False, "secs": 0,
+                "line": f"FAIL {target}: open content is not picked onto a work account (a run that names it still runs)"}
     if b.TARGETS[target].other:  # another person's account: one run at a time, re-read just before it starts
         # The lock fd is passed down, so it stays held while the child runs even if this process dies.
         shared = b.TARGETS[target].shared
