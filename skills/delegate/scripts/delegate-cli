@@ -736,6 +736,10 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
     for i, tier in enumerate(tiers):
         if not tier:
             continue
+        if sum(1 for t in picked if t in METERED_TARGETS) >= METERED_MAX:  # the org-billed runs of the earlier tiers count too
+            tier = [t for t in tier if t not in METERED_TARGETS]
+            if not tier:
+                continue
         n = diverse and want - len(picked)
         if n and tier == [b.ANCHOR]:  # the anchor is one reviewer at most, and only for a family nobody else has
             n = 1
@@ -759,6 +763,13 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
         if len(picked) >= want:
             break
     picked += repeats[:max(want - len(picked), 0)]
+    kept = []  # every tier counted only its own org-billed runs: the whole call takes METERED_MAX of them at most
+    for t in picked:
+        if t not in METERED_TARGETS or sum(1 for k in kept if k in METERED_TARGETS) < METERED_MAX:
+            kept.append(t)
+    if len(kept) < len(picked):
+        notes.append(f"at most {METERED_MAX} org-billed (metered) runs per call")
+    picked = kept
     if diverse and len({b.TARGETS[t].family for t in picked}) < min(want, 3):
         notes.append("fewer model families have room than asked for")
     return picked, notes
@@ -2275,6 +2286,8 @@ def report(rundir):
 
 def cmd_wait(rundir, timeout):
     rundir = os.path.realpath(rundir)
+    if not os.path.isdir(rundir):  # a mistyped folder never gets a pid: waiting would only sleep out the timeout
+        die(f"no run folder {rundir}")
     end = time.time() + timeout
     while alive(rundir) and time.time() < end:
         time.sleep(min(5, max(end - time.time(), 0.1)))

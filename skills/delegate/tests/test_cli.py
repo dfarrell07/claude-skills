@@ -1548,6 +1548,16 @@ class Pick(unittest.TestCase):
         got, _ = cli.pick("open", 3, NOW)
         self.assertLessEqual(sum(1 for t in got if t in cli.METERED_TARGETS), cli.METERED_MAX, got)
 
+    def test_org_billed_runs_are_capped_over_all_tiers_of_a_panel(self):
+        """A Haiku-only account (`last`) is a tier of its own: its runs add to those of the main tier, not to a count of its own."""
+        self.as_caller("other")
+        for d, last in itertools.product((3, 4), (("claude:work",), ("codex:work",), ("claude:work", "codex:work"))):
+            with self.subTest(diverse=d, last=last):
+                self.readings([row("claude:work", "metered", None), row("codex:work", "metered", None)])
+                got, notes = cli.pick("open", d, NOW, last=last)
+                self.assertEqual(sum(1 for t in got if t in cli.METERED_TARGETS), cli.METERED_MAX, got)
+                self.assertTrue(any("org-billed" in n for n in notes), notes)
+
     def test_work_group_routes_to_metered_targets(self):
         self.as_caller("other")
         self.readings([row("codex:work", "metered", None), row("claude:work", "metered", None)])
@@ -4024,6 +4034,14 @@ class Wait(unittest.TestCase):
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
             cli.cmd_wait(self.dir, 0)
         return e.exception.code, out.getvalue()
+
+    def test_a_folder_that_is_not_there_ends_the_wait_at_once(self):
+        started = time.time()
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as e:
+            cli.cmd_wait(self.dir + "-missing", 600)
+        self.assertEqual(e.exception.code, 2)
+        self.assertIn("no run folder", err.getvalue())
+        self.assertLess(time.time() - started, 5)
 
     def test_still_running_is_124_with_partial_results(self):
         code, out = self.wait()
