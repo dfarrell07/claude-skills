@@ -176,6 +176,11 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   [references/accounts.md](references/accounts.md#surge-use-it-or-lose-it).
 - A named `--target` that breaks the `--content` rule exits 4. A named other-person account that is refused with no
   `--spill` replacement left exits 1.
+- **Audits queue.** An account takes one `--kind audit` run at a time (`AUDIT_SLOTS`), and only where its 5h window has
+  `AUDIT_COST` percent to spare after the audits already going; many audits started at once on one reading all ran
+  dry. A run that finds every account busy with an audit is refused like any busy run: add `--wait SECS` to queue
+  for the next free account. A panel takes one lane per account. A named `--target` busy with an audit exits 1.
+  `delegate tokens` marks an account that takes a review but not an audit.
 - `--wait SECS` (an unnamed run; up to WAIT_MAX, 1800 by default): when the only thing in the way is another run
   holding an account, wait for it to free instead of refusing, for at most SECS. Any other reason (pace hold, spent or
   logged-out account) still refuses at once, with the usual reasons. The command blocks until then, so run it in the

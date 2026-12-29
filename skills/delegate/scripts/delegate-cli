@@ -493,9 +493,76 @@ def holding(target):
     return waiting + held_slots(target)
 
 
-def free_at(target, now):
+AUDIT_SLOTS = knob("AUDIT_SLOTS", 1, 1, 8, "big audits (`--kind audit`) that may run on one account at once; the next one waits")
+AUDIT_COST = knob("AUDIT_COST", 20, 1, 100,
+    "percent of a 5h window one big audit counts for: it starts only where that much is left")
+AUDIT_SPAN = 4 * 3600  # seconds back that a run folder may hold an audit still going (the longest run is under 4 hours)
+
+
+def audits_in_flight(target):
+    """Start times (epoch seconds) of the audit lanes still going on this account: each lane of a `--kind audit` run whose
+    supervisor lives and that has no status yet, announced ones (no slot yet) included. The pick lock holds from a choice to
+    its plan.json, so a chooser always sees the audits chosen before it."""
+    stamp, found = time.time(), []
+    try:
+        names = [n for n in os.listdir(RUNS) if n >= f"{datetime.fromtimestamp(stamp - AUDIT_SPAN, timezone.utc):%Y%m%dT%H%M%S}"]
+    except OSError:
+        return found
+    for name in names:
+        d = f"{RUNS}/{name}"
+        try:
+            with open(f"{d}/plan.json") as f:
+                plan = json.load(f)
+            if plan.get("kind") != "audit" or not alive(d):
+                continue
+            if plan.get("by") and not plan.get("pid"):  # announced, not yet supervised: its `run` must still live
+                os.kill(plan["by"], 0)  # ProcessLookupError: it was killed before it started anything
+                if plan.get("by_start") and proc_start(plan["by"]) not in (None, plan["by_start"]):
+                    continue  # that pid is another process now
+            for i, t in enumerate(plan["targets"], 1):
+                try:  # a lane that gave way to the next candidate (a repick, --spill) runs there now
+                    with open(f"{d}/attempt-{i}.json") as f:
+                        t = json.load(f)["target"]
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+                if t == target and not os.path.exists(f"{d}/{i}.status"):
+                    found.append(float(plan["started"]))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            continue
+    return found
+
+
+def audit_room(pools, now):
+    """Percent left of the account's smallest 5h window, or None when it reports no such window (a weekly limit only)."""
+    left = [b.fresh(p, now).left for p in pools if p.model is None and p.window <= b.H5]
+    return min(left) if left else None
+
+
+def audit_hold(target, pools, now):
+    """-> (why a big audit may not start on this account now or None, state, free_at or None). One account takes AUDIT_SLOTS audits
+    at once, and a new one only where its 5h window has AUDIT_COST percent more than the audits going are counted to spend:
+    many audits started together on one reading all run dry. `busy` is for the wait that helps (another audit is going),
+    `no` for an account too low for even one."""
+    going = audits_in_flight(target)
+    room = audit_room(pools, now)
+    left = None if room is None else room - AUDIT_COST * len(going)
+    if going and (len(going) >= AUDIT_SLOTS or (left is not None and left < AUDIT_COST)):
+        end = min(going) + run_limit(os.environ)
+        by = f" (free by {datetime.fromtimestamp(end, timezone.utc):%H:%M}Z at the latest)" if end > now.timestamp() else ""
+        return (f"busy with another delegated run{by}: {len(going)} audit{'s' if len(going) > 1 else ''} going here, "
+                f"one big audit at a time per account"), "busy", end if end > now.timestamp() else None
+    if left is not None and left < AUDIT_COST:
+        return (f"its 5h window has {room:.0f}% left, a whole audit counts for {AUDIT_COST}%"), "no", None
+    return None, "ok", None
+
+
+def free_at(target, now, kind=None):
     """Epoch seconds by which enough of the runs (and leases) holding another person's account have to be done for one more to
-    start, else None: nobody holds it, or a holder's deadline is unreadable or already past (it is about to end, or stuck)."""
+    start, else None: nobody holds it, or a holder's deadline is unreadable or already past (it is about to end, or stuck).
+    kind audit: the audits going on any account hold it too (audit_hold)."""
+    if kind == "audit" and not b.TARGETS[target].other:
+        (row,) = b.rows([target], now)
+        return audit_hold(target, row["pools"], now)[2]
     longest = SLOT_MAX_RUN if b.TARGETS[target].shared else run_limit(os.environ)  # from now: an announced run may still be in its snapshot
     ends = [now.timestamp() + longest for _ in pending(target)]  # first: see holding
     for k in range(LAPSE_SLOTS_MAX):
@@ -597,7 +664,7 @@ def pick_for_run(group, n, now, exclude_agy, write, effort=None, skip=(), kind=N
         notes = [f"skipped {t}: its quota is spent for the month, so only a cheap model answers" for t in spent]
     got, more = pick(group, n, now, exclude_agy, exclude_shared=write,
                      careful=write or kind == "audit" or effort in ("high", "xhigh"), skip=skip, cheap_first=spent if kind == "lookup" else (),
-                     last=spent if kind == "review" else ())
+                     last=spent if kind == "review" else (), kind=kind)
     return got, notes + more
 
 
@@ -723,7 +790,8 @@ def first_tier(group, now, exclude_agy=False, exclude_shared=False, careful=Fals
         t for t in ts if not careful and b.spare_possible(t, cache.get(t), now)]
 
 
-def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False, skip=(), cheap_first=(), last=()):
+def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=False, skip=(), cheap_first=(), last=(),
+         kind=None):
     """-> ([targets], [notes]). Tier by tier: every account here, then Haiku-only ones (`last`), then the anchor; a
     later tier only for the slots an earlier one left empty. A first_tier account goes first in the main tier, and for a
     single ordinary run ahead of every tier. `skip`: targets already tried and failed."""
@@ -755,7 +823,7 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
         got, more = pick_tier(tier, n, now, exclude_agy, exclude_shared,
                               avoid={b.TARGETS[t].family for t in picked}, skip=skip,
                               allow_hold=not any(n.endswith(": one run only") for n in notes),  # one hold per call
-                              first=hot, group=group)
+                              first=hot, group=group, kind=kind)
         if diverse and tiers[-1] == [b.ANCHOR] and i < len(tiers) - 1:  # the anchor still to come: it joins a panel only for a
             fams = {b.TARGETS[t].family for t in picked}  # family nobody else has, and a repeat only if it adds nothing
             kept = []
@@ -788,10 +856,11 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
 
 
 def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, avoid=(), allow_hold=True, first=(),
-              skip=(), group="open"):
+              skip=(), group="open", kind=None):
     """-> ([targets], [notes]) from one tier. Best first; a shared account only after a fresh read says its owner has
     room, and at most once; a `hold` target at most once and only when nothing better fills the slot. `avoid`: model
-    families an earlier tier already has, tried last. `first`: first_tier's targets, ahead of the rest. `skip`: not these."""
+    families an earlier tier already has, tried last. `first`: first_tier's targets, ahead of the rest. `skip`: not these. `kind` audit: an account with an audit going, or
+    too low for a whole one, is skipped (audit_hold), and a panel never repeats an account."""
     cli, own = b.caller()
     notes = []
 
@@ -815,8 +884,11 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
 
     def ok(r):
         t = r["target"]
+        if t not in checked and kind == "audit" and (held := audit_hold(t, r["pools"], now)[0]):
+            checked[t] = (False, held)
+            notes.append(f"skipped {t}: {held}")
         if not b.TARGETS[t].other:
-            return True
+            return checked.get(t, (True,))[0]
         if t not in checked:  # a held account is skipped, not failed later
             checked[t] = ((False, busy_text(t, now)) if slots_busy(t, now)
                           else shared_ok(t, now) if b.TARGETS[t].shared else (True, ""))
@@ -863,7 +935,8 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
             break
         if r["target"] not in picked and ok(r):
             picked.append(r["target"])
-    reuse = [t for t in picked if not b.TARGETS[t].other and not (held and t == held["target"])]  # another person's: one run
+    reuse = [t for t in picked if not b.TARGETS[t].other and not (held and t == held["target"])  # another person's: one run
+             and kind != "audit"]  # an audit panel takes one lane per account, never two
     while reuse and len(picked) < n:  # repeat own accounts; org-billed ones only up to METERED_MAX runs
         if sum(1 for t in picked if t in metered) >= METERED_MAX:
             reuse = [t for t in reuse if t not in metered]
@@ -1322,7 +1395,8 @@ def cmd_run(a):
     exclude_agy = (a.in_place and not a.write) or no_box
     notes = []
     # Held to the run folder's first plan: the next chooser counts this run. A named account of the user's own needs no such count.
-    pick_lock = take_pool_lock() if not a.target or any(t in b.TARGETS and b.TARGETS[t].other for t in a.target) else None
+    pick_lock = take_pool_lock() if not a.target or a.kind == "audit" or any(
+        t in b.TARGETS and b.TARGETS[t].other for t in a.target) else None
     now = datetime.now(timezone.utc)  # after the wait: by an older time the reading just taken by the run before is from the future, and is taken again
     if a.target:
         refuse_content(a.target, a.group)  # first of all: the content class is the caller's rule, never a preference
@@ -1361,7 +1435,15 @@ def cmd_run(a):
                 if not a.spill:
                     die(f"{t} not started: {refusal}", 1)
                 spilled[t] = refusal
+        if a.kind == "audit":
+            if len(set(a.target)) < len(a.target):
+                die("an audit takes one lane per account: name each account once", 1)
+            for t in a.target:
+                if b.TARGETS[t].other and (held := audit_hold(t, [], now)[0]):  # no pools to read: the lane count alone
+                    die(f"{t} not started: {held}", 1)
         for r in b.rows([t for t in dict.fromkeys(a.target) if not b.TARGETS[t].other], now):
+            if a.kind == "audit" and (held := audit_hold(r["target"], r["pools"], now)[0]):
+                die(f"{r['target']} not started: {held}", 1)
             if r["verdict"].startswith(("logged out", "not set up")):  # quota-blocked is the caller's call; this isn't
                 die(f"{r['target']} can't run here: {r['verdict']}. "
                     + no_target_advice(a.group), 3)
@@ -1414,7 +1496,8 @@ def cmd_run(a):
     started = False
     try:
         write_json(f"{rundir}/plan.json", {"targets": targets, "chain": a.chain, "started": now.timestamp(), "by": os.getpid(),
-                                           "by_start": proc_start(os.getpid())})  # reserved: counted from here
+                                           "by_start": proc_start(os.getpid()),
+                                           "kind": a.kind})  # reserved: counted from here (an audit by audits_in_flight)
         if pick_lock:
             pick_lock.close()
         sweep()  # after the lock: it may wait 15 s for each killed run's children
@@ -1547,7 +1630,9 @@ def explain(group, now, exclude_agy=False, write=False, kind=None, effort=None, 
                 row = next(iter(b.rows([t], now)), None)
                 why = row["why"] or row["verdict"] if row else "no reading"
             busy = "busy with another delegated run" in why
-            x = {"state": "busy", "why": why, "free_at": free_at(t, now)} if busy else {"state": "no", "why": why}
+            x = {"state": "busy", "why": why, "free_at": free_at(t, now, kind)} if busy else {"state": "no", "why": why}
+        if kind != "audit" and x["state"] == "ok" and (held := audit_note(t, now)):
+            x["audit"] = held  # a review may start there, a big audit may not (one at a time per account)
         if view and read_again(t, x["state"], now):
             x["unconfirmed"] = True  # a run reads this account again first: the answer may change
             if x["state"] == "no" and ((cache.get(t) or {}).get("invalid") or x["why"].startswith(("unread", "error"))):
@@ -1564,6 +1649,12 @@ def explain(group, now, exclude_agy=False, write=False, kind=None, effort=None, 
             accounts[t] = {"state": "left out", "why": out_of_scope(t, group)}
     return {"accounts": accounts, "targets": [] if instead else got, "notes": list(dict.fromkeys(notes)), "instead": instead,
             "unconfirmed": [t for t, x in accounts.items() if x.get("unconfirmed")]}
+
+
+def audit_note(t, now):
+    """Why a big audit would not start on this account now (explain says so for the other kinds of run), or None."""
+    (row,) = b.rows([t], now)
+    return audit_hold(t, row["pools"], now)[0]
 
 
 def out_of_scope(t, group):
@@ -2206,7 +2297,8 @@ def run_retrying(rundir, i, target, plan):
             return res
         nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind,
                **({"lapse_only": False} if spill else {})}  # the lapse rule was for the named account
-        if more[0] in b.WORK_TARGETS:  # the plan names the first account: this attempt is spending the work budget too
+        if more[0] in b.WORK_TARGETS or plan.get("kind") == "audit":  # the plan names the first account: this attempt is
+            # spending the work budget too, and an audit is counted where it runs (audits_in_flight)
             try:
                 write_json(f"{rundir}/attempt-{i}.json", {"target": more[0], "started": time.time()})
             except OSError:
