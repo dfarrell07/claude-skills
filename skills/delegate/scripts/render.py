@@ -520,6 +520,9 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ba
         if route:
             lines += [paint(ln, GREEN if held == "ok" else YELLOW) for ln in wrap_words(
                 f"    delegate: {b.ROUTE_WORDS[held]}: {route['why']}", width, subsequent_indent="      ")]
+            if route.get("audit"):
+                lines += [paint(ln, YELLOW) for ln in wrap_words(
+                    f"    but a big audit would not start: {route['audit']}", width, subsequent_indent="      ")]
         if b.TARGETS[x["target"]].tool == "claude" and x["pools"] and not any(
                 p.window <= b.H5 for p in x["pools"] if p.model is None):
             lines.append(paint(five_hour_note(facts.get(x["target"]), now)[:width], DIM))
