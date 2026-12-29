@@ -1041,7 +1041,7 @@ class PacketCase(unittest.TestCase):
         manifest = self.import_manifest()
         responses = {}
         remote = "origin\tssh://synthetic-user:fake-secret@example.invalid:2222/example/demo.git?token=fake-token (fetch)\n"
-        for command, stdout in ((["config", "--name-only", "--get-regexp", "^filter\\."], ""),
+        for command, stdout in ((["config", "--name-only", "--list"], ""),
                                 (["remote", "-v"], remote),
                                 (["worktree", "list", "--porcelain", "-z"], "worktree " + str(checkout) + "\0\0"),
                                 (["status", "--porcelain=v1", "--ignore-submodules=all"], " M dirty.txt\n"),
@@ -1271,7 +1271,7 @@ class PacketCase(unittest.TestCase):
         listing += "worktree " + str(self.root / "bare-repository") + "\0bare\0\0"
         for path in (main, linked):
             for command, stdout in ((["worktree", "list", "--porcelain", "-z"], listing),
-                                    (["config", "--name-only", "--get-regexp", "^filter\\."], ""), (["remote", "-v"], ""), (["status", "--porcelain=v1", "--ignore-submodules=all"], ""),
+                                    (["config", "--name-only", "--list"], ""), (["remote", "-v"], ""), (["status", "--porcelain=v1", "--ignore-submodules=all"], ""),
                                     (["branch", "--format=%(refname:short)"], "fixture\n")):
                 responses[json.dumps(["git", "-c", "core.fsmonitor=false", "-C", str(path)] + command)] = {"stdout": stdout}
         self.stub_clients(responses)
@@ -2313,15 +2313,21 @@ class LocalRepositories(unittest.TestCase):
             (repo / ".gitattributes").write_text("* filter=probe\n")
             (repo / "f").write_text("content\n")
             (repo / "g").write_text("content\n")
+            (repo / "h").write_text("content\n")
             git("add", "-A")
             git("commit", "-q", "-m", "c")
             git("config", "filter.probe.clean", "touch '%s'; cat" % marker)
             # a name with an '=' (which -c would split), and the hook git runs after status rewrites the index
             (repo / ".gitattributes").write_text("f filter=probe\ng filter=a=b\n")
             git("config", "filter.a=b.clean", "touch '%s'; cat" % marker)
+            # a name that is not UTF-8 must not make the filter list unreadable
+            with open(repo / ".git" / "config", "ab") as handle:
+                handle.write(b'[filter "\xff"]\n\tclean = touch \'' + os.fsencode(marker) + b'\'; cat\n')
+            with open(repo / ".gitattributes", "ab") as handle:
+                handle.write(b"h filter=\xff\n")
             (repo / ".git" / "hooks" / "post-index-change").write_text("#!/bin/sh\ntouch '%s'\n" % marker)
             os.chmod(repo / ".git" / "hooks" / "post-index-change", 0o755)
-            for tracked in (".gitattributes", "f", "g"):
+            for tracked in (".gitattributes", "f", "g", "h"):
                 os.utime(repo / tracked, (1000000000, 1000000000))
             with unittest.mock.patch.dict(os.environ, env):
                 collector = triage.Collector(base / "run", 10)
