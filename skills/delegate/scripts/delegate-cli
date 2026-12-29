@@ -3058,14 +3058,25 @@ def used_command(argv):
               f"; phase {b.work_phase(now)}: routes to {', '.join(t for t in b.WORK_TARGETS if b.work_routable(t, now))}")
         return
     if a.clear:
-        if a.week:  # one account's weekly allowance, and nothing else
-            if a.target == "work":
-                die("--week --clear takes a work account")
-            b.save_used_many({a.target: None})
+        def is_week(data, k):
+            return isinstance(data.get(k), dict) and data[k].get("period") == "week"
+
+        def drop_week(data):  # one account's weekly allowance, and nothing else (a monthly figure of its own is the pool's)
+            if not is_week(data, a.target):
+                return False
+            del data[a.target]
+
+        def drop_month(data):  # a weekly allowance is another limit and stays; decided under the file's lock
+            for k in ("work", *b.WORK_TARGETS):
+                if not is_week(data, k):
+                    data.pop(k, None)
+
+        if a.week:
+            if b.edit_used(drop_week) is False:
+                die(f"{a.target} has no weekly figure")
             print(f"{a.target}: weekly figure removed")
             return
-        weekly = {k for k, v in b.load_used().items() if isinstance(v, dict) and v.get("period") == "week"}
-        b.save_used_many({k: None for k in ("work", *b.WORK_TARGETS) if k not in weekly})  # a weekly one is another limit
+        b.edit_used(drop_month)
         print("work: figure removed")
         return
     cfg = b.work_config()
