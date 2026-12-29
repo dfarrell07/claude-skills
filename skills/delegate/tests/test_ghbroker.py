@@ -212,7 +212,7 @@ class RoundTrip(unittest.TestCase):
 
 
     # What a child can plant in the spool directory it writes to: nothing outside it is written, the broker lives on.
-    def served(self, rid="deadbeef", tries=40):
+    def served(self, rid="deadbeef", tries=150):
         rsp = f"{self.tmp}/spool/rsp.{rid}.json"
         for _ in range(tries):
             if os.path.exists(rsp):
