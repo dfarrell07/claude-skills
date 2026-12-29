@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Usage-limit resets: the declared file, the advice, and the lapse they cause on another person's account."""
 import json
+import math
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -226,15 +228,26 @@ class Advice(unittest.TestCase):
         self.assertEqual([a["action"] for a in out], ["skip"] * 3)
         self.assertEqual(out[0]["gain"], 0.0)
 
-    def test_later_weeks_refill_on_their_own_so_a_surplus_weekly_reset_is_skipped(self):
-        # weekly reset in a day, a banked weekly reset good for 15 days: the 14 days after the refill hold two more
-        # natural refills, so the windows cannot spend more than the weeks already give and the fifth is surplus
-        w = r.RESET_WINDOW_WEEK
+    def test_later_weeks_refill_on_their_own_each_with_its_own_room(self):
+        # the weekly reset is in a day; a banked weekly reset is good for 15 days: the 14 days after the refill are two weeks
+        # of 100 each, the windows can spend 268.8 in a week, so each week needs 2 resets and 9 declared leave 5 surplus
         ps = pools(week_reset=NOW + timedelta(days=1))
-        exp = NOW + timedelta(days=15)
-        _, after = r.week_deficits(ps[1], exp, NOW)
-        self.assertAlmostEqual(after, 14 * 24 / 5 * w - 200.0)
-        self.assertEqual([a["action"] for a in self.go("weekly", ps, count=5, exp=exp)].count("skip"), 1)
+        with unittest.mock.patch.object(r, "RESET_WINDOW_WEEK", 8.0):
+            first, after = r.week_deficits(ps[1], NOW + timedelta(days=15), NOW)
+            self.assertEqual((first, [round(d, 1) for d in after]), (0.0, [168.8, 168.8]))
+            acts = [a["action"] for a in self.go("weekly", ps, count=9, exp=NOW + timedelta(days=15))]
+        self.assertEqual(acts.count("skip"), 5)
+
+    def test_a_short_last_week_does_not_pay_for_the_shortfall_of_the_full_ones(self):
+        # 238h after the weekly reset: one full week short by 168.8 and 70h of the next short by 12; the next week's refill
+        # of 100 is its own, so that is 2 + 1 resets, not the 2 that one pool of 200 would give
+        ps = pools(week_reset=NOW + timedelta(hours=10))
+        with unittest.mock.patch.object(r, "RESET_WINDOW_WEEK", 8.0):
+            _, after = r.week_deficits(ps[1], NOW + timedelta(hours=10 + 238), NOW)
+            self.assertEqual([round(d, 1) for d in after], [168.8, 12.0])
+            self.assertEqual(sum(math.ceil(d / 100) for d in after), 3)
+            _, after = r.week_deficits(ps[1], NOW + timedelta(hours=10 + 173), NOW)
+            self.assertEqual([round(d, 1) for d in after], [168.8, 0.0])  # 5h into the next week: it holds them
 
     def test_a_weekly_reset_expiring_is_used_in_its_last_hours_unless_the_week_resets_by_then(self):
         far = NOW + timedelta(days=5)
