@@ -1742,12 +1742,17 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
     return out
 
 
+def fresh_rows(targets, now, probe_shared=()):
+    """rows() for the owner's new look (`tk --fresh`, `delegate budget --fresh`): a limit a run was told of no longer
+    stands. Only the owner asking clears it: a run's own refresh (an owner check before a named start) keeps it."""
+    clear_limit_hits(targets)
+    return rows(targets, now, True, probe_shared)
+
+
 def rows(targets, now, refresh=False, probe_shared=(), reuse=0):
     """[{target, verdict, r, why, pools, age}] best first; `pools`: those the target draws on, plus single-model limits
     (agy and agy-claude share one reading, not pools). `reuse`: see readings()."""
     _, own = caller()
-    if refresh:  # a new look (`tk --fresh`, `delegate budget --fresh`): a limit a run was told of no longer stands
-        clear_limit_hits(targets)
     got = readings(targets, now, refresh, probe_shared, reuse)
     learned = load_cache()
     res = []
@@ -1869,8 +1874,9 @@ def main(argv=None, decide=None):
     groups = [(title, here(ts)) for title, ts in groups]
     now = datetime.now(timezone.utc)
     targets = list(dict.fromkeys(t for _, ts in groups for t in ts))
-    got = {x["target"]: x for x in with_models(rows(targets, now, refresh,
-                                                      probe_shared=[t for t in targets if TARGETS[t].shared] if probe else ()))}
+    shared = [t for t in targets if TARGETS[t].shared] if probe else ()
+    got = {x["target"]: x for x in with_models(fresh_rows(targets, now, shared) if refresh
+                                                else rows(targets, now, probe_shared=shared))}
     news = new_models()  # after with_models, which refreshes lists past their TTL
     seen = {title: got for title, _ in groups}
     decision = {}

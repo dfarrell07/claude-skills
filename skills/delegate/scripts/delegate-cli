@@ -2455,8 +2455,8 @@ def cmd_tokens(argv):
     profile = b.machine_profile()  # shown only: the machine no longer decides which accounts are used
     targets = [t for t in b.TARGETS if b.available(t)]
     caller = b.caller()[1]
-    rs = b.with_models(b.rows(targets, now, refresh=a.fresh,
-                              probe_shared=[t for t in targets if b.TARGETS[t].shared] if a.probe_shared else ()))
+    shared = [t for t in targets if b.TARGETS[t].shared] if a.probe_shared else ()
+    rs = b.with_models(b.fresh_rows(targets, now, shared) if a.fresh else b.rows(targets, now, probe_shared=shared))
     # Another person's account whose home doesn't exist here ("not set up") is not used here: personal2 is optional.
     # Unless machine.json lists it in personal2_accounts: then its missing home is a fault, shown like a lost login.
     rs = [x for x in rs if not (b.TARGETS[x["target"]].other and x["verdict"].startswith("not set up")

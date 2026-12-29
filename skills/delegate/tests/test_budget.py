@@ -1857,14 +1857,17 @@ class LimitHit(unittest.TestCase):
         self.assertIsNone(b.limit_hit("codex:personal", LNOW))
         self.assertIsNotNone(b.limit_hit("agy-claude:personal", LNOW))
 
-    def test_a_fresh_read_of_the_rows_clears_a_recorded_limit(self):
+    def test_only_the_owners_fresh_look_clears_a_recorded_limit(self):
         b.record_limit_hit("codex:personal", CODEX_FULL, LNOW)
         saved = b.readings
         self.addCleanup(setattr, b, "readings", saved)
         b.readings = lambda targets, *a, **k: {t: (self.room, 0) for t in targets}
         b.rows(["codex:personal"], LNOW, refresh=False)
+        b.rows(["codex:personal"], LNOW, refresh=True)  # a run's own refresh (owner_ok before a named start) keeps it
         self.assertIsNotNone(b.limit_hit("codex:personal", LNOW))
-        b.rows(["codex:personal"], LNOW, refresh=True)
+        b.fresh_rows(["claude:personal"], LNOW)  # another target's look leaves it
+        self.assertIsNotNone(b.limit_hit("codex:personal", LNOW))
+        b.fresh_rows(["codex:personal"], LNOW)
         self.assertIsNone(b.limit_hit("codex:personal", LNOW))
 
     def test_an_old_hit_is_dropped_when_another_is_recorded(self):
