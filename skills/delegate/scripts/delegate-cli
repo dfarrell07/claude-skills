@@ -45,7 +45,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       indented lines give each pool's percent left and its reset. A `delegate:` line says why a run does not go
       there now all the same (the answer `tokens` and `run` give). --legend: what every column means.
   delegate used [work --spent USD [--budget USD] [--claude USD] [--codex USD] | TARGET PERCENT [--week]] [--resets YYYY-MM-DD]
-                [--source NAME] | work --from FILE [--source NAME] | TARGET --clear | --json]
+                [--source NAME] | work --from FILE [--source NAME] | TARGET --clear [--week] | --json]
       The two work accounts share one monthly dollar budget (work-pool.json, default $2,000). Record the dollars spent
       (with the claude/codex split) or the percent used (default reset: the 1st of next month). Used faster than the month
       passes, the pool is on hold and personal accounts go first. Until the budget is spent only codex:work is routed to;
@@ -2305,7 +2305,8 @@ def report(rundir):
             print(f"{i} {res.get('target', t):<17} {'ok  ' if res['ok'] else ''}{res['line']}{moved}")
         except (OSError, ValueError):
             mins = int((time.time() - plan["started"]) // 60)
-            print(f"{i} {t:<17} {'FAIL: the run was killed' if finished else f'running {mins}m'}")
+            log = f" (see {rundir}/supervisor.log)" if finished and os.path.exists(f"{rundir}/supervisor.log") and os.path.getsize(f"{rundir}/supervisor.log") else ""
+            print(f"{i} {t:<17} {f'FAIL: the run was killed{log}' if finished else f'running {mins}m'}")
             failed |= finished
     if gone:  # the supervisor was killed outright: stop what it left running, then clean up, once
         kill_sessions(child_pids(rundir))
@@ -3057,7 +3058,14 @@ def used_command(argv):
               f"; phase {b.work_phase(now)}: routes to {', '.join(t for t in b.WORK_TARGETS if b.work_routable(t, now))}")
         return
     if a.clear:
-        b.save_used_many({k: None for k in ("work", *b.WORK_TARGETS)})
+        if a.week:  # one account's weekly allowance, and nothing else
+            if a.target == "work":
+                die("--week --clear takes a work account")
+            b.save_used_many({a.target: None})
+            print(f"{a.target}: weekly figure removed")
+            return
+        weekly = {k for k, v in b.load_used().items() if isinstance(v, dict) and v.get("period") == "week"}
+        b.save_used_many({k: None for k in ("work", *b.WORK_TARGETS) if k not in weekly})  # a weekly one is another limit
         print("work: figure removed")
         return
     cfg = b.work_config()

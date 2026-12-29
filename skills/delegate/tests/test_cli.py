@@ -3375,6 +3375,17 @@ class Used(NudgeFixture, unittest.TestCase):
         self.used("claude:work", "--clear")
         self.assertEqual(b.load_used(), {})
 
+    def test_clearing_the_monthly_figure_keeps_a_weekly_allowance_and_week_clear_drops_only_that(self):
+        week = f"{self.now + timedelta(days=2):%Y-%m-%d}"
+        self.used("work", "--spent", "100", "--budget", "2000")
+        self.used("codex:work", "5", "--week", "--resets", week)
+        self.used("claude:work", "--clear")
+        self.assertEqual(set(b.load_used()), {"codex:work"}, "the monthly figure goes, the weekly allowance stays")
+        self.used("work", "--spent", "100", "--budget", "2000")
+        self.used("claude:work", "7", "--week", "--resets", week)
+        self.used("codex:work", "--clear", "--week")
+        self.assertEqual(set(b.load_used()), {"work", "claude:work"}, "only codex:work's weekly figure went")
+
     def test_a_weekly_figure_never_replaces_or_masks_the_monthly_budget(self):
         self.used("work", "--spent", "2000", "--budget", "2000", "--claude", "300", "--codex", "1700")
         self.used("codex:work", "5", "--week", "--resets", f"{self.now + timedelta(days=2):%Y-%m-%d}")
@@ -4106,6 +4117,17 @@ class Wait(unittest.TestCase):
         code, out = self.wait()
         self.assertEqual(code, 1)
         self.assertIn("(no other usable target: use your built-in subagents", out)
+
+    def test_a_supervisor_that_died_at_once_points_to_its_log(self):
+        done = subprocess.Popen(["true"])
+        done.wait()
+        with open(f"{self.dir}/plan.json", "w") as f:
+            json.dump({"targets": ["agy:personal", "codex:personal"], "started": 0, "pid": done.pid}, f)
+        with open(f"{self.dir}/supervisor.log", "w") as f:
+            f.write("delegate: plan.json has an unknown content class\n")
+        code, out = self.wait()
+        self.assertEqual(code, 1)
+        self.assertIn(f"the run was killed (see {self.dir}/supervisor.log)", out)
 
     def test_status_is_the_command_that_answers_at_once(self):
         env = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}
