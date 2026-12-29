@@ -47,7 +47,7 @@ class Store(unittest.TestCase):
 
     def run_cli(self, *args):
         return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), "resets", *args],
-                              capture_output=True, text=True, env={**os.environ})
+                              capture_output=True, text=True, env={**os.environ, "HOME": self.tmp})  # `used` clears recorded limits
 
     def test_add_list_used_remove(self):
         self.assertEqual(self.run_cli("add", T, "weekly", LATER + "Z", "3").returncode, 0)
