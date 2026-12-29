@@ -40,7 +40,7 @@ def local_reset(t, now):
     t, now = t.astimezone(), now.astimezone()
     if t.date() == now.date():
         return f"today {t:%H:%M}"
-    if (t.date() - now.date()).days < 7:
+    if 0 <= (t.date() - now.date()).days < 7:  # a past date is not "Thu 09:00": that reads as the coming Thursday
         return f"{t:%a %H:%M}"
     return f"{t:%b} {t.day} {t:%H:%M}"
 

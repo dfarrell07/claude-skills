@@ -179,6 +179,16 @@ class Store(unittest.TestCase):
             with self.subTest(left=left):
                 self.assertEqual(r.lapse_until(T, NOW, [entry("weekly", exp=NOW + left)]) is not None, opens)
 
+    def test_set_zero_removes_every_expiry_and_list_says_how_long_ago_one_expired(self):
+        soon = datetime.now(timezone.utc)
+        r.save([entry("full", exp=soon + timedelta(days=1)), entry("full", exp=soon + timedelta(days=2))])
+        self.assertEqual(self.run_cli("set", T, "full", "0").returncode, 0, "removing needs no expiry to pick")
+        self.assertEqual(r.load(), [])
+        line = r.fmt_entry(entry("5h", exp=NOW - timedelta(hours=2)), NOW)
+        self.assertIn("expired 0d02h ago", line)
+        self.assertNotIn("-", line.split("expires ", 1)[1].split("(", 1)[1])
+        self.assertIn("(in 1d00h)", r.fmt_entry(entry("5h", exp=NOW + timedelta(days=1)), NOW))
+
     def test_expired_entries_are_not_active_and_lapse_until_is_the_soonest(self):
         es = [entry("5h", exp=NOW - timedelta(hours=1)), entry("weekly", exp=NOW + timedelta(hours=30)),
               entry("5h", exp=NOW + timedelta(hours=100))]
@@ -215,6 +225,16 @@ class Advice(unittest.TestCase):
         out = self.go("weekly", pools(), count=3)
         self.assertEqual([a["action"] for a in out], ["skip"] * 3)
         self.assertEqual(out[0]["gain"], 0.0)
+
+    def test_later_weeks_refill_on_their_own_so_a_surplus_weekly_reset_is_skipped(self):
+        # weekly reset in a day, a banked weekly reset good for 15 days: the 14 days after the refill hold two more
+        # natural refills, so the windows cannot spend more than the weeks already give and the fifth is surplus
+        w = r.RESET_WINDOW_WEEK
+        ps = pools(week_reset=NOW + timedelta(days=1))
+        exp = NOW + timedelta(days=15)
+        _, after = r.week_deficits(ps[1], exp, NOW)
+        self.assertAlmostEqual(after, 14 * 24 / 5 * w - 200.0)
+        self.assertEqual([a["action"] for a in self.go("weekly", ps, count=5, exp=exp)].count("skip"), 1)
 
     def test_a_weekly_reset_expiring_is_used_in_its_last_hours_unless_the_week_resets_by_then(self):
         far = NOW + timedelta(days=5)

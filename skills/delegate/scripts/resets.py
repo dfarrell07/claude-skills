@@ -158,7 +158,10 @@ def week_deficits(week, until_exp, now):
     w = RESET_WINDOW_WEEK
     to_reset = min(week.reset - now, until_exp - now) if week.reset else until_exp - now
     first = max(0.0, hours(to_reset) / 5 * w - week.left)
-    after = max(0.0, hours(until_exp - now - to_reset) / 5 * w - 100.0) if week.reset and week.reset < until_exp else 0.0
+    after = 0.0
+    if week.reset and week.reset < until_exp:
+        later = hours(until_exp - now - to_reset)  # the week refills at its reset and again every 7 days after it
+        after = max(0.0, later / 5 * w - 100.0 * max(1, math.ceil(later / 168)))
     return first, after
 
 
@@ -286,7 +289,10 @@ def advice(target, pools, now, entries=None):
 
 def fmt_entry(e, now):
     d = e["expires"] - now
-    return f"{e['target']:<17} {e['kind']:<7} x{e['count']}  expires {e['expires']:%Y-%m-%dT%H:%MZ} (in {d.days}d{d.seconds // 3600:02d}h)"
+    gone = d <= timedelta(0)
+    d = -d if gone else d  # a timedelta of -2h holds days=-1, seconds=79200
+    return (f"{e['target']:<17} {e['kind']:<7} x{e['count']}  expires {e['expires']:%Y-%m-%dT%H:%MZ} "
+            f"({'expired ' if gone else 'in '}{d.days}d{d.seconds // 3600:02d}h{' ago' if gone else ''})")
 
 
 def main(argv):
@@ -303,7 +309,7 @@ def main(argv):
                                "count": e["count"]} for e in entries], indent=1))
         else:
             for e in sorted(entries, key=lambda e: e["expires"]):
-                print(fmt_entry(e, now) + ("" if e["expires"] > now else "  (expired)"))
+                print(fmt_entry(e, now))
             if not entries:
                 print("no resets declared (delegate resets add TARGET KIND EXPIRES [COUNT])")
         return 0
@@ -345,7 +351,7 @@ def main(argv):
             if target not in budget.TARGETS or budget.TARGETS[target].tool != "claude":
                 raise ValueError(f"{target}: usage resets are for claude targets")
             old = [e for e in load_to_rewrite() if (e["target"], e["kind"]) == (target, kind) and e["expires"] > now]
-            if len(rest) == 3 and len({e["expires"] for e in old}) > 1:
+            if n and len(rest) == 3 and len({e["expires"] for e in old}) > 1:
                 raise ValueError("several expiry times are declared for it: give EXPIRES to replace them all")
             when = parse_time(rest[3]) if len(rest) == 4 else (old[0]["expires"] if old else None)
             if n and when is None:
