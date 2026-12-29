@@ -4071,7 +4071,7 @@ class Wait(unittest.TestCase):
     def test_a_folder_that_is_not_there_ends_the_wait_at_once(self):
         started = time.time()
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as e:
-            cli.cmd_wait(self.dir + "-missing", 600)
+            cli.cmd_wait(self.dir + "-missing", 10)
         self.assertEqual(e.exception.code, 2)
         self.assertIn("no run folder", err.getvalue())
         self.assertLess(time.time() - started, 5)
