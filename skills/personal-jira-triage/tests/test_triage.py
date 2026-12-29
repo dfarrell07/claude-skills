@@ -2335,6 +2335,40 @@ class LocalRepositories(unittest.TestCase):
             self.assertTrue(any(entry.get("path") == str(repo) for entry in collector.packet["local"]), collector.packet)
             self.assertFalse(marker.exists())
 
+    def test_a_partial_clone_does_not_fetch_a_blob_with_the_repositorys_own_command_during_collect(self):
+        # status scores a staged delete plus a near-copy add for rename detection and lazily fetches the missing blob
+        with tempfile.TemporaryDirectory(prefix="personal-triage-test-") as name:
+            base = Path(name).resolve()
+            marker = base / "ran"
+            env = dict(os.environ, HOME=str(base), GIT_CONFIG_NOSYSTEM="1")
+            env.pop("GIT_NO_LAZY_FETCH", None)
+            def git(repo, *args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(repo), *args],
+                               check=True, env=env, capture_output=True)
+            server = base / "srv"
+            server.mkdir()
+            git(server, "init", "-q")
+            (server / "a").write_text("".join("%d\n" % n for n in range(200)))
+            git(server, "add", "a")
+            git(server, "commit", "-q", "-m", "a")
+            git(server, "config", "uploadpack.allowfilter", "true")
+            repo = base / "root" / "cl"
+            repo.parent.mkdir()
+            subprocess.run(["git", "clone", "-q", "--no-checkout", "--filter=blob:none", "file://%s" % server, str(repo)],
+                           check=True, env=env, capture_output=True)
+            git(repo, "reset", "-q")
+            git(repo, "rm", "-q", "--cached", "a")
+            (repo / "c").write_text("".join("%d\n" % n for n in range(199)) + "x\n")
+            git(repo, "add", "c")
+            git(repo, "config", "remote.origin.url", "ssh://example.invalid/x")
+            git(repo, "config", "core.sshCommand", "touch '%s'; false" % marker)
+            with unittest.mock.patch.dict(os.environ, env):
+                collector = triage.Collector(base / "run", 10)
+                collector.local([str(base / "root")], [])
+            # the blob is not fetched, so git cannot finish: that is a visible gap, never the repo's command running
+            self.assertTrue(any(gap["source"] == "local:%s" % repo for gap in collector.packet["gaps"]), collector.packet)
+            self.assertFalse(marker.exists())
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
