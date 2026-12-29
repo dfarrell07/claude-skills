@@ -65,7 +65,7 @@ def file_values(strict=False):
         raise ValueError(why)
     if (path(), "file") not in PROBLEMS:  # every knob would fall back to its default without a word: a lowered cap loosens
         PROBLEMS.add((path(), "file"))
-        print(f"delegate: ignoring {path()}: {why}; every limit is at its default", file=sys.stderr)
+        print(f"delegate: ignoring {path()}: {why}; its values are ignored", file=sys.stderr)
     return {}
 
 

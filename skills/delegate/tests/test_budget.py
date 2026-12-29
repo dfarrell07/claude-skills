@@ -1860,6 +1860,9 @@ class LimitHit(unittest.TestCase):
         want = datetime(2026, 11, 1, 6, 15, tzinfo=timezone.utc)  # 1:15 is next in 45 minutes (EST), not tomorrow
         self.assertEqual(b.parse_reset("resets 1:15am", first), want)
         self.assertEqual(b.parse_reset("resets 1:15am (America/New_York)", first), want)
+        gap = datetime(2026, 3, 8, 7, 10, tzinfo=timezone.utc)  # 03:10 EDT, after the clocks skipped 02:00-03:00
+        self.assertEqual(b.parse_reset("resets 2:30am", gap), datetime(2026, 3, 9, 6, 30, tzinfo=timezone.utc), "2:30 is tomorrow, not in 20 min")
+        self.assertEqual(b.parse_reset("resets 2:30am (America/New_York)", gap), datetime(2026, 3, 9, 6, 30, tzinfo=timezone.utc))
 
     def test_a_target_that_hit_its_limit_is_blocked_until_the_reset_over_a_good_reading(self):
         self.assertEqual(b.judge("codex:personal", self.room, LNOW)[0], "ok")

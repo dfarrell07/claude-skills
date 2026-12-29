@@ -1055,6 +1055,9 @@ def next_clock(now, hour, minute, zone=None):
     end = here.replace(hour=hour, minute=minute, second=0, microsecond=0)
     for when in (end.replace(fold=0), end.replace(fold=1), end + timedelta(days=1)):  # the hour that repeats: its first pass, its second, then tomorrow
         out = when.astimezone(timezone.utc)  # a naive time is read as the machine's local time
+        back = out.astimezone(zone) if zone else out.astimezone()
+        if back.replace(tzinfo=None) != when.replace(tzinfo=None, fold=0):
+            continue  # that wall-clock time does not exist today (the clocks went forward over it)
         if out > now:
             return out
     return out
