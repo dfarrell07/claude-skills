@@ -3385,6 +3385,15 @@ class Used(NudgeFixture, unittest.TestCase):
         self.used("claude:work", "7", "--week", "--resets", week)
         self.used("codex:work", "--clear", "--week")
         self.assertEqual(set(b.load_used()), {"work", "claude:work"}, "only codex:work's weekly figure went")
+        before = b.load_used()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
+            self.used("codex:work", "--clear", "--week")  # none left
+        self.assertEqual(e.exception.code, 2)
+        b.save_used("claude:work", {"used": 50, "at": self.now.timestamp(), "reset": (self.now + timedelta(days=20)).timestamp()})
+        before = b.load_used()  # a monthly figure filed under the account, from before the shared budget: the pool's
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.used("claude:work", "--clear", "--week")
+        self.assertEqual(b.load_used(), before, "a weekly clear never takes a monthly figure")
 
     def test_a_weekly_figure_never_replaces_or_masks_the_monthly_budget(self):
         self.used("work", "--spent", "2000", "--budget", "2000", "--claude", "300", "--codex", "1700")
