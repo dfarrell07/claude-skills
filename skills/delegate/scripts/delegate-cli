@@ -80,7 +80,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
       value, default, allowed range and where the value came from. `set` writes ~/.config/delegate/limits.json (refused
       outside the range); DELEGATE_LIMIT_<NAME>=v sets one for one process tree. A change reaches the next command.
   delegate run --kind lookup|review|audit [--content personal|internal|open] [--diverse N | --target T ...] [--chain]
-               [--in-place [--write]] [--lapse-only] [--spill] [--wait SECS] (--prompt "text" | --prompt-file F | --prompt-file -)
+               [--not TARGET]... [--in-place [--write]] [--lapse-only] [--spill] [--wait SECS] (--prompt "text" | --prompt-file F | --prompt-file -)
                [--web on|off] [--guard DIR] [--confine [--allow-read DIR]... [--allow-write DIR]...]
       Starts in the background and prints the run directory at once. --wait SECS (up to WAIT_MAX): when only accounts held by another
       run stand in the way, wait for one to free instead of refusing; a pace hold, spent or logged-out account refuses at once.
@@ -1054,6 +1054,7 @@ class Once(argparse.Action):
 
 # set for a `run --web off`, `--guard` or `--confine` call: a built-in subagent has none of them, so none is advised
 FENCED = False
+AVOIDED = frozenset()  # accounts the caller left out with --not
 NO_STAND_IN = ("use no built-in subagent: it has neither the guard nor the web switch, nor any confinement, so it is no "
                "stand-in for this run; wait, or leave the run out")
 
@@ -1250,6 +1251,9 @@ def cmd_run(a):
     global FENCED
     FENCED = bool(web_off or guard or confined)
     unfit = unfit_targets(web_off, guard, confined)
+    global AVOIDED
+    AVOIDED = frozenset(getattr(a, "avoid", None) or ())
+    unfit = unfit | AVOIDED  # a picked run never takes them; --target and --not together are refused before this
     if a.chain and not (a.diverse or len(a.target or []) > 1):
         die("--chain needs --diverse N or several --target")
     if a.prompt is not None:
@@ -1384,6 +1388,7 @@ def cmd_run(a):
                 "from": os.getcwd(), "session": caller_session(),
                 "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort,
                 "kind": a.kind, "tier": a.tier, "lapse_only": a.lapse_only, "named": bool(a.target),
+                **({"avoid": sorted(AVOIDED)} if AVOIDED else {}),
                 **({"web_off": True} if web_off else {}), **({"guard": guard} if guard else {}),
                 **({"confine": True, "allow_read": allow_read, "allow_write": allow_write} if confined else {}),
                 # a lone picked, read-only run may move once to the next candidate when its account has no room
@@ -1447,6 +1452,8 @@ def left_reason(t, own, exclude_agy, exclude_shared, no_box=False, unfit=()):
     """Why a run leaves this account out before any reading, or None: the one rule, which `left_out` asks too."""
     if t == own:
         return "this session's own account"
+    if t in AVOIDED:
+        return "left out with --not"
     if t in unfit:
         return "cannot take this run's --web off/--guard/--confine"
     if exclude_agy and b.TARGETS[t].tool == "agy":
@@ -2127,7 +2134,7 @@ def run_retrying(rundir, i, target, plan):
         b.invalidate(target)  # the next read of this account is a new one
     elif cls not in ("busy", "shared"):
         record_unusable([res], datetime.now(timezone.utc))  # the first result is replaced below: the supervisor never sees it
-    skip = {target} | unfit_targets(plan.get("web_off"), plan.get("guard"), plan.get("confine"))
+    skip = {target} | unfit_targets(plan.get("web_off"), plan.get("guard"), plan.get("confine")) | set(plan.get("avoid", ()))
     if cls == "missing":  # every account of that CLI fails the same way
         skip |= {x for x in b.TARGETS if b.TARGETS[x].tool == b.TARGETS[target].tool}
     if spill:  # only another person's accounts: a spill never reaches the caller's own, nor an account already refused
@@ -3121,6 +3128,7 @@ def main():
         p.add_argument("--allow-read", metavar="DIR", action="append")
         p.add_argument("--allow-write", metavar="DIR", action="append")
         p.add_argument("--target", action="append")
+        p.add_argument("--not", dest="avoid", action="append", metavar="TARGET")
         p.add_argument("--chain", action="store_true")
         p.add_argument("--kind", choices=list(KINDS), metavar="{lookup,review,audit}")
         p.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], help=argparse.SUPPRESS)
@@ -3145,6 +3153,12 @@ def main():
         a.spill = a.spill or (os.environ.get("DELEGATE_SPILL") == "1" and spillable)  # a waiting loop opts in without new flags
         if a.diverse and a.target:
             die("use --diverse or --target, not both")
+        if a.avoid:
+            if a.target:
+                die("--not leaves accounts out of a pick: use it with --diverse or alone, not with --target")
+            for t in a.avoid:
+                if t not in b.TARGETS:
+                    die(f"--not: unknown target {t} (delegate where lists them)")
         if not 0 <= a.diverse <= 6:
             die("--diverse takes 1 to 6")
         cmd_run(a)
