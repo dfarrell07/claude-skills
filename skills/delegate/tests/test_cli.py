@@ -1294,6 +1294,49 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.audits_in_flight("agy:personal"), [])
         self.assertEqual(len(cli.audits_in_flight("codex:personal")), 1)
 
+    def audit_fixture(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        for name, val in (("RUNS", home), ("alive", lambda d: True), ("leases_active", lambda *a, **k: [])):
+            self.addCleanup(setattr, cli, name, getattr(cli, name))
+            setattr(cli, name, val)
+        return home
+
+    def test_the_window_has_to_hold_every_audit_going_and_a_new_one(self):
+        home = self.audit_fixture()
+        self.audit_run(home, ["agy:personal"])
+
+        def hold(left):
+            return cli.audit_hold("agy:personal", [b.Pool("Gemini 5h", left, b.H5, NOW + timedelta(hours=3))], NOW)
+        with unittest.mock.patch.object(cli, "AUDIT_SLOTS", 2):
+            self.assertEqual(hold(45)[:2], (None, "ok"), "45% less one audit of 20% still holds another")
+            why, state, _ = hold(35)
+            self.assertEqual(state, "busy", "35% less one audit leaves 15%: not a whole one")
+            self.assertIn("5h window holds no more", why)
+            self.assertNotIn("one big audit at a time", why)
+            self.assertEqual(hold(10)[1], "no", "waiting for the audit cannot help an account that low")
+        self.assertIn("one big audit at a time", hold(90)[0], "with one slot, that is the cause")
+
+    def test_an_audit_still_going_after_five_hours_still_holds_its_account(self):
+        home = self.audit_fixture()
+        name = self.audit_run(home, ["agy:personal"])
+        old = f"{datetime.now(timezone.utc) - timedelta(hours=5):%Y%m%dT%H%M%S}-000001"
+        os.rename(f"{home}/{name}", f"{home}/{old}")
+        self.assertEqual(len(cli.audits_in_flight("agy:personal")), 1)
+
+    def test_a_named_account_of_another_person_must_have_room_for_an_audit(self):
+        home = self.audit_fixture()
+        other = {**row("agy:personal2", r=1.2), "pools": [b.Pool("Gemini 5h", 10, b.H5, datetime.now(timezone.utc) + timedelta(hours=3))]}  # run reads the real clock
+        self.readings_all([other, row("codex:personal", r=1.1)])
+        for name, val in (("owner_ok", lambda t, now: (True, "")), ("lapse_refusal", lambda *a: None)):
+            self.addCleanup(setattr, cli, name, getattr(cli, name))
+            setattr(cli, name, val)
+        code, targets, err = self.run_it(kind="audit", target=["agy:personal2"], lapse_only=False, spill=False)
+        self.assertEqual(code, 1, err)
+        self.assertIn("5h window has 10% left", err)
+        code, targets, err = self.run_it(kind="review", target=["agy:personal2"], lapse_only=False, spill=False)
+        self.assertEqual((code, targets), (0, ["agy:personal2"]), "a review does not need a whole audit's room")
+
     def test_the_view_follows_this_sessions_content_class(self):
         """An internal-content session sees only work accounts (as run does), and the advice for no account is the class's."""
         self.readings_all([row("agy:personal2", "ok", 1.2), row("claude:personal2", "ok", 1.2), row("codex:personal", "ok", 1.2),
@@ -2137,6 +2180,18 @@ class Retry(unittest.TestCase):
             got = json.load(f)
         self.assertEqual(got["target"], "codex:work")
         self.assertLess(abs(got["started"] - time.time()), 60)
+
+    def test_a_retried_audit_lane_records_where_it_moved(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        res = cli.run_retrying(d, 1, "codex:personal", {**self.plan, "kind": "audit"})
+        self.assertEqual(res["target"], "agy:personal")
+        with open(f"{d}/attempt-1.json") as f:
+            self.assertEqual(json.load(f)["target"], "agy:personal")
+        e = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, e)
+        cli.run_retrying(e, 1, "codex:personal", self.plan)
+        self.assertFalse(os.path.exists(f"{e}/attempt-1.json"), "a review lane is not tracked")
 
     def test_quota_moves_to_the_next_candidate_once(self):
         res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
