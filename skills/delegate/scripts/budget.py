@@ -1048,7 +1048,10 @@ def next_clock(now, hour, minute, zone=None):
     end = here.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if end <= here:
         end += timedelta(days=1)
-    return end.astimezone(timezone.utc)  # a naive time is read as the machine's local time
+    out = end.astimezone(timezone.utc)  # a naive time is read as the machine's local time
+    if out <= now and not zone:  # the hour that repeats when the clocks go back: it is the second pass we are in
+        out = end.replace(fold=1).astimezone(timezone.utc)
+    return out
 
 
 def parse_reset(text, now):
