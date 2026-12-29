@@ -1818,6 +1818,10 @@ class LimitHit(unittest.TestCase):
         self.assertEqual(b.parse_reset(AGY_FULL, LNOW), LNOW + timedelta(hours=104, seconds=25))
         self.assertEqual(b.parse_reset("hit your limit · resets 3pm", NOW), datetime(2026, 11, 24, 15, 0, tzinfo=timezone.utc) + timedelta(days=1))
         self.assertEqual(b.parse_reset("resets 5:30pm (Europe/Berlin)", NOW), datetime(2026, 11, 25, 16, 30, tzinfo=timezone.utc))
+        self.assertEqual(b.parse_reset("resets Jan 2, 3pm (America/New_York)", LNOW), datetime(2027, 1, 2, 20, 0, tzinfo=timezone.utc))
+        self.assertEqual(b.parse_reset("resets Dec 28, 9:30am (UTC)", LNOW), datetime(2027, 12, 28, 9, 30, tzinfo=timezone.utc), "next year")
+        self.assertIsNone(b.parse_reset("resets Foo 2, 3pm", LNOW))
+        self.assertIsNone(b.parse_reset("resets Feb 30, 3pm", LNOW))
         self.assertEqual(b.parse_reset("limit reached|1795000000", NOW), datetime.fromtimestamp(1795000000, timezone.utc))
         here = LNOW.astimezone()  # codex's same-day form has no date: the next occurrence of that clock time, local
         for delta in (timedelta(hours=3), -timedelta(hours=3)):
@@ -1827,6 +1831,18 @@ class LimitHit(unittest.TestCase):
             self.assertEqual(b.parse_reset(text, LNOW), want, text)
         for text in ("rate limit, try again in 20s", "quota exceeded", "resets in", "resets 13pm", "try again at Foo 3rd, 2026 4:46 AM"):
             self.assertIsNone(b.parse_reset(text, NOW), text)
+
+    def test_a_bare_clock_time_counts_a_dst_change_before_it(self):
+        self.addCleanup(time.tzset)
+        self.addCleanup(os.environ.__setitem__ if "TZ" in os.environ else os.environ.pop, "TZ", os.environ.get("TZ"))
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        now = datetime(2026, 3, 8, 6, 0, tzinfo=timezone.utc)  # 01:00 EST; the clocks go forward at 02:00 that night
+        want = datetime(2026, 3, 8, 7, 30, tzinfo=timezone.utc)  # 3:30 AM is then EDT (UTC-4)
+        self.assertEqual(b.parse_reset("try again at 3:30 AM.", now), want)
+        self.assertEqual(b.parse_reset("hit your limit - resets 3:30am", now), want)
+        fall = datetime(2026, 11, 1, 4, 30, tzinfo=timezone.utc)  # 00:30 EDT; the clocks go back at 02:00
+        self.assertEqual(b.parse_reset("resets 3:30am", fall), datetime(2026, 11, 1, 8, 30, tzinfo=timezone.utc))
 
     def test_a_target_that_hit_its_limit_is_blocked_until_the_reset_over_a_good_reading(self):
         self.assertEqual(b.judge("codex:personal", self.room, LNOW)[0], "ok")

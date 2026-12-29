@@ -61,6 +61,16 @@ class Store(unittest.TestCase):
         self.assertEqual(self.run_cli("remove", T).returncode, 0)
         self.assertEqual(r.load(), [])
 
+    def test_a_banked_reset_that_is_used_lifts_the_limit_a_run_was_told_of(self):
+        now = datetime.now(timezone.utc)
+        for t in (T, "codex:personal"):
+            b.record_limit_hit(t, "try again at %s" % (now + timedelta(hours=3)).astimezone().strftime("%b %d, %Y %I:%M %p"), now)
+        self.assertIsNotNone(b.limit_hit(T, now))
+        r.save([entry("weekly", 2, now + timedelta(days=2))])
+        self.assertEqual(r.main(["used", T, "weekly"]), 0)
+        self.assertIsNone(b.limit_hit(T, now), "the click lifted it")
+        self.assertIsNotNone(b.limit_hit("codex:personal", now), "another target's limit stands")
+
     def test_set_replaces_the_count_and_zero_removes(self):
         self.assertEqual(self.run_cli("set", T, "full", "3", LATER + "Z").returncode, 0)
         self.assertEqual([(e["kind"], e["count"]) for e in r.load()], [("full", 3)])

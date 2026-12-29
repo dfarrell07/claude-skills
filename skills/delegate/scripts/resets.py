@@ -374,6 +374,9 @@ def main(argv):
         if cmd == "used" and not done:
             sys.exit(f"delegate resets: no unexpired {rest[0]} {rest[1]} reset declared")
         save(left)
+        if cmd == "used":  # the owner's click lifts the limit a run was told of; a run that still fails records it again
+            import budget
+            budget.clear_limit_hits([rest[0]])
         print("ok")
         return 0
     if cmd == "advice":
