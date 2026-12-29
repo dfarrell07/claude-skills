@@ -282,6 +282,13 @@ class CandidatesTest(unittest.TestCase):
         self.assertNotIn('- none', digest.split('## Jira')[0])
         self.assertIn('- GitHub unavailable; not searched', digest)
 
+    def test_the_coverage_line_names_the_gitlab_read_too(self):
+        data = capture()
+        data['gitlab'] = {'metadata': {'status': 'partial'}, 'items': []}
+        self.assertIn(', GitLab partial', candidates(data).split('## Coverage')[1].splitlines()[1])
+        data['gitlab'] = {}
+        self.assertIn(', GitLab unknown', candidates(data).split('## Coverage')[1].splitlines()[1])
+
     def test_empty_sections_of_a_partly_read_source_name_the_gap(self):
         data = capture()
         data['metadata'].update(github_status='partial', local_status='partial')

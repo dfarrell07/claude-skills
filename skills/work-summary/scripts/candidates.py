@@ -641,8 +641,10 @@ class Digest:
     def coverage(self):
         metadata = self.metadata
         jira = self.data.get('jira', {}).get('metadata', {})
+        gitlab = self.data.get('gitlab', {}).get('metadata', {})
         lines = ['## Coverage', f"- sources: GitHub {metadata.get('github_status', 'unknown')}, "
-                                f"local Git {metadata.get('local_status', 'unknown')}, Jira {jira.get('status', 'unknown')}"]
+                                f"local Git {metadata.get('local_status', 'unknown')}, Jira {jira.get('status', 'unknown')}, "
+                                f"GitLab {gitlab.get('status', 'unknown')}"]
         templates = Counter(re.sub(r'\S*[/#]\S*|\S+:\S+|\b[0-9a-f]{12,}\b|\d+', '…', warning)
                             for warning in metadata.get('warnings', []))
         lines += [f'- {count} × {text(template, 160)}' for template, count in templates.most_common(8)]
