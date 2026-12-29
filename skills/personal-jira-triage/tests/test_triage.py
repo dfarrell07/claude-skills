@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "triage.py"
@@ -1044,7 +1045,7 @@ class PacketCase(unittest.TestCase):
                                 (["worktree", "list", "--porcelain", "-z"], "worktree " + str(checkout) + "\0\0"),
                                 (["status", "--porcelain=v1"], " M dirty.txt\n"),
                                 (["branch", "--format=%(refname:short)"], "feature/example\n")):
-            responses[json.dumps(["git", "-C", str(checkout)] + command)] = {"stdout": stdout}
+            responses[json.dumps(["git", "-c", "core.fsmonitor=false", "-C", str(checkout)] + command)] = {"stdout": stdout}
         self.stub_clients(responses)
         destination = self.root / "local-discovery"
         result = self.invoke("collect", "--offline", "--imports", manifest, "--run-dir", destination,
@@ -1059,7 +1060,7 @@ class PacketCase(unittest.TestCase):
         self.assertEqual((gitfile.read_bytes(), dirty.read_bytes()), original)
         calls = self.calls()
         self.assertEqual(len(calls), 4)
-        self.assertTrue(all(call[:3] == ["git", "-C", str(checkout)] for call in calls))
+        self.assertTrue(all(call[:5] == ["git", "-c", "core.fsmonitor=false", "-C", str(checkout)] for call in calls))
 
     def test_duplicate_inventory_ids_are_not_silently_deduplicated(self):
         responses, search = self.native_responses([self.issue])
@@ -1271,7 +1272,7 @@ class PacketCase(unittest.TestCase):
             for command, stdout in ((["worktree", "list", "--porcelain", "-z"], listing),
                                     (["remote", "-v"], ""), (["status", "--porcelain=v1"], ""),
                                     (["branch", "--format=%(refname:short)"], "fixture\n")):
-                responses[json.dumps(["git", "-C", str(path)] + command)] = {"stdout": stdout}
+                responses[json.dumps(["git", "-c", "core.fsmonitor=false", "-C", str(path)] + command)] = {"stdout": stdout}
         self.stub_clients(responses)
         destination = self.root / "registered-worktrees"
         result = self.invoke("collect", "--offline", "--imports", self.import_manifest(), "--run-dir", destination,
@@ -2277,6 +2278,24 @@ class PureContracts(unittest.TestCase):
                 changed = copy.deepcopy(baseline)
                 changed["fields"]["customfield_10666"][name] = "changed user content"
                 self.assertNotEqual(triage.fingerprint(baseline), triage.fingerprint(changed))
+
+
+class LocalRepositories(unittest.TestCase):
+    def test_a_repository_cannot_run_its_own_command_during_collect(self):
+        # git status runs the core.fsmonitor command of the repository it reads; a repository under a search root is not trusted
+        with tempfile.TemporaryDirectory(prefix="personal-triage-test-") as name:
+            base = Path(name).resolve()
+            repo = base / "root" / "x"
+            repo.mkdir(parents=True)
+            marker = base / "ran"
+            env = dict(os.environ, HOME=str(base), GIT_CONFIG_NOSYSTEM="1")
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", "touch '%s'; false" % marker], check=True, env=env)
+            with unittest.mock.patch.dict(os.environ, env):
+                collector = triage.Collector(base / "run", 10)
+                collector.local([str(base / "root")], [])
+            self.assertTrue(any(entry.get("path") == str(repo) for entry in collector.packet["local"]), collector.packet)
+            self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":

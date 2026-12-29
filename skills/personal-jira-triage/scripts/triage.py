@@ -807,7 +807,8 @@ class Collector:
                     continue
                 seen.add(path)
                 def git(*args):
-                    return self.command('git', '-C', str(path), *args).decode('utf-8-sig')
+                    # core.fsmonitor in a repository's own config would otherwise run its command during status
+                    return self.command('git', '-c', 'core.fsmonitor=false', '-C', str(path), *args).decode('utf-8-sig')
                 try:
                     worktrees = git('worktree', 'list', '--porcelain', '-z')
                     for entry in worktrees.split('\0\0'):
