@@ -77,6 +77,16 @@ class JiraScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("WARNING: This issue has security labels", result.stderr)
 
+    def test_view_warns_for_a_security_label_in_any_case(self):
+        # labels = Security finds these too: JQL ignores the case of a label
+        for labels in (["security"], ["SECURITY-review"], ["docs", "security-tracking"]):
+            with self.subTest(labels=labels):
+                result = self.run_script("view", "EXAMPLE-1", reply=issue(labels))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("WARNING: This issue has security labels", result.stderr)
+        result = self.run_script("view", "EXAMPLE-1", reply=issue(["cve-2026-0001"]))
+        self.assertIn("WARNING: Unresolved CVE", result.stderr)
+
     def test_view_warns_for_a_security_level_without_labels(self):
         result = self.run_script("view", "EXAMPLE-1", reply=issue([], security={"id": "1", "name": "Example Staff"}))
         self.assertEqual(result.returncode, 0, result.stderr)

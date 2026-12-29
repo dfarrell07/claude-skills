@@ -50,8 +50,8 @@ cmd_view() {
   # A reply without a labels array cannot show the issue is clear: treat it as unchecked.
   labels=$(printf '%s\n' "$output" | jq -r '
     if (.fields.labels | type) != "array" then "unknown"
-    elif ([.fields.labels[]? | select(test("^CVE-"))] | length > 0) and .fields.resolution == null then "cve"
-    elif ([.fields.labels[]? | select(test("^Security"))] | length > 0) or .fields.security != null then "security"
+    elif ([.fields.labels[]? | select(test("^CVE-"; "i"))] | length > 0) and .fields.resolution == null then "cve"
+    elif ([.fields.labels[]? | select(test("^security"; "i"))] | length > 0) or .fields.security != null then "security"
     else "none" end' 2> /dev/null) || labels=unknown
   case "$labels" in
     cve)
