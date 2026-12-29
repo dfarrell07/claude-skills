@@ -211,9 +211,11 @@ def one(e, pools, now):
     if week is None:
         return out("wait", "no weekly reading")
     first, after = week_deficits(week, e["expires"], now)
-    if left_h <= RESET_LAST_H and week.left < 100 and not (week.reset and hours(week.reset - now) < RESET_MIN_GAIN_H):
+    if left_h <= RESET_LAST_H and week.left < 100 and not (week.reset and week.reset <= e["expires"]):  # (else it resets anyway)
+        # what the windows can spend before the week resets on its own is all a click can add
+        worth = min(100 - week.left, hours(week.reset - now) / 5 * RESET_WINDOW_WEEK) if week.reset else 100 - week.left
         return out("click", f"last chance, it expires in {left_h:.1f}h: click a weekly reset now (week {week.left:.0f}% left)",
-                   100 - week.left)
+                   worth)
     if first <= 0 and after > 0:
         return out("wait", f"the week's {week.left:.0f}% covers the windows until it resets; a click is for after that")
     if first <= 0:
