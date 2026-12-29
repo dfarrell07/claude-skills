@@ -154,6 +154,10 @@ run DELEGATE_WEB=off DELEGATE_GUARD="$tmp/guard" -- claude:personal
 log=$STUB_LOG.claude
 check "claude in place, fenced: no web tools" "$log" '^Read,Grep,Glob,Bash$' 'WebSearch,|,WebFetch'
 check "claude in place, fenced: the guard's hooks" "$log" 'guard-hook'
+check "claude in place, web off: allowed tools without web tools" "$log" '^Read Grep Glob  Bash\(.*/rgs:\*\) Bash\(ls:\*\)$'
+# webtools is empty with --web off, and macOS's bash 3.2 stops on the empty array's expansion under set -u unless it has a default
+grep -n 'webtools\[' "$root/skills/delegate/scripts/delegate.sh" >"$tmp/webtools-uses"
+check "webtools is only expanded with a default (bash 3.2)" "$tmp/webtools-uses" 'webtools\[\*\]-\}' '\{webtools\[[*@]\]\}'
 tr '\n' '|' <"$log" >"$log.flat"
 check "claude in place, fenced: no user settings (their allow rules)" "$log.flat" '--setting-sources\|\|'
 run DELEGATE_SNAPSHOT="$repo" DELEGATE_WEB=off -- codex:work

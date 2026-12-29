@@ -498,7 +498,7 @@ $prompt"
       tools="Read,Grep,Glob,Bash,WebFetch,WebSearch"
       [[ $web != off ]] || tools="Read,Grep,Glob,Bash"
       opts+=(--tools "$tools" --permission-mode dontAsk
-             --allowedTools "Read Grep Glob ${webtools[*]} Bash($here/rgs:*) Bash(ls:*)")
+             --allowedTools "Read Grep Glob ${webtools[*]-} Bash($here/rgs:*) Bash(ls:*)")
       [[ -z ${webdeny[*]-} ]] || opts+=(--disallowedTools "${webdeny[@]}")
       # fenced: none of the user's settings, whose allow rules could widen the shell; the guard's in their place
       if [[ -n $fenced ]]; then opts+=(--setting-sources ""); [[ -z $fence ]] || opts+=(--settings "$fence"); fi
