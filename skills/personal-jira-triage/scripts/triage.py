@@ -432,10 +432,11 @@ class Collector:
         try:
             env = dict(os.environ, GIT_OPTIONAL_LOCKS='0')
             # In the environment, not as -c: a key holding an '=' (a filter named a=b) would be split at it there.
-            first = int(env['GIT_CONFIG_COUNT']) if env.get('GIT_CONFIG_COUNT', '').isdigit() else 0
-            for number, (key, value) in enumerate(config, first):
-                env['GIT_CONFIG_KEY_%d' % number], env['GIT_CONFIG_VALUE_%d' % number] = key, value
-            env['GIT_CONFIG_COUNT'] = str(first + len(config))
+            if config:
+                first = int(env['GIT_CONFIG_COUNT']) if env.get('GIT_CONFIG_COUNT', '').isdigit() else 0
+                for number, (key, value) in enumerate(config, first):
+                    env['GIT_CONFIG_KEY_%d' % number], env['GIT_CONFIG_VALUE_%d' % number] = key, value
+                env['GIT_CONFIG_COUNT'] = str(first + len(config))
             r = subprocess.run(argv, capture_output=True, timeout=self.timeout, check=False, env=env)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ValueError(type(e).__name__ + ': native read unavailable') from e
@@ -817,12 +818,16 @@ class Collector:
                     return self.command('git', '-c', 'core.fsmonitor=false', '-C', str(path), *args, config=drivers).decode('utf-8-sig')
                 drivers = []
                 try:
-                    named = self.command('git', '-c', 'core.fsmonitor=false', '-C', str(path), 'config', '--name-only', '--get-regexp', r'^filter\.')
-                    for key in sorted(set(re.findall(r'^filter\.(.+)\.(?:clean|smudge|process|required)$', named.decode('utf-8-sig'), re.M))):
+                    # All key names (--list always exits 0 for a readable repository): a failure must not read as "no filter"
+                    named = self.command('git', '-c', 'core.fsmonitor=false', '-C', str(path), 'config', '--name-only', '--list')
+                    # surrogateescape: a filter name that is not UTF-8 reaches git again byte for byte
+                    for key in sorted(set(re.findall(r'^filter\.(.+)\.(?:clean|smudge|process|required)$',
+                                                     named.decode('utf-8', 'surrogateescape').lstrip('\ufeff'), re.M))):
                         drivers += [('filter.%s.clean' % key, ''), ('filter.%s.smudge' % key, ''),
                                     ('filter.%s.process' % key, ''), ('filter.%s.required' % key, 'false')]
-                except ValueError:
-                    pass  # exit 1: the repository defines no filter
+                except ValueError as e:
+                    self.gap('local:' + str(path), 'repository config unreadable, so its git state was not read: ' + str(e))
+                    continue
                 try:
                     worktrees = git('worktree', 'list', '--porcelain', '-z')
                     for entry in worktrees.split('\0\0'):

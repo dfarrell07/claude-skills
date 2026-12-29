@@ -16,8 +16,9 @@ Earlier approval remains scoped to its exact issues and operations, and does not
 `git worktree list`, `remote -v`, `status` and `branch` under each `--root` and registered worktree, and Markdown under each
 `--plan-root`. The helper writes only its private run directory (packet, raw captures); you save `summary.md` there.
 These git reads run with the repository's own `core.fsmonitor` and `filter.*` commands switched off and submodules ignored, so
-a repository you did not write cannot run code; a file with a content filter (such as Git LFS) whose timestamp changed can
-show as modified in `dirty` when it is not, so treat `dirty` as a lead.
+a repository you did not write cannot run code (git 2.31 or newer; a repository whose config cannot be read is skipped with a
+gap). A file with a content filter (such as Git LFS) whose timestamp changed can show as modified in `dirty` when it is not,
+so treat `dirty` as a lead.
 With `acli`/`gh` alone, `collect` exits 2 and ownership stays provisional; that is expected, so continue with the packet named
 by the `packet_dir` summary it prints on stdout. Any other nonzero exit (1, or 2 without that summary, as argument errors give)
 means collection failed: stop and report its stderr. A fully verified run needs a connector `/myself` import (see the evidence
