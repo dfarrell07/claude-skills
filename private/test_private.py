@@ -1215,5 +1215,18 @@ class RealRecipients(unittest.TestCase):
         self.assertEqual(private.fingerprint(keys), '3ccf-550f-6c50-72bd')
 
 
+@unittest.skipUnless(shutil.which('make'), 'make is not installed')
+class MakeTargets(unittest.TestCase):
+    def test_a_value_with_a_space_or_a_semicolon_reaches_the_tool_as_one_argument(self):
+        # The recipe once pasted NAME, DIR and IDENTITY into the shell line as they were
+        result = subprocess.run(['make', '-n', '--no-print-directory', 'private-sync', 'NAME=demo', "DIR=/tmp/a b;touch pwn", "IDENTITY=/tmp/it's key"],
+                                cwd=HERE.parent, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line = ' '.join(result.stdout.replace('\\\n', ' ').split())
+        self.assertIn("private.py sync 'demo' '/tmp/a b;touch pwn' -i '/tmp/it'\\''s key'", line)
+        bare = subprocess.run(['make', '-n', '--no-print-directory', 'private-status'], cwd=HERE.parent, capture_output=True, text=True)
+        self.assertEqual(' '.join(bare.stdout.replace('\\\n', ' ').split()), 'python3 -I private/private.py status')
+
+
 if __name__ == '__main__':
     unittest.main()
