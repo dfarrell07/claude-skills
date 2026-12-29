@@ -1558,6 +1558,14 @@ class Pick(unittest.TestCase):
                 self.assertEqual(sum(1 for t in got if t in cli.METERED_TARGETS), cli.METERED_MAX, got)
                 self.assertTrue(any("org-billed" in n for n in notes), notes)
 
+    def test_a_capped_panel_is_filled_with_a_repeat_that_is_not_org_billed(self):
+        self.as_caller("other")
+        self.readings([row("claude:work", "metered", None), row("codex:work", "metered", None), row("agy:personal", "ok", 1.0)])
+        got, notes = cli.pick("open", 5, NOW, last=("claude:work",))
+        self.assertEqual(sum(1 for t in got if t in cli.METERED_TARGETS), cli.METERED_MAX, got)
+        self.assertEqual(len(got), 5, got)
+        self.assertEqual(sum("org-billed" in n for n in notes), 1, notes)
+
     def test_work_group_routes_to_metered_targets(self):
         self.as_caller("other")
         self.readings([row("codex:work", "metered", None), row("claude:work", "metered", None)])

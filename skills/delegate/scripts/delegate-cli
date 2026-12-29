@@ -762,14 +762,19 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
         notes += [n for n in more if n not in notes and not n.startswith("fewer model families")]
         if len(picked) >= want:
             break
-    picked += repeats[:max(want - len(picked), 0)]
+    capped = f"at most {METERED_MAX} org-billed (metered) runs per call"
     kept = []  # every tier counted only its own org-billed runs: the whole call takes METERED_MAX of them at most
     for t in picked:
         if t not in METERED_TARGETS or sum(1 for k in kept if k in METERED_TARGETS) < METERED_MAX:
             kept.append(t)
-    if len(kept) < len(picked):
-        notes.append(f"at most {METERED_MAX} org-billed (metered) runs per call")
+    if len(kept) < len(picked) and capped not in notes:
+        notes.append(capped)
     picked = kept
+    for t in repeats:  # a repeat of an own account fills what is left, an org-billed one only within the cap
+        if len(picked) >= want:
+            break
+        if t not in METERED_TARGETS or sum(1 for k in picked if k in METERED_TARGETS) < METERED_MAX:
+            picked.append(t)
     if diverse and len({b.TARGETS[t].family for t in picked}) < min(want, 3):
         notes.append("fewer model families have room than asked for")
     return picked, notes
