@@ -13,8 +13,9 @@ delegate limits reset NAME         back to the default
 A value is taken from the first of: the environment (`DELEGATE_LIMIT_<NAME>=value`, for one process tree such as a
 scheduled job), the file `~/.config/delegate/limits.json` (`$DELEGATE_LIMITS_FILE` moves it; a JSON object of
 `{"NAME": value}`), the default. A value of the wrong type or outside its range is ignored with a line on stderr, and
-the next source stands. Knobs are read when a command starts: a change reaches the next run, not one already going. Not
-available inside a delegated run (`set` and `reset` refuse there).
+the next source stands; a file that is not valid JSON is ignored whole, with one such line. Knobs are read when a
+command starts: a change reaches the next run, not one already going. Not available inside a delegated run (`set` and
+`reset` refuse there).
 
 The ranges keep what was agreed with the owner of another person's account: the share of each 5h window kept for them
 cannot go below 5%, the lapse window cannot exceed 36
