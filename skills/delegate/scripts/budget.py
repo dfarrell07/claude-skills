@@ -1036,8 +1036,19 @@ def clear_limit_hits(targets):
 MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_abbr) if m}
 RESET_AT = re.compile(r"try again at (?:(\w{3})\w* (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) )?(\d{1,2}):(\d\d) ?([AP]M)", re.I)  # codex
 RESET_IN = re.compile(r"resets? in (?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?![\w])", re.I)  # agy
-RESET_CLOCK = re.compile(r"resets? (?:at )?(\d{1,2})(?::(\d\d))? ?([ap]m)(?: \(([\w/+-]+)\))?", re.I)  # claude
+RESET_CLOCK = re.compile(r"resets? (?:at )?(?:([a-z]{3})[a-z]* (\d{1,2}), )?(\d{1,2})(?::(\d\d))? ?([ap]m)(?: \(([\w/+-]+)\))?",
+                         re.I)  # claude: "resets 3pm", "resets Jan 2, 3pm (America/New_York)"
 RESET_EPOCH = re.compile(r"limit reached\|(\d{9,11})")  # claude, older
+
+
+def next_clock(now, hour, minute, zone=None):
+    """The next time the wall clock in `zone` (default: the machine's own) shows hour:minute, as aware UTC. Wall-clock
+    arithmetic: a DST change before then moves the UTC time, which a fixed-offset astimezone() would not."""
+    here = now.astimezone(zone) if zone else now.astimezone().replace(tzinfo=None)
+    end = here.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if end <= here:
+        end += timedelta(days=1)
+    return end.astimezone(timezone.utc)  # a naive time is read as the machine's local time
 
 
 def parse_reset(text, now):
@@ -1053,26 +1064,34 @@ def parse_reset(text, now):
             if m.group(1):
                 mon = MONTHS.get(m.group(1).lower())
                 return datetime(int(m.group(3)), mon, int(m.group(2)), hour, int(m.group(5))).astimezone(timezone.utc) if mon else None
-            here = now.astimezone()
-            end = here.replace(hour=hour, minute=int(m.group(5)), second=0, microsecond=0)
-            return (end if end > here else end + timedelta(days=1)).astimezone(timezone.utc)
+            return next_clock(now, hour, int(m.group(5)))
         except ValueError:
             return None
     if (m := RESET_IN.search(text)) and any(m.groups()):
         d, h, mi, s = (int(x or 0) for x in m.groups())
         return now + timedelta(days=d, hours=h, minutes=mi, seconds=s)
     if m := RESET_CLOCK.search(text):
-        if not 1 <= int(m.group(1)) <= 12 or int(m.group(2) or 0) > 59:
+        if not 1 <= int(m.group(3)) <= 12 or int(m.group(4) or 0) > 59:
             return None
-        hour = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "pm" else 0)
+        hour = int(m.group(3)) % 12 + (12 if m.group(5).lower() == "pm" else 0)
         try:
             from zoneinfo import ZoneInfo
-            zone = ZoneInfo(m.group(4)) if m.group(4) else None
+            zone = ZoneInfo(m.group(6)) if m.group(6) else None
         except Exception:
             zone = None
-        here = now.astimezone(zone) if zone else now.astimezone()
-        end = here.replace(hour=hour, minute=int(m.group(2) or 0), second=0, microsecond=0)
-        return (end if end > here else end + timedelta(days=1)).astimezone(timezone.utc)
+        if m.group(1):  # a dated form: that day's clock time, this year or the next
+            mon = MONTHS.get(m.group(1).lower())
+            if not mon:
+                return None
+            try:
+                here = now.astimezone(zone) if zone else now.astimezone().replace(tzinfo=None)
+                end = here.replace(month=mon, day=int(m.group(2)), hour=hour, minute=int(m.group(4) or 0), second=0, microsecond=0)
+                if end <= here:
+                    end = end.replace(year=end.year + 1)
+            except ValueError:
+                return None
+            return end.astimezone(timezone.utc)
+        return next_clock(now, hour, int(m.group(4) or 0), zone)
     return None
 
 
