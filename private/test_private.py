@@ -1224,6 +1224,10 @@ class MakeTargets(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         line = ' '.join(result.stdout.replace('\\\n', ' ').split())
         self.assertIn("private.py sync 'demo' '/tmp/a b;touch pwn' -i '/tmp/it'\\''s key'", line)
+        # make must not expand a $ of its own in a value
+        dollar = subprocess.run(['make', '-n', '--no-print-directory', 'private-sync', 'NAME=demo', 'DIR=a$b $(shell echo X)'],
+                                cwd=HERE.parent, capture_output=True, text=True)
+        self.assertIn("'a$b $(shell echo X)'", ' '.join(dollar.stdout.replace('\\\n', ' ').split()), dollar.stderr)
         bare = subprocess.run(['make', '-n', '--no-print-directory', 'private-status'], cwd=HERE.parent, capture_output=True, text=True)
         self.assertEqual(' '.join(bare.stdout.replace('\\\n', ' ').split()), 'python3 -I private/private.py status')
 

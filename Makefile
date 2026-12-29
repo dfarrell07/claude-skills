@@ -114,7 +114,7 @@ hooks-test:
 # private/README.md. Variables count only on the command line, never from the environment.
 PRIVATE := sync status seal open verify rekey squash check
 .PHONY: $(addprefix private-,$(PRIVATE))
-cli = $(if $(filter command line,$(origin $(1))),$($(1)))
+cli = $(if $(filter command line,$(origin $(1))),$(value $(1)))
 quote = '$(subst ','\'',$(1))'
 arg = $(if $(call cli,$(1)),$(call quote,$(call cli,$(1))))
 $(addprefix private-,$(PRIVATE)): private-%:

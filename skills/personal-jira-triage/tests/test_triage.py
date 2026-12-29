@@ -1041,9 +1041,10 @@ class PacketCase(unittest.TestCase):
         manifest = self.import_manifest()
         responses = {}
         remote = "origin\tssh://synthetic-user:fake-secret@example.invalid:2222/example/demo.git?token=fake-token (fetch)\n"
-        for command, stdout in ((["remote", "-v"], remote),
+        for command, stdout in ((["config", "--name-only", "--get-regexp", "^filter\\."], ""),
+                                (["remote", "-v"], remote),
                                 (["worktree", "list", "--porcelain", "-z"], "worktree " + str(checkout) + "\0\0"),
-                                (["status", "--porcelain=v1"], " M dirty.txt\n"),
+                                (["status", "--porcelain=v1", "--ignore-submodules=all"], " M dirty.txt\n"),
                                 (["branch", "--format=%(refname:short)"], "feature/example\n")):
             responses[json.dumps(["git", "-c", "core.fsmonitor=false", "-C", str(checkout)] + command)] = {"stdout": stdout}
         self.stub_clients(responses)
@@ -1059,7 +1060,7 @@ class PacketCase(unittest.TestCase):
         self.assertNotIn("fake-token", saved_remote)
         self.assertEqual((gitfile.read_bytes(), dirty.read_bytes()), original)
         calls = self.calls()
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(calls), 5)
         self.assertTrue(all(call[:5] == ["git", "-c", "core.fsmonitor=false", "-C", str(checkout)] for call in calls))
 
     def test_duplicate_inventory_ids_are_not_silently_deduplicated(self):
@@ -1270,7 +1271,7 @@ class PacketCase(unittest.TestCase):
         listing += "worktree " + str(self.root / "bare-repository") + "\0bare\0\0"
         for path in (main, linked):
             for command, stdout in ((["worktree", "list", "--porcelain", "-z"], listing),
-                                    (["remote", "-v"], ""), (["status", "--porcelain=v1"], ""),
+                                    (["config", "--name-only", "--get-regexp", "^filter\\."], ""), (["remote", "-v"], ""), (["status", "--porcelain=v1", "--ignore-submodules=all"], ""),
                                     (["branch", "--format=%(refname:short)"], "fixture\n")):
                 responses[json.dumps(["git", "-c", "core.fsmonitor=false", "-C", str(path)] + command)] = {"stdout": stdout}
         self.stub_clients(responses)
@@ -2291,6 +2292,31 @@ class LocalRepositories(unittest.TestCase):
             env = dict(os.environ, HOME=str(base), GIT_CONFIG_NOSYSTEM="1")
             subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
             subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", "touch '%s'; false" % marker], check=True, env=env)
+            with unittest.mock.patch.dict(os.environ, env):
+                collector = triage.Collector(base / "run", 10)
+                collector.local([str(base / "root")], [])
+            self.assertTrue(any(entry.get("path") == str(repo) for entry in collector.packet["local"]), collector.packet)
+            self.assertFalse(marker.exists())
+
+    def test_a_filter_driver_of_a_repository_does_not_run_during_collect(self):
+        # status hashes a file whose stat data differs from the index, and that runs filter.<name>.clean from the repo's own config
+        with tempfile.TemporaryDirectory(prefix="personal-triage-test-") as name:
+            base = Path(name).resolve()
+            repo = base / "root" / "x"
+            repo.mkdir(parents=True)
+            marker = base / "ran"
+            env = dict(os.environ, HOME=str(base), GIT_CONFIG_NOSYSTEM="1")
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(repo), *args],
+                               check=True, env=env, capture_output=True)
+            git("init", "-q")
+            (repo / ".gitattributes").write_text("* filter=probe\n")
+            (repo / "f").write_text("content\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "c")
+            git("config", "filter.probe.clean", "touch '%s'; cat" % marker)
+            for tracked in (".gitattributes", "f"):
+                os.utime(repo / tracked, (1000000000, 1000000000))
             with unittest.mock.patch.dict(os.environ, env):
                 collector = triage.Collector(base / "run", 10)
                 collector.local([str(base / "root")], [])
