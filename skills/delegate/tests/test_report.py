@@ -78,6 +78,16 @@ class Report(unittest.TestCase):
         self.assertIn("1 steered, 1 refused", text)
         self.assertIn("compactions: 1", text)
 
+    def test_a_hook_whose_output_is_not_an_object_is_neither_steered_nor_refused(self):
+        proj = os.path.join(self.home, "projects", "-src-app")
+        with open(os.path.join(proj, "s4.jsonl"), "w") as f:
+            for out in ("null", "[]", '"x"', '{"hookSpecificOutput": "x"}', '{"hookSpecificOutput": []}'):
+                e = hook(30, {})
+                e["attachment"]["stdout"] = out
+                f.write(json.dumps(e) + "\n")
+        s = report.collect(self.home, NOW - timedelta(days=1))
+        self.assertEqual((s["steered"], s["refused"]), (1, 1), "the report still comes out, and counts the same")
+
     def test_a_message_written_as_several_records_counts_once(self):
         def part(content):  # Claude Code writes a record per content block, each with the whole message's usage
             e = turn(30, "claude-opus-5-5", 90_000, content=[content])

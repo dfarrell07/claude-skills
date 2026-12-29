@@ -146,6 +146,15 @@ class Assess(unittest.TestCase):
             self.assertIn("no reset time", why)
         # a later reset is the pool that frees up last; an unknown one outlasts it
         self.assertIn("no reset time", b.assess([week(0, 2 * H), b.Pool("other", 0, b.WEEK, None)], NOW)[2])
+    def test_a_nearly_spent_5h_pool_with_no_reset_time_is_held_to_the_floor(self):
+        for left, want in ((2, "blocked"), (15, "hold"), (60, "ok")):
+            verdict, r, why = b.assess([week(90, b.WEEK), b.Pool("5h", left, b.H5, None)], NOW)
+            self.assertEqual(verdict, want, left)
+            if left < 60:
+                self.assertIn("no reset time", why)
+        # a week with nothing known about it is still not paced (its time to go is unknown)
+        self.assertEqual(b.assess([b.Pool("5h", 80, b.H5, NOW + 3 * H), b.Pool("week", 40, b.WEEK, None)], NOW)[0], "ok")
+
     def test_the_anchor_line_says_when_the_week_could_not_be_read(self):
         with mock.patch.object(b, "readings", return_value={b.ANCHOR: ("error: no reply", None)}), \
                 mock.patch.object(b, "load_cache", return_value={}):
@@ -1847,6 +1856,10 @@ class LimitHit(unittest.TestCase):
         second = datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc)  # 01:30 EST, the second time the 1 o'clock hour comes
         self.assertEqual(b.parse_reset("resets 1:45am", second), datetime(2026, 11, 1, 6, 45, tzinfo=timezone.utc), "not 45 min ago")
         self.assertEqual(b.parse_reset("resets Jan 2, 3pm", LNOW), datetime(2027, 1, 2, 20, 0, tzinfo=timezone.utc), "dated, no zone")
+        first = datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)  # 01:30 EDT, the first time the 1 o'clock hour comes
+        want = datetime(2026, 11, 1, 6, 15, tzinfo=timezone.utc)  # 1:15 is next in 45 minutes (EST), not tomorrow
+        self.assertEqual(b.parse_reset("resets 1:15am", first), want)
+        self.assertEqual(b.parse_reset("resets 1:15am (America/New_York)", first), want)
 
     def test_a_target_that_hit_its_limit_is_blocked_until_the_reset_over_a_good_reading(self):
         self.assertEqual(b.judge("codex:personal", self.room, LNOW)[0], "ok")

@@ -66,6 +66,8 @@ class Ranking(Base):
         self.assertEqual(m.agy_claude_ids(text), ["claude-opus-6", "claude-opus-5-5", "claude-sonnet-5-5",
                                                    "claude-haiku-5-5"])
         self.assertEqual(m.agy_claude_ids("gemini-4-neon-high\tx\n"), [])
+        self.assertEqual(m.agy_claude_ids("claude-opus-5\tx\nclaude-opus-5-1\tx\nclaude-opus-4-9\tx\n"),
+                         ["claude-opus-5-1", "claude-opus-5", "claude-opus-4-9"], "5-1 is newer than 5")
 
     def test_codex_follows_the_accounts_priority(self):
         self.assertEqual(m.candidates("codex:work", (), T), ["gpt-7-sol", "gpt-6.2-sol"])

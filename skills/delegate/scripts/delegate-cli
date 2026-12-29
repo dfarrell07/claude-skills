@@ -684,7 +684,8 @@ def owner_ok(target, now):
     """Another person's account, read afresh and judged by its owner-first rule (budget.judge)."""
     if b.TARGETS[target].shared:
         return shared_ok(target, now, b.SHARED_RUN_REUSE)  # just before the run: the pick's read, if seconds old, stands
-    (row,) = b.rows([target], now, refresh=True)
+    held = ((b.load_cache().get(target) or {}).get("hold_until") or 0) > now.timestamp()  # a run found it signed out: only
+    (row,) = b.rows([target], now, refresh=not held)  # the owner's --fresh clears that, not the next run's own check
     return row["verdict"] == "ok", row["why"] or row["verdict"]
 
 

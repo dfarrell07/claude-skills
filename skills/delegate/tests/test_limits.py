@@ -147,7 +147,12 @@ class Cli(unittest.TestCase):
     def test_a_corrupt_file_leaves_the_defaults(self):
         with open(self.file, "w") as f:
             f.write("{not json")
-        self.assertEqual(self.run_cli("get", "LAPSE_SLOTS").stdout.strip(), "3")
+        p = self.run_cli("get", "LAPSE_SLOTS")
+        self.assertEqual(p.stdout.strip(), "3")
+        self.assertIn(f"ignoring {self.file}", p.stderr, "a lowered cap going back to its default is not silent")
+        with open(self.file, "w") as f:
+            f.write('{"LAPSE_SLOTS": 5}')
+        self.assertEqual(self.run_cli("get", "LAPSE_SLOTS").stderr, "", "a good file says nothing")
 
 
 class Documented(unittest.TestCase):

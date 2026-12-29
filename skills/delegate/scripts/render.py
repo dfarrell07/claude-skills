@@ -189,11 +189,14 @@ def summary(x, now, pools=None):
     if why.startswith("anchor reserve: no week reading"):
         return ("Held back: this is the account your sessions run on and its week could not be read, so delegate does "
                 "not spend it until a reading succeeds.")
-    m = re.match(r"^(week's allowance|budget) (\d+)% used(?: \((.*?)\))? as of (\d\d-\d\d), resets in (.+?) "
+    m = re.match(r"^(week's allowance|budget) (\d+)% used(?: \((.*?)\))?(?:, plus (\d+) delegated runs? since(?: \(about ([^)]*) counted\))?)?"
+                 r" as of (\d\d-\d\d), resets in (.+?) "
                  r"\((?:recorded figure|read by [^,)]+)(?:, (\d+)d old: .*)?\)(?:: (.*))?$", why)
     if m:
-        what, used, money, day, t, old, tail = m.groups()
-        base = (f"its {what} was {used}% used{f' ({money})' if money else ''} as of {day} and resets in {t}"
+        what, used, money, runs, runs_cost, day, t, old, tail = m.groups()
+        base = (f"its {what} was {used}% used{f' ({money})' if money else ''}"
+                + (f", plus {runs} delegated runs since{f' (about {runs_cost})' if runs_cost else ''}," if runs else "")
+                + f" as of {day} and resets in {t}"
                 + (f"; that figure is {old} days old" if old else ""))
         end = {"behind pace": "delegate rests it until its use falls back in line with an even spend",
                "under-used, use it": "it is under-used, so delegate uses it before it lapses",

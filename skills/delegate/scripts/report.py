@@ -122,7 +122,9 @@ def collect(home, since):
                     and hook.get("type") == "hook_success" and str(hook.get("hookName", "")).split(":")[-1] in ("Agent", "Task"):
                 try:
                     out = json.loads(hook.get("stdout") or "{}").get("hookSpecificOutput") or {}
-                except ValueError:
+                except (ValueError, AttributeError):  # not JSON, or JSON that is not an object
+                    out = {}
+                if not isinstance(out, dict):
                     out = {}
                 if out.get("permissionDecision") == "deny" and REFUSED in str(out.get("permissionDecisionReason")):
                     s["refused"] += 1
