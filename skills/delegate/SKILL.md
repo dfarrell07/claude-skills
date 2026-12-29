@@ -77,7 +77,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   that is logged out or not set up here is never picked, and a run that finds one logged out marks it so (for 6 hours,
   or 30 minutes when the CLI said only 401, 403, unauthorized or unauthenticated, and not that the login is gone;
   the hold covers every target sharing that login, such as agy and agy-claude; `budget --fresh` clears it). A run
-  whose account hits its limit voids that reading, and a lone picked read-only run that hit its limit, found
+  whose account hits its limit voids that reading, and when the CLI's own error line says when the limit resets (a clock
+  time, a date or "resets in 4h"; never words in a child's answer) that target is out of every pick and panel, and
+  shown so by `tk`, until then, whatever its usage feed says (`budget --fresh` clears it); a lone picked read-only run that hit its limit, found
   the shared account busy or its owner back, could not sign in, or found its CLI not installed then moves once to the next
   candidate (`delegate wait` shows `(after <target> quota)`, `busy`, `not started`, `logged out` or `not installed`; with no other candidate
   for open content it ends `(no other usable target: use your built-in subagents ...)`); `--target`, `--write`, `--chain` and

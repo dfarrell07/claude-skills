@@ -15,6 +15,7 @@ for k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:
     del os.environ[k]
 os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
 import budget as b  # noqa: E402
+b.HITS_FILE = os.path.join(tempfile.mkdtemp(), "limit-hits.json")  # never this machine's recorded limits
 import resets as r  # noqa: E402
 
 NOW = datetime(2026, 12, 13, 16, 40, tzinfo=timezone.utc)

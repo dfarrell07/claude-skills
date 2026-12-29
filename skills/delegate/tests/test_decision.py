@@ -37,6 +37,7 @@ loader = importlib.machinery.SourceFileLoader("delegate_cli", os.path.join(SCRIP
 cli = importlib.util.module_from_spec(importlib.util.spec_from_loader("delegate_cli", loader))
 loader.exec_module(cli)
 import budget as b  # noqa: E402
+b.HITS_FILE = os.path.join(tempfile.mkdtemp(), "limit-hits.json")  # never this machine's recorded limits
 import models as mdl  # noqa: E402
 
 HOUR, DAY = 3600, 86400
