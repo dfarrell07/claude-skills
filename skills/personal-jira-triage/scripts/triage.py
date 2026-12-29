@@ -807,8 +807,17 @@ class Collector:
                     continue
                 seen.add(path)
                 def git(*args):
-                    # core.fsmonitor in a repository's own config would otherwise run its command during status
-                    return self.command('git', '-c', 'core.fsmonitor=false', '-C', str(path), *args).decode('utf-8-sig')
+                    # A repository's own config must not run a command during these reads: core.fsmonitor runs in status, and a
+                    # filter driver (with .gitattributes) runs when status hashes a file whose stat data differs from the index.
+                    return self.command('git', '-c', 'core.fsmonitor=false', *drivers, '-C', str(path), *args).decode('utf-8-sig')
+                drivers = []
+                try:
+                    named = self.command('git', '-c', 'core.fsmonitor=false', '-C', str(path), 'config', '--name-only', '--get-regexp', r'^filter\.')
+                    for key in sorted(set(re.findall(r'^filter\.(.+)\.(?:clean|smudge|process|required)$', named.decode('utf-8-sig'), re.M))):
+                        drivers += ['-c', 'filter.%s.clean=' % key, '-c', 'filter.%s.smudge=' % key,
+                                    '-c', 'filter.%s.process=' % key, '-c', 'filter.%s.required=false' % key]
+                except ValueError:
+                    pass  # exit 1: the repository defines no filter
                 try:
                     worktrees = git('worktree', 'list', '--porcelain', '-z')
                     for entry in worktrees.split('\0\0'):
@@ -829,7 +838,7 @@ class Collector:
                         return urllib.parse.urlunsplit((url.scheme, url.netloc.rsplit('@', 1)[-1], url.path, '', ''))
                     remotes = re.sub(r'[A-Za-z][A-Za-z0-9+.-]*://[^\s]+', safe_remote, remotes)
                     remotes = re.sub(r'[^\s@/:]+@([^\s:]+):', r'<user>@\1:', remotes)
-                    state = git('status', '--porcelain=v1')
+                    state = git('status', '--porcelain=v1', '--ignore-submodules=all')
                     branches = git('branch', '--format=%(refname:short)')
                     self.packet['local'].append({'path': str(path), 'remotes': remotes, 'dirty': state, 'branches': branches.splitlines()})
                     if (path / 'plans').is_dir():
