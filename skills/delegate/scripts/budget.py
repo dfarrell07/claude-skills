@@ -1022,7 +1022,7 @@ def record_limit_hit(target, text, now):
 
 
 def clear_limit_hits(targets):
-    """`budget --fresh`: the owner asked for a new look, so a recorded limit no longer stands."""
+    """The owner asked for a new look (fresh_rows: `tk --fresh`, `budget --fresh`): a recorded limit no longer stands."""
     with file_locked(hits_path()):
         hits = load_hits()
         if not any(t in hits for t in targets):

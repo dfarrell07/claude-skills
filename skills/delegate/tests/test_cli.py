@@ -1684,11 +1684,14 @@ class FailClass(unittest.TestCase):
         self.assertTrue(cli.note_limit("codex:personal", mark % ("codex:personal", "ERROR: hit your usage limit, try again at Dec 3rd, 2026 4:46 AM."), NOW))
         self.assertTrue(cli.note_limit("agy-claude:personal", mark % ("agy-claude:personal", 'AGY_ERROR: quota reached. Resets in 3h0m5s.'), NOW))
         self.assertFalse(cli.note_limit("claude:personal", mark % ("claude:personal", "You've hit your limit"), NOW))  # no time named
+        epoch = int((NOW + timedelta(hours=2)).timestamp())  # claude's older reply names the reset as an epoch
+        self.assertTrue(cli.note_limit("claude:personal", mark % ("claude:personal", f"Claude AI usage limit reached|{epoch}"), NOW))
+        self.assertEqual(b.load_hits()["claude:personal"]["until"], epoch)
         # the same words with no delegate.sh note: a quota-worded line, or a child's answer quoting a date, records nothing
         self.assertFalse(cli.note_limit("agy:personal", "FAIL agy:personal: ...quota reached. Resets in 3h0m5s.", NOW))
         self.assertFalse(cli.note_limit("agy:personal", "FAIL agy:personal: ...quota. ### 1. try again at Jan 20th, 2027 4:46 AM", NOW))
         self.assertFalse(cli.note_limit("agy:personal", "/x/1.md 300B VERDICT: try again at Jan 20th, 2027 4:46 AM", NOW))
-        self.assertEqual(sorted(b.load_hits()), ["agy-claude:personal", "codex:personal"])
+        self.assertEqual(sorted(b.load_hits()), ["agy-claude:personal", "claude:personal", "codex:personal"])
         self.assertEqual(b.load_hits()["agy-claude:personal"]["until"], (NOW + timedelta(hours=3, seconds=5)).timestamp())
 
     def test_only_delegates_own_markers_mark_a_target_unusable(self):
