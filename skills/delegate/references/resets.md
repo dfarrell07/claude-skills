@@ -33,7 +33,7 @@ limit. That sets each kind's value:
   leftover lapses by itself and a reset adds nothing. Extra weekly resets beyond what the windows can spend are marked skip.
 - **Fable**: the refund (`RESET_FABLE_CAP` x share spent) plus a window. Click when the Fable share is nearly spent
   (`RESET_FABLE_BELOW`).
-- Any kind: in its last `RESET_LAST_H` hours it is used whatever else holds.
+- Any kind: in its last `RESET_LAST_H` hours it is used when a click still adds something (not if the week resets anyway).
 
 ## Declaring and reading
 

@@ -37,7 +37,7 @@ RESET_WEEKLY_BELOW = knob("RESET_WEEKLY_BELOW", 10, 1, 50, "weekly reset: worth 
 RESET_FABLE_BELOW = knob("RESET_FABLE_BELOW", 10, 1, 50,
     "Fable reset: worth a click when the Fable share has this percent left or less")
 RESET_FABLE_CAP = knob("RESET_FABLE_CAP", 50, 10, 100, "percent of a week the Fable share may spend (Anthropic: up to 50%)")
-RESET_LAST_H = knob("RESET_LAST_H", 1.5, 0.25, 12.0, "hours before a reset expires that it is used whatever else holds")
+RESET_LAST_H = knob("RESET_LAST_H", 1.5, 0.25, 12.0, "hours before a reset expires that it is used when a click still adds something")
 RESET_RAMP_DAYS = knob("RESET_RAMP_DAYS", 14, 2, 60,
     "your own account: a banked reset is mild urgency until this many days before it expires")
 RESET_LAPSE_HOURS = knob("RESET_LAPSE_HOURS", 36, 0, 36,

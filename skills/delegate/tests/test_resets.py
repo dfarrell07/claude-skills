@@ -226,7 +226,9 @@ class Advice(unittest.TestCase):
         self.assertEqual(self.go("weekly", pools(week=5, week_reset=NOW + timedelta(minutes=30)), exp=soon)[0]["action"], "skip")
         # the week resets soon after the expiry: only what the windows can spend until then is gained, not the whole week
         # (and not what the week already holds: 5% left covers the 3/5 of a window's worth the windows can spend)
-        self.assertEqual(self.go("weekly", pools(week=5, week_reset=NOW + timedelta(hours=3)), exp=soon)[0]["action"], "skip")
+        a = self.go("weekly", pools(week=5, week_reset=NOW + timedelta(hours=3)), exp=soon)[0]
+        self.assertEqual(a["action"], "skip")
+        self.assertIn("not worth a click", a["text"])
         a = self.go("weekly", pools(week=1, week_reset=NOW + timedelta(hours=3)), exp=soon)[0]
         self.assertEqual(a["action"], "click")
         self.assertAlmostEqual(a["gain"], 3 / 5 * r.RESET_WINDOW_WEEK - 1)
