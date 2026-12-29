@@ -211,6 +211,9 @@ def one(e, pools, now):
     if week is None:
         return out("wait", "no weekly reading")
     first, after = week_deficits(week, e["expires"], now)
+    if left_h <= RESET_LAST_H and week.left < 100 and not (week.reset and hours(week.reset - now) < RESET_MIN_GAIN_H):
+        return out("click", f"last chance, it expires in {left_h:.1f}h: click a weekly reset now (week {week.left:.0f}% left)",
+                   100 - week.left)
     if first <= 0 and after > 0:
         return out("wait", f"the week's {week.left:.0f}% covers the windows until it resets; a click is for after that")
     if first <= 0:
@@ -266,7 +269,7 @@ def advice(target, pools, now, entries=None):
                 first, after = week_deficits(week, e["expires"], now)
                 useful = math.ceil(first / 100) + math.ceil(after / 100)
                 used = sum(1 for x in out if x["kind"] == "weekly" and x["expires"] == e["expires"])
-                if used >= useful:
+                if used >= useful and not (used == 0 and a["action"] == "click"):  # the last-chance click needs no deficit
                     a = {**a, "action": "skip", "gain": 0.0, "text": "not worth a click: the windows before it expires "
                          f"cannot spend more than the week plus {useful} refill(s)"}
             out.append(a)
