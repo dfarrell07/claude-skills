@@ -430,7 +430,8 @@ class Collector:
     def command(self, *argv, config=()):
         """The exact stdout bytes of one read-only native command; config is (key, value) git settings for it."""
         try:
-            env = dict(os.environ, GIT_OPTIONAL_LOCKS='0')
+            # GIT_NO_LAZY_FETCH: in a partial clone status may fetch a blob, and that runs the repo's own ssh or helper command
+            env = dict(os.environ, GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1')
             # In the environment, not as -c: a key holding an '=' (a filter named a=b) would be split at it there.
             if config:
                 first = int(env['GIT_CONFIG_COUNT']) if env.get('GIT_CONFIG_COUNT', '').isdigit() else 0
@@ -820,9 +821,9 @@ class Collector:
                 try:
                     # All key names (--list always exits 0 for a readable repository): a failure must not read as "no filter"
                     named = self.command('git', '-c', 'core.fsmonitor=false', '-C', str(path), 'config', '--name-only', '--list')
-                    # surrogateescape: a filter name that is not UTF-8 reaches git again byte for byte
+                    # fsdecode undoes the fsencode that subprocess applies to the environment: a name that is not UTF-8 reaches git byte for byte
                     for key in sorted(set(re.findall(r'^filter\.(.+)\.(?:clean|smudge|process|required)$',
-                                                     named.decode('utf-8', 'surrogateescape').lstrip('\ufeff'), re.M))):
+                                                     os.fsdecode(named).lstrip('\ufeff'), re.M))):
                         drivers += [('filter.%s.clean' % key, ''), ('filter.%s.smudge' % key, ''),
                                     ('filter.%s.process' % key, ''), ('filter.%s.required' % key, 'false')]
                 except ValueError as e:
