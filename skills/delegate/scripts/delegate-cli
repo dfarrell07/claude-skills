@@ -1453,7 +1453,7 @@ def left_reason(t, own, exclude_agy, exclude_shared, no_box=False, unfit=()):
     if t == own:
         return "this session's own account"
     if t in AVOIDED:
-        return "left out with --not"
+        return "named in --not"
     if t in unfit:
         return "cannot take this run's --web off/--guard/--confine"
     if exclude_agy and b.TARGETS[t].tool == "agy":

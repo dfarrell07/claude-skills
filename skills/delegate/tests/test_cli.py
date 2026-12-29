@@ -1130,7 +1130,7 @@ class Pick(unittest.TestCase):
         code, targets, err = self.run_it(avoid=["agy:personal2"])
         self.assertEqual(code, 0)
         self.assertNotIn("agy:personal2", targets)
-        self.assertEqual(cli.left_reason("agy:personal2", None, False, False), "left out with --not", "explain says why")
+        self.assertEqual(cli.left_reason("agy:personal2", None, False, False), "named in --not", "explain says why")
 
     def test_not_is_refused_with_target_and_for_an_unknown_account(self):
         for argv, text in ((["--kind", "review", "--target", "agy:personal", "--not", "codex:work", "--prompt", "x"], "not with --target"),
