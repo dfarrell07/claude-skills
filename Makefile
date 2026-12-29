@@ -115,6 +115,8 @@ hooks-test:
 PRIVATE := sync status seal open verify rekey squash check
 .PHONY: $(addprefix private-,$(PRIVATE))
 cli = $(if $(filter command line,$(origin $(1))),$($(1)))
+quote = '$(subst ','\'',$(1))'
+arg = $(if $(call cli,$(1)),$(call quote,$(call cli,$(1))))
 $(addprefix private-,$(PRIVATE)): private-%:
-	@python3 -I private/private.py $* $(call cli,NAME) $(call cli,DIR) $(if $(filter 1,$(call cli,FORCE)),--force) \
-	  $(if $(call cli,IDENTITY),-i $(call cli,IDENTITY))
+	@python3 -I private/private.py $* $(call arg,NAME) $(call arg,DIR) $(if $(filter 1,$(call cli,FORCE)),--force) \
+	  $(if $(call cli,IDENTITY),-i $(call arg,IDENTITY))
