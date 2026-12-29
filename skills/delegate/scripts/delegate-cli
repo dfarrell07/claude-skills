@@ -496,7 +496,7 @@ def holding(target):
 AUDIT_SLOTS = knob("AUDIT_SLOTS", 1, 1, 8, "big audits (`--kind audit`) that may run on one account at once; the next one waits")
 AUDIT_COST = knob("AUDIT_COST", 20, 1, 100,
     "percent of a 5h window one big audit counts for: it starts only where that much is left")
-AUDIT_SPAN = 4 * 3600  # seconds back that a run folder may hold an audit still going (the longest run is under 4 hours)
+AUDIT_SPAN = 24 * 3600  # seconds back that a run folder may hold an audit still going (a run's timeout may be set past 4 hours)
 
 
 def audits_in_flight(target):
@@ -534,7 +534,7 @@ def audits_in_flight(target):
 
 def audit_room(pools, now):
     """Percent left of the account's smallest 5h window, or None when it reports no such window (a weekly limit only)."""
-    left = [b.fresh(p, now).left for p in pools if p.model is None and p.window <= b.H5]
+    left = [b.fresh(p, now).left for p in pools if not isinstance(pools, str) and p.model is None and p.window <= b.H5]
     return min(left) if left else None
 
 
@@ -546,11 +546,13 @@ def audit_hold(target, pools, now):
     going = audits_in_flight(target)
     room = audit_room(pools, now)
     left = None if room is None else room - AUDIT_COST * len(going)
-    if going and (len(going) >= AUDIT_SLOTS or (left is not None and left < AUDIT_COST)):
+    if going and (room is None or room >= AUDIT_COST) and (len(going) >= AUDIT_SLOTS or (left is not None and left < AUDIT_COST)):
         end = min(going) + run_limit(os.environ)
         by = f" (free by {datetime.fromtimestamp(end, timezone.utc):%H:%M}Z at the latest)" if end > now.timestamp() else ""
+        cause = (("one big audit" if AUDIT_SLOTS == 1 else f"{AUDIT_SLOTS} big audits") + " at a time per account" if len(going) >= AUDIT_SLOTS
+                 else "its 5h window holds no more than that")
         return (f"busy with another delegated run{by}: {len(going)} audit{'s' if len(going) > 1 else ''} going here, "
-                f"one big audit at a time per account"), "busy", end if end > now.timestamp() else None
+                f"{cause}"), "busy", end if end > now.timestamp() else None
     if left is not None and left < AUDIT_COST:
         return (f"its 5h window has {room:.0f}% left, a whole audit counts for {AUDIT_COST}%"), "no", None
     return None, "ok", None
@@ -1439,7 +1441,7 @@ def cmd_run(a):
             if len(set(a.target)) < len(a.target):
                 die("an audit takes one lane per account: name each account once", 1)
             for t in a.target:
-                if b.TARGETS[t].other and (held := audit_hold(t, [], now)[0]):  # no pools to read: the lane count alone
+                if b.TARGETS[t].other and (held := audit_hold(t, b.rows([t], now)[0]["pools"], now)[0]):  # owner_ok read it just now
                     die(f"{t} not started: {held}", 1)
         for r in b.rows([t for t in dict.fromkeys(a.target) if not b.TARGETS[t].other], now):
             if a.kind == "audit" and (held := audit_hold(r["target"], r["pools"], now)[0]):
