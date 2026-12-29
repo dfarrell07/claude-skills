@@ -1165,6 +1165,135 @@ class Pick(unittest.TestCase):
             b.fresh_rows([target], NOW)
             collect.assert_called_once_with(target, NOW)
 
+    def audit_run(self, home, targets, started=None, done=(), kind="audit"):
+        """A run folder as `run` leaves it: a plan for these targets, one lane's status for each target in `done`."""
+        name = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{len(os.listdir(home)):06x}"
+        os.makedirs(f"{home}/{name}")
+        with open(f"{home}/{name}/plan.json", "w") as f:
+            json.dump({"targets": targets, "kind": kind, "started": started or time.time()}, f)
+        for i, t in enumerate(targets, 1):
+            if t in done:
+                open(f"{home}/{name}/{i}.status", "w").close()
+        return name
+
+    def test_a_big_audit_waits_for_the_audit_going_on_an_account_and_for_room_for_a_whole_one(self):
+        """Ten audits started on one reading ran an account dry: one audit at a time per account, and only where a whole one
+        fits in the 5h window. A review is not held back; tokens (the review view) says an audit would be."""
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(setattr, cli, "RUNS", cli.RUNS)
+        self.addCleanup(setattr, cli, "alive", cli.alive)
+        cli.RUNS, cli.alive = home, lambda d: True
+        self.addCleanup(setattr, cli, "leases_active", cli.leases_active)
+        cli.leases_active = lambda *a, **k: []
+
+        def pools(left):
+            return [b.Pool("Gemini 5h", left, b.H5, NOW + timedelta(hours=3))]
+        agy = {**row("agy:personal", r=1.2), "pools": pools(90)}
+        self.readings_all([agy, row("codex:personal", r=1.1)])
+        self.assertEqual(cli.pick("open", 0, NOW, kind="audit")[0], ["agy:personal"], "nothing going: the audit starts")
+        self.audit_run(home, ["agy:personal"])
+        got, notes = cli.pick("open", 0, NOW, kind="audit")
+        self.assertEqual(got, ["codex:personal"], "another audit goes there: the next account serves")
+        self.assertTrue(any(n.startswith("skipped agy:personal: busy with another delegated run") for n in notes), notes)
+        self.assertEqual(cli.pick("open", 0, NOW, kind="review")[0], ["agy:personal"], "a review is not held back")
+        d = cli.explain("open", NOW, kind="audit")
+        self.assertEqual(d["accounts"]["agy:personal"]["state"], "busy")
+        self.assertTrue(d["accounts"]["agy:personal"]["free_at"], "so --wait knows how long")
+        d = cli.explain("open", NOW, kind="review")
+        self.assertEqual(d["accounts"]["agy:personal"]["state"], "ok")
+        self.assertIn("one big audit at a time", d["accounts"]["agy:personal"]["audit"], "the view says it")
+        self.assertNotIn("audit", d["accounts"]["codex:personal"])
+        self.assertEqual(cli.pick("open", 3, NOW, kind="audit")[0], ["codex:personal"], "a panel takes one lane per account")
+        # more slots: the window still has to hold every audit going and the new one
+        with unittest.mock.patch.object(cli, "AUDIT_SLOTS", 2):
+            self.assertEqual(cli.pick("open", 0, NOW, kind="audit")[0], ["agy:personal"], "90% left holds two of 20%")
+            self.audit_run(home, ["agy:personal"])
+            self.readings_all([{**agy, "pools": pools(35)}, row("codex:personal", r=1.1)])
+            self.assertEqual(cli.pick("open", 0, NOW, kind="audit")[0], ["codex:personal"], "35% less 2 audits leaves 0")
+        # an audit that has finished, or whose run died, holds nothing
+        for name in os.listdir(home):
+            os.rename(f"{home}/{name}/plan.json", f"{home}/{name}/plan.old")
+        self.audit_run(home, ["agy:personal"], done={"agy:personal"})
+        self.audit_run(home, ["agy:personal"], kind="review")
+        cli.alive = lambda d: False
+        self.audit_run(home, ["agy:personal"])
+        self.readings_all([agy, row("codex:personal", r=1.1)])
+        self.assertEqual(cli.pick("open", 0, NOW, kind="audit")[0], ["agy:personal"])
+        # an account too low for one whole audit is not used for it, going or not
+        self.readings_all([{**agy, "pools": pools(15)}, row("codex:personal", r=1.1)])
+        got, notes = cli.pick("open", 0, NOW, kind="audit")
+        self.assertEqual(got, ["codex:personal"])
+        self.assertTrue(any("5h window has 15% left, a whole audit counts for 20%" in n for n in notes), notes)
+        self.assertEqual(cli.pick("open", 0, NOW, kind="review")[0], ["agy:personal"])
+
+    def test_a_named_account_is_refused_an_audit_while_one_is_going(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        for name, val in (("RUNS", home), ("alive", lambda d: True), ("leases_active", lambda *a, **k: [])):
+            self.addCleanup(setattr, cli, name, getattr(cli, name))
+            setattr(cli, name, val)
+        self.readings_all([row("agy:personal", r=1.2), row("codex:personal", r=1.1)])
+        self.audit_run(home, ["agy:personal"])
+        code, targets, err = self.run_it(kind="audit", target=["agy:personal"])
+        self.assertEqual(code, 1, err)
+        self.assertIn("agy:personal not started: busy with another delegated run", err)
+        code, targets, err = self.run_it(kind="audit", target=["codex:personal"])
+        self.assertEqual((code, targets), (0, ["codex:personal"]))
+        code, targets, err = self.run_it(kind="review", target=["agy:personal"])
+        self.assertEqual((code, targets), (0, ["agy:personal"]))
+
+    def test_an_audit_just_chosen_counts_before_its_plan_is_complete(self):
+        """Ten audits at once: the run that took the lock first leaves a placeholder plan and sweeps before the full one is
+        written; the next chooser has to count that placeholder, or every audit sees the account as free."""
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        for name, val in (("RUNS", home), ("leases_active", lambda *a, **k: [])):
+            self.addCleanup(setattr, cli, name, getattr(cli, name))
+            setattr(cli, name, val)
+        self.readings_all([row("agy:personal", r=1.2), row("codex:personal", r=1.1)])
+        seen = {}
+
+        def at_the_stop(rundir):  # the first run is stopped at sweep(): its placeholder plan is all there is, until this returns
+            seen["going"] = len(cli.audits_in_flight("agy:personal"))
+            seen["second"] = self.run_it(kind="audit", target=["agy:personal"])[::2]  # (exit code, stderr)
+        self.addCleanup(setattr, cli, "drop_snapshot", cli.drop_snapshot)
+        cli.drop_snapshot = at_the_stop
+        code, targets, err = self.run_it(kind="audit", target=["agy:personal"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(seen["going"], 1)
+        self.assertEqual(seen["second"][0], 1, seen["second"])
+        self.assertIn("busy with another delegated run", seen["second"][1])
+        cli.drop_snapshot = lambda rundir: None
+        code, targets, err = self.run_it(kind="audit", target=["agy:personal", "agy:personal"])
+        self.assertEqual(code, 1, err)
+        self.assertIn("one lane per account", err)
+
+    def test_an_audit_whose_run_died_before_its_supervisor_started_holds_nothing(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(setattr, cli, "RUNS", cli.RUNS)
+        cli.RUNS = home
+        name = self.audit_run(home, ["agy:personal"])
+        with open(f"{home}/{name}/plan.json") as f:
+            plan = json.load(f)
+        self.assertEqual(len(cli.audits_in_flight("agy:personal")), 1)  # no `by`: nothing to judge by
+        with open(f"{home}/{name}/plan.json", "w") as f:
+            json.dump({**plan, "by": 2 ** 22 + 12345}, f)  # a pid no process has
+        self.assertEqual(cli.audits_in_flight("agy:personal"), [])
+
+    def test_an_audit_lane_that_moved_to_another_account_is_counted_there(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(setattr, cli, "RUNS", cli.RUNS)
+        self.addCleanup(setattr, cli, "alive", cli.alive)
+        cli.RUNS, cli.alive = home, lambda d: True
+        name = self.audit_run(home, ["agy:personal"])
+        with open(f"{home}/{name}/attempt-1.json", "w") as f:
+            json.dump({"target": "codex:personal", "started": time.time()}, f)
+        self.assertEqual(cli.audits_in_flight("agy:personal"), [])
+        self.assertEqual(len(cli.audits_in_flight("codex:personal")), 1)
+
     def test_the_view_follows_this_sessions_content_class(self):
         """An internal-content session sees only work accounts (as run does), and the advice for no account is the class's."""
         self.readings_all([row("agy:personal2", "ok", 1.2), row("claude:personal2", "ok", 1.2), row("codex:personal", "ok", 1.2),

@@ -30,6 +30,8 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | --- | --- | --- | --- |
 | `ADVICE_SURGE_RUNS` | 3 | 1..8 | runs at once `delegate advice` suggests on one of your own accounts that is surging |
 | `ANCHOR_FLOOR` | 30 | 0..90 | percent of the anchor account's week that delegate never spends (every other account goes first) |
+| `AUDIT_COST` | 20 | 1..100 | percent of a 5h window one big audit counts for: it starts only where that much is left |
+| `AUDIT_SLOTS` | 1 | 1..8 | big audits (`--kind audit`) that may run on one account at once; the next one waits |
 | `CACHE_TTL` | 300 | 10..86400 | seconds a usage reading is reused |
 | `ERROR_TTL` | 60 | 5..3600 | seconds a failed usage reading is reused before it is retried |
 | `FAIL_TTL` | 600 | 10..86400 | seconds before a failed model listing is tried again |
