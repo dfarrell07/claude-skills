@@ -456,6 +456,7 @@ class Tokens(unittest.TestCase):
         now = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
         self.assertIn("Dec", render.local_reset(now + timedelta(days=7, hours=-2), now))
         self.assertEqual(render.local_reset(now, now), "today " + now.astimezone().strftime("%H:%M"))
+        self.assertIn("Dec", render.local_reset(now - timedelta(days=3), now))  # a past day is not "Fri": that reads as the next one
         m = b.Pool("Opus week", 4, b.WEEK, now + timedelta(days=2), model="opus")
         x = dict(row("claude:personal"), pools=[m, b.Pool("week", 50, b.WEEK, now + timedelta(days=3))])
         out = render.render([x], [], now, "t", "", b, width=100)
