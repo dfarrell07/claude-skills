@@ -427,10 +427,15 @@ class Collector:
         if entry not in self.packet['gaps']:
             self.packet['gaps'].append(entry)
 
-    def command(self, *argv):
-        """The exact stdout bytes of one read-only native command."""
+    def command(self, *argv, config=()):
+        """The exact stdout bytes of one read-only native command; config is (key, value) git settings for it."""
         try:
             env = dict(os.environ, GIT_OPTIONAL_LOCKS='0')
+            # In the environment, not as -c: a key holding an '=' (a filter named a=b) would be split at it there.
+            first = int(env['GIT_CONFIG_COUNT']) if env.get('GIT_CONFIG_COUNT', '').isdigit() else 0
+            for number, (key, value) in enumerate(config, first):
+                env['GIT_CONFIG_KEY_%d' % number], env['GIT_CONFIG_VALUE_%d' % number] = key, value
+            env['GIT_CONFIG_COUNT'] = str(first + len(config))
             r = subprocess.run(argv, capture_output=True, timeout=self.timeout, check=False, env=env)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ValueError(type(e).__name__ + ': native read unavailable') from e
@@ -809,13 +814,13 @@ class Collector:
                 def git(*args):
                     # A repository's own config must not run a command during these reads: core.fsmonitor runs in status, and a
                     # filter driver (with .gitattributes) runs when status hashes a file whose stat data differs from the index.
-                    return self.command('git', '-c', 'core.fsmonitor=false', *drivers, '-C', str(path), *args).decode('utf-8-sig')
+                    return self.command('git', '-c', 'core.fsmonitor=false', '-C', str(path), *args, config=drivers).decode('utf-8-sig')
                 drivers = []
                 try:
                     named = self.command('git', '-c', 'core.fsmonitor=false', '-C', str(path), 'config', '--name-only', '--get-regexp', r'^filter\.')
                     for key in sorted(set(re.findall(r'^filter\.(.+)\.(?:clean|smudge|process|required)$', named.decode('utf-8-sig'), re.M))):
-                        drivers += ['-c', 'filter.%s.clean=' % key, '-c', 'filter.%s.smudge=' % key,
-                                    '-c', 'filter.%s.process=' % key, '-c', 'filter.%s.required=false' % key]
+                        drivers += [('filter.%s.clean' % key, ''), ('filter.%s.smudge' % key, ''),
+                                    ('filter.%s.process' % key, ''), ('filter.%s.required' % key, 'false')]
                 except ValueError:
                     pass  # exit 1: the repository defines no filter
                 try:

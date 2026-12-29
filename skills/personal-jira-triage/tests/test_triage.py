@@ -2298,7 +2298,7 @@ class LocalRepositories(unittest.TestCase):
             self.assertTrue(any(entry.get("path") == str(repo) for entry in collector.packet["local"]), collector.packet)
             self.assertFalse(marker.exists())
 
-    def test_a_filter_driver_of_a_repository_does_not_run_during_collect(self):
+    def test_a_filter_driver_or_hook_of_a_repository_does_not_run_during_collect(self):
         # status hashes a file whose stat data differs from the index, and that runs filter.<name>.clean from the repo's own config
         with tempfile.TemporaryDirectory(prefix="personal-triage-test-") as name:
             base = Path(name).resolve()
@@ -2312,10 +2312,16 @@ class LocalRepositories(unittest.TestCase):
             git("init", "-q")
             (repo / ".gitattributes").write_text("* filter=probe\n")
             (repo / "f").write_text("content\n")
+            (repo / "g").write_text("content\n")
             git("add", "-A")
             git("commit", "-q", "-m", "c")
             git("config", "filter.probe.clean", "touch '%s'; cat" % marker)
-            for tracked in (".gitattributes", "f"):
+            # a name with an '=' (which -c would split), and the hook git runs after status rewrites the index
+            (repo / ".gitattributes").write_text("f filter=probe\ng filter=a=b\n")
+            git("config", "filter.a=b.clean", "touch '%s'; cat" % marker)
+            (repo / ".git" / "hooks" / "post-index-change").write_text("#!/bin/sh\ntouch '%s'\n" % marker)
+            os.chmod(repo / ".git" / "hooks" / "post-index-change", 0o755)
+            for tracked in (".gitattributes", "f", "g"):
                 os.utime(repo / tracked, (1000000000, 1000000000))
             with unittest.mock.patch.dict(os.environ, env):
                 collector = triage.Collector(base / "run", 10)
