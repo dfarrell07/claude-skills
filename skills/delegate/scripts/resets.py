@@ -153,15 +153,20 @@ def pick(pools, now):
 
 
 def week_deficits(week, until_exp, now):
-    """How many percent of a week the windows before `until_exp` could spend beyond what the weekly limit holds, per
-    weekly segment: [now to the weekly reset (or expiry), after it]. Each deficit above 100 needs one more weekly reset."""
+    """How many percent of a week the windows before `until_exp` could spend beyond what the weekly limit holds:
+    (first, after). `first` is for [now to the weekly reset (or expiry)]; `after` is a list with one deficit per 7-day
+    stretch from that reset on, since each stretch has its own refill of 100 and room left in one cannot pay for
+    another. Each deficit above 100 needs one more weekly reset."""
     w = RESET_WINDOW_WEEK
     to_reset = min(week.reset - now, until_exp - now) if week.reset else until_exp - now
     first = max(0.0, hours(to_reset) / 5 * w - week.left)
-    after = 0.0
+    after = []
     if week.reset and week.reset < until_exp:
-        later = hours(until_exp - now - to_reset)  # the week refills at its reset and again every 7 days after it
-        after = max(0.0, later / 5 * w - 100.0 * max(1, math.ceil(later / 168)))
+        later = hours(until_exp - now - to_reset)
+        full, rest = divmod(later, 168.0)
+        after = [max(0.0, 168.0 / 5 * w - 100.0)] * int(full)
+        if rest > 0:
+            after.append(max(0.0, rest / 5 * w - 100.0))
     return first, after
 
 
@@ -223,7 +228,7 @@ def one(e, pools, now):
             return out("skip", f"not needed: the week's {week.left:.0f}% covers every window until it resets")
         return out("click", f"last chance, it expires in {left_h:.1f}h: click a weekly reset now (week {week.left:.0f}% left)",
                    worth)
-    if first <= 0 and after > 0:
+    if first <= 0 and any(after):
         return out("wait", f"the week's {week.left:.0f}% covers the windows until it resets; a click is for after that")
     if first <= 0:
         return out("skip", f"not needed now: the week's {week.left:.0f}% covers every window until it resets or this expires "
@@ -276,7 +281,7 @@ def advice(target, pools, now, entries=None):
                 a = {**a, "action": "wait", "gain": 0.0, "text": "after the first: click one at a time, as the week runs down again"}
             if e["kind"] == "weekly" and week is not None:
                 first, after = week_deficits(week, e["expires"], now)
-                useful = math.ceil(first / 100) + math.ceil(after / 100)
+                useful = math.ceil(first / 100) + sum(math.ceil(d / 100) for d in after)
                 used = sum(1 for x in out if x["kind"] == "weekly" and x["expires"] == e["expires"])
                 if used >= useful and not (used == 0 and a["action"] == "click"):  # the last-chance click needs no deficit
                     a = {**a, "action": "skip", "gain": 0.0, "text": "not worth a click: the windows before it expires "
