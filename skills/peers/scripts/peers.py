@@ -43,7 +43,7 @@ def alive(pid, proc_start):
             return True
         except PermissionError:
             return True
-        except OSError:
+        except (OSError, OverflowError):
             return False
     try:
         with open(f"/proc/{pid}/stat") as f:
@@ -57,7 +57,7 @@ def alive(pid, proc_start):
 def is_socket(path):
     try:
         return stat.S_ISSOCK(os.stat(path).st_mode)
-    except OSError:
+    except (OSError, ValueError):  # a NUL or a lone surrogate in the path from a hand-edited record
         return False
 
 
@@ -76,7 +76,7 @@ def live_sessions():
                 pid, sock, start = rec["pid"], rec["messagingSocketPath"], rec["procStart"]
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 continue
-            if type(pid) is not int or not isinstance(sock, str) or not start:
+            if type(pid) is not int or pid <= 0 or not isinstance(sock, str) or not start:  # kill(0, 0) signals a group
                 continue
             if not alive(pid, start) or not is_socket(sock):
                 continue

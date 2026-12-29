@@ -56,6 +56,10 @@ def main():
             dict(good, name="nosock", messagingSocketPath=home + "/missing.sock"),
             dict(good, name="nullsock", messagingSocketPath=None),
             dict(good, name="boolpid", pid=True),
+            dict(good, name="nulsock", messagingSocketPath="a\0b"),  # os.stat raises ValueError for these
+            dict(good, name="lonesurrogate", messagingSocketPath="\ud83d"),
+            dict(good, name="zeropid", pid=0),  # kill(0, 0) signals the process group, so it "succeeds"
+            dict(good, name="hugepid", pid=10**30),
         ])
         write(home, ".claude", [dict(good, name="dup"),
                                 dict(good, name="dead", pid=2**22 + 7),
@@ -72,7 +76,7 @@ def main():
         assert "per2-live\t.claude-per2\t" in out.stdout, out.stdout
 
         assert "uds:" + sock + "\t/w" in out.stdout, out.stdout
-        for name in ("reused", "nostart", "nosock", "nullsock", "boolpid", "dead"):
+        for name in ("reused", "nostart", "nosock", "nullsock", "boolpid", "dead", "nulsock", "lonesurrogate", "zeropid", "hugepid"):
             if name == "reused" and not HAS_PROC:
                 continue  # a recycled pid is told apart only by its /proc start time
             assert name not in out.stdout, name
