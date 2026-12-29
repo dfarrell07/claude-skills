@@ -308,6 +308,10 @@ class Tokens(unittest.TestCase):
             ("blocked", "week's allowance 100% used ($50 of $50) as of 12-10, resets in 3d (recorded figure)", ["Not used", "100% used", "as of 12-10", "used up"]),
             ("hold", "budget 80% used as of 12-10, resets in 9d (recorded figure, 5d old: refresh it with `delegate used`): behind pace", ["On hold", "5 days old", "falls back in line"]),
             ("ok", "week's allowance 10% used as of 12-14, resets in 5d (read by timer): under-used, use it", ["Available", "under-used"]),
+            ("ok", "budget 20% used, plus 3 delegated runs since (about $3 counted) as of 12-29, resets in 9d (read by timer): under-used, use it",
+             ["Available", "its budget was 20% used, plus 3 delegated runs since (about $3), as of 12-29", "under-used"]),
+            ("hold", "budget 80% used ($1600 of $2000), plus 1 delegated runs since (about $1 counted) as of 12-29, resets in 9d "
+                     "(recorded figure): behind pace", ["On hold", "was 80% used ($1600 of $2000), plus 1 delegated runs since", "falls back in line"]),
             ("metered", "budget 90% used as of 12-14, resets in 2d (recorded figure): past the budget, lowest models only", ["cheapest models"]),
             ("stale", "week", ["usage reading is old"]),
             ("logged out: run /login", "", ["Logged out", "cannot use it until then"]),
@@ -1140,6 +1144,18 @@ class Pick(unittest.TestCase):
                 cli.main()
             self.assertNotEqual(e.exception.code, 0)
             self.assertIn(text, err.getvalue())
+
+    def test_a_runs_own_check_of_another_persons_account_keeps_a_sign_in_hold(self):
+        asked = []
+        self.addCleanup(setattr, b, "load_cache", b.load_cache)
+        b.rows = lambda targets, now, *a, **k: asked.append(k.get("refresh")) or [row("agy:personal2", "blocked", why="logged out")]
+        b.load_cache = lambda: {"agy:personal2": {"hold_until": NOW.timestamp() + 600}}
+        self.assertEqual(cli.owner_ok("agy:personal2", NOW), (False, "logged out"))
+        b.load_cache = lambda: {"agy:personal2": {"hold_until": NOW.timestamp() - 1}}  # the hold has run out
+        cli.owner_ok("agy:personal2", NOW)
+        b.load_cache = lambda: {}
+        cli.owner_ok("agy:personal2", NOW)
+        self.assertEqual(asked, [False, True, True], "a refresh would drop the hold: only the owner's --fresh does that")
 
     def test_the_view_follows_this_sessions_content_class(self):
         """An internal-content session sees only work accounts (as run does), and the advice for no account is the class's."""

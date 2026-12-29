@@ -344,8 +344,15 @@ def assess(pools, now, orchestrator=False, floor=None, surging=False):
     blocked, near, worst = [], [], None
     for p in map(lambda p: fresh(p, now), pools):
         if p.reset is None:
-            if p.left <= 0:  # empty with no time to wait for: it outlasts every pool that has one
-                blocked.append((datetime.max.replace(tzinfo=timezone.utc), f"{p.name} empty, no reset time reported"))
+            far = datetime.max.replace(tzinfo=timezone.utc)  # no time to wait for: it outlasts every pool that has one
+            if p.left <= 0:
+                blocked.append((far, f"{p.name} empty, no reset time reported"))
+            elif is_short(p, pools):  # a nearly spent 5h window is as risky without a reset time as with one
+                low = max(floor, FLOOR_5H) if p.window > H5 else floor
+                if p.left <= low:
+                    blocked.append((far, f"{p.name} {p.left:.0f}% <= {low}% floor, no reset time reported"))
+                elif p.left <= 2 * low:
+                    near.append(f"{p.name} {p.left:.0f}% near its {low}% floor, no reset time reported")
             continue
         if is_short(p, pools):
             low = max(floor, FLOOR_5H) if p.window > H5 else floor  # a surge lowers only 5h: one run is much of a day
@@ -1046,11 +1053,10 @@ def next_clock(now, hour, minute, zone=None):
     arithmetic: a DST change before then moves the UTC time, which a fixed-offset astimezone() would not."""
     here = now.astimezone(zone) if zone else now.astimezone().replace(tzinfo=None)
     end = here.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if end <= here:
-        end += timedelta(days=1)
-    out = end.astimezone(timezone.utc)  # a naive time is read as the machine's local time
-    if out <= now and not zone:  # the hour that repeats when the clocks go back: it is the second pass we are in
-        out = end.replace(fold=1).astimezone(timezone.utc)
+    for when in (end.replace(fold=0), end.replace(fold=1), end + timedelta(days=1)):  # the hour that repeats: its first pass, its second, then tomorrow
+        out = when.astimezone(timezone.utc)  # a naive time is read as the machine's local time
+        if out > now:
+            return out
     return out
 
 

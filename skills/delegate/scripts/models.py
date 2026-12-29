@@ -214,7 +214,7 @@ def agy_claude_ids(text):
     def key(b):
         m = AGY_CLAUDE.match(b)
         tier, ver = m.group(2), tuple(int(x) for x in m.group(3).split("-"))
-        return (CLAUDE_TIERS.index(tier) if tier in CLAUDE_TIERS else len(CLAUDE_TIERS), tuple(-v for v in ver))
+        return (CLAUDE_TIERS.index(tier) if tier in CLAUDE_TIERS else len(CLAUDE_TIERS), tuple(-v for v in (ver + (0, 0, 0))[:4]))  # opus-5 is older than opus-5-1
     return sorted(bases, key=key)
 
 
