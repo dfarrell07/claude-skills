@@ -144,8 +144,12 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   do the smallest part yourself or defer the rest. Retry only when the refusal gives a time ("retry after").
 - **`--diverse N`** takes N targets from different model families (gemini, gpt, claude), filling families other than
   the caller's first. Agreement across families is evidence; same-family agreement is weak. Use it as the review panel
-  before merging, for second opinions, and for audits. When a panel has to repeat a family (or an account), the repeat
-  runs the same kind's model again. When your own Claude pool is well ahead of pace, a `--diverse` panel (not
+  before merging, for second opinions, and for audits. More lanes than accounts is how a panel gets more opinions:
+  `--diverse 5` or `6` adds a second lane on an account, and that lane starts at a different model (the same tier's older
+  release first: `claude-opus-5-5` after `opus`, `gpt-6.2-astra` after `gpt-6.3-astra`, then the tier below), so a
+  repeat is not the same model twice. A shared or work account repeats its one model. `delegate wait` prints the model
+  that answered on each line (`[model]`; `[model; wanted X]` when a lane fell through to another model) and, when a
+  lane did not answer, a `missing:` line, so the report says whose opinion is not there. When your own Claude pool is well ahead of pace, a `--diverse` panel (not
   `--write` or `--chain`; open content only) says so in its notes: add one built-in subagent reviewer on the other Claude model, from a
   pool that would otherwise lapse.
 - **`--not TARGET`** (repeatable, with `--diverse` or alone, never with `--target`) keeps an account out of the pick: a pick gives

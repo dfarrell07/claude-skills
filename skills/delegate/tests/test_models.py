@@ -328,6 +328,37 @@ class Kinds(Base):
         self.assertEqual(dict(m.matrix(["claude:personal2"], T))["claude:personal2"]["lookup"][0], "haiku")
 
 
+class Views(Base):
+    """A panel's later lane on one account starts at another model: the same tier's older releases first."""
+
+    def test_the_first_lane_is_the_tiers_best_and_a_later_one_an_older_release(self):
+        self.assertEqual(m.view_chain("claude:personal", "top", 0, (), T)[:2], ["opus", "sonnet"])
+        self.assertEqual(m.view_chain("claude:personal", "top", 1, (), T)[:2], ["claude-opus-5-5", "claude-opus-4-7"])
+        self.assertEqual(m.view_chain("claude:personal", "balanced", 1, (), T)[0], "claude-sonnet-5-5")
+        # the models passed over stay as fallbacks, so a retired id costs a try and never the lane
+        self.assertEqual(set(m.view_chain("claude:personal", "top", 2, (), T)), set(m.view_chain("claude:personal", "top", 0, (), T))
+                         | set(m.CLAUDE_OLDER["opus"]))
+        self.assertEqual(m.view_chain("codex:personal", "balanced", 0, (), T)[0], "gpt-7-sol")
+        self.assertEqual(m.view_chain("codex:personal", "balanced", 1, (), T)[0], "gpt-6.2-sol")
+
+    def test_a_refused_older_model_is_skipped_and_the_view_wraps(self):
+        m.record("claude:personal", "claude-opus-5-5", "denied", T)
+        self.assertEqual(m.view_chain("claude:personal", "top", 1, (), T)[0], "claude-opus-4-7")
+        one = m.view_chain("codex:personal", "cheap", 5, (), T)  # more lanes than models: it wraps, never empty
+        self.assertTrue(one)
+
+    def test_a_shared_or_work_account_has_no_older_views(self):
+        for t in ("claude:work", "codex:work", "claude:personal2"):
+            self.assertEqual(m.older_models(t, m.CLAUDE_TIER["top"] if t.startswith("claude") else "gpt-7-sol", T), [], t)
+            self.assertEqual(m.view_chain(t, "balanced", 1, (), T), m.tier_chain(t, "balanced", (), T), t)
+
+    def test_the_view_comes_from_the_environment_for_delegate_sh(self):
+        env = {**os.environ, "DELEGATE_VIEW": "1", "HOME": self.tmp}
+        out = subprocess.run([sys.executable, "-I", f"{SCRIPTS}/models.py", "--tier", "top", "claude:personal"], env=env,
+                             capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(out[0], "claude-opus-5-5")
+
+
 class WorkTierLimit(unittest.TestCase):
     """The shared work budget's phase 2 limits both work accounts to their lowest tier, whatever chose the model."""
 

@@ -20,9 +20,14 @@ Models are picked at run time, newest first, so delegation follows new releases 
   hours, a failed listing 10 minutes, in `~/.cache/delegate/models.json`.
 - `delegate budget` names models first listed this week. Compare a new Gemini variant against the default on one real
   task before adding it to `PREFER`; Codex and Claude rank their own.
-- A panel slot that repeats a family gets the same tier's model again: `--diverse` takes different families, which is
-  the second opinion a panel is for. The model that answered is recorded
-  in the run's status and `runs.jsonl`; `delegate report` counts runs per account and model.
+- `--diverse` takes different families first, which is the second opinion a panel is for. A slot that repeats an
+  account (`--diverse 5`) is that account's next *view*: it starts at the tier's older release (`older_models`: the
+  account's own list for Codex, agy and agy-claude; for a personal Claude account `CLAUDE_OLDER`, explicit ids probed
+  on 2026-12-29: `claude-opus-5-5`, `-4-7`, `-4-6`, `-4-5`, `claude-sonnet-5-5`, `-4-6`), then the tier below (never
+  the cheap tier: a weak model is no second opinion), and the models it passed over stay behind as fallbacks.
+  A shared or work account repeats its one model. The model that answered is recorded in the run's status and
+  `runs.jsonl` and printed by `delegate wait` (`[model]`, or `[model; wanted X]` when the lane fell through to
+  another; a panel with a failed lane ends with a `missing:` line); `delegate report` counts runs per account and model.
 - If listing fails, delegate.sh uses the static lists in its `case $tool:$account` block. `DELEGATE_MODEL` bypasses
   all of this and uses only that model. A shared account resolves its tier like any other, capped at balanced, and its
   effort stays at medium at most.

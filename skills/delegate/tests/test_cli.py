@@ -4134,6 +4134,38 @@ class Wait(unittest.TestCase):
         self.assertIn("VERDICT: ok", out)
         self.assertIn("running", out)
 
+    def test_the_report_names_the_model_that_answered_the_one_it_stood_in_for_and_who_is_missing(self):
+        with open(f"{self.dir}/plan.json", "w") as f:
+            json.dump({"targets": ["agy:personal", "codex:personal", "agy:personal"], "started": 0,
+                       "want": ["gemini-4-neon", "gpt-6-luna", "gemini-4-hydrogen"], "views": [0, 0, 1]}, f)
+        with open(f"{self.dir}/1.status", "w") as f:
+            json.dump({"target": "agy:personal", "ok": True, "line": "x/1.md 3B VERDICT: ok", "model": "gemini-4-hydrogen"}, f)
+        with open(f"{self.dir}/2.status", "w") as f:
+            json.dump({"target": "codex:personal", "ok": False, "line": "FAIL codex:personal: hit your limit"}, f)
+        with open(f"{self.dir}/3.status", "w") as f:
+            json.dump({"target": "agy:personal", "ok": True, "line": "x/3.md 3B VERDICT: ok", "model": "gemini-4-hydrogen"}, f)
+        open(f"{self.dir}/done", "w").close()
+        _, out = self.wait()
+        self.assertIn("VERDICT: ok [gemini-4-hydrogen; wanted gemini-4-neon]", out)  # fell through from the best model
+        self.assertIn("VERDICT: ok [gemini-4-hydrogen]\n", out)  # the model it was asked for: nothing more to say
+        self.assertIn("missing: 2 codex:personal (gpt-6-luna) (2 of 3 answered)", out)
+
+    def test_a_single_run_prints_no_missing_line(self):
+        with open(f"{self.dir}/plan.json", "w") as f:
+            json.dump({"targets": ["agy:personal"], "started": 0}, f)
+        os.unlink(f"{self.dir}/1.status")
+        open(f"{self.dir}/done", "w").close()
+        self.assertNotIn("missing:", self.wait()[1])
+
+    def test_lanes_on_one_account_are_numbered_and_each_wants_its_own_model(self):
+        with unittest.mock.patch.object(cli.mdl, "view_chain", lambda t, tier, v=0, *a: [f"{t}/{tier}/{v}", "later"]):
+            views, want = cli.lane_views(["agy:personal", "codex:personal", "agy:personal"], "balanced")
+            self.assertEqual(views, [0, 0, 1])
+            self.assertEqual(want, ["agy:personal/balanced/0", "codex:personal/balanced/0", "agy:personal/balanced/1"])
+            self.assertEqual(cli.lane_views(["agy:personal"], None), ([0], [None]))
+        with unittest.mock.patch.object(cli.mdl, "view_chain", side_effect=OSError):
+            self.assertEqual(cli.lane_views(["agy:personal"], "top"), ([0], [None]))
+
     def test_a_failed_run_with_no_other_target_says_where_to_go(self):
         with open(f"{self.dir}/2.status", "w") as f:
             json.dump({"target": "codex:personal", "ok": False, "line": "FAIL codex:personal: hit your limit",
@@ -4403,6 +4435,16 @@ esac
             with unittest.mock.patch.dict(os.environ, inherited):
                 res = self.run_one("ok")
             self.assertTrue(res["ok"], res)
+            self.assertIn(want, res["line"])
+
+    def test_a_repeat_lane_on_an_account_gets_its_view_from_the_plan_alone(self):
+        with open(f"{self.tmp}/delegate.sh", "w") as f:
+            f.write('#!/bin/bash\nprintf "VERDICT: view=${DELEGATE_VIEW-unset}\\n" >"$3"\n')
+        for plan, want in (({}, "view=unset"), ({"views": [0]}, "view=unset"), ({"views": [2]}, "view=2")):
+            self.plan.pop("views", None)
+            self.plan.update(plan)
+            with unittest.mock.patch.dict(os.environ, {"DELEGATE_VIEW": "7"}):  # the caller's own value never reaches it
+                res = self.run_one("ok")
             self.assertIn(want, res["line"])
 
     def test_confinement_reaches_delegate_sh_from_the_plan_alone(self):

@@ -3,6 +3,7 @@
 
     models.py <tool>:<account> [FALLBACK...]          models to try, best first, one line
     models.py --tier <tier> <tool>:<account> [FALLBACK...]   the models a run of that tier tries, best first
+    (DELEGATE_VIEW=K in the environment: a panel's K-th lane on the account starts at the K-th different model)
     models.py --record <tool>:<account> <model> ok|denied
     models.py --new                                  models first listed in the last NEW_DAYS days
 
@@ -56,6 +57,11 @@ KINDS = {  # kind: (tier, effort, what it is for): the one table a run's model a
     "audit": ("top", "high", "a security review, hard debugging, release gating"),
 }
 CLAUDE_TIER = {"top": "opus", "balanced": "sonnet", "cheap": "haiku"}  # aliases: Claude Code resolves the newest release
+# Older releases a panel's repeat slots may use on a personal Claude account (probed 2026-12-29: each answered). The
+# aliases above are the newest; these are explicit ids of the releases before it. A retired id fails and the lane
+# falls through to the next model, so a stale entry costs one failed try, not a lane.
+CLAUDE_OLDER = {"opus": ("claude-opus-5-5", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5"),
+                "sonnet": ("claude-sonnet-5-5", "claude-sonnet-4-6"), "haiku": ()}
 AGY_TIER = {"top": "neon", "balanced": "hydrogen", "cheap": "carbon"}  # PREFER's order
 AGY_CLAUDE_TIER = {"top": "opus", "balanced": "sonnet", "cheap": "haiku"}
 CODEX_NAME = {"balanced": "sol", "cheap": "luna"}  # tier names; the top is the provider's own flagship
@@ -332,6 +338,43 @@ def tier_chain(target, tier, fallbacks=(), now=None):
     return live or chain[-1:]  # never nothing to try: the lowest tier is tried even when refused
 
 
+def older_models(target, model, now=None):
+    """Earlier releases of the same tier name as `model` on this account (claude-opus-5-5 for opus, gpt-6.2-astra for
+    gpt-6.3-astra), newest first: what a panel's repeat slots use for a view that differs from the first's. A shared or
+    work account has none: a repeat there is the same model."""
+    now = now or time.time()
+    tool, account = target.split(":", 1)
+    if budget.TARGETS[target].other or budget.TARGETS[target].group == "work":
+        return []
+    if tool == "claude":
+        return [m for m in CLAUDE_OLDER.get(model, ()) if not refused(target, m, now)]
+    got = listed(tool, account, now) or []
+    pat = {"codex": CODEX_TIER, "agy": GEMINI, "agy-claude": AGY_CLAUDE}.get(tool)
+    me = pat.match(model) if pat else None
+    if not me:
+        return []
+    name = me.group(2)
+    return [m for m in got if m != model and (pat.match(m) or [0, 0, None])[2] == name and not refused(target, m, now)]
+
+
+def view_chain(target, tier, view=0, fallbacks=(), now=None):
+    """tier_chain, for the panel slot `view` (0: the first lane on this account, 1: the second, ...). The first lane
+    gets the tier's best model; a later one starts at the next model that differs from the earlier ones: the same
+    tier's older releases first, then the tier below (never the cheap tier, unless that is the kind's own: a weak model
+    is no second opinion). The models it passes over stay at the end as fallbacks."""
+    chain = tier_chain(target, tier, fallbacks, now)
+    if not view or not chain or budget.TARGETS[target].other or budget.TARGETS[target].group == "work":
+        return chain
+    try:
+        cheap = tier_models(target, now).get("cheap") if tier != "cheap" else None
+        views = [chain[0]] + [m for m in older_models(target, chain[0], now) if m not in chain] \
+            + [m for m in chain[1:2] if m != cheap]
+    except OSError:
+        return chain
+    k = view % len(views)
+    return views[k:] + views[:k] + [m for m in chain if m not in views]
+
+
 def model_tier(target, model):
     """The tier a model belongs to on a work account: Claude by alias or id, Codex by its name (luna, sol, else the
     flagship). Anything unrecognised counts as top, so a limit never lets an unknown model through."""
@@ -429,7 +472,8 @@ def main(argv):
         record(*argv[1:])
     elif argv[:1] == ["--tier"] and len(argv) >= 3 and ":" in argv[2]:
         try:
-            print(" ".join(tier_chain(argv[2], argv[1], argv[3:])))
+            view = os.environ.get("DELEGATE_VIEW", "")  # the panel slot on this account (delegate-cli sets it)
+            print(" ".join(view_chain(argv[2], argv[1], int(view) if view.isdigit() else 0, argv[3:])))
         except (OSError, ValueError):
             print(" ".join(argv[3:]))
     elif argv[:1] == ["--work-cap"] and len(argv) == 2:

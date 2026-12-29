@@ -1451,11 +1451,13 @@ def cmd_run(a):
             prompt += FOOTER
         with open(f"{rundir}/prompt.md", "w") as f:
             f.write(prompt)
+        views, want = lane_views(targets, a.tier)
         plan = {"targets": targets, "chain": a.chain, "write": a.write, "workdir": workdir, "group": a.group,
                 "caller": b.caller()[0], "started": now.timestamp(), "by": os.getpid(), "by_start": proc_start(os.getpid()),
                 "from": os.getcwd(), "session": caller_session(),
                 "keep_model": len({b.TARGETS[t].kind for t in targets}) == 1, "effort": a.effort,
                 "kind": a.kind, "tier": a.tier, "lapse_only": a.lapse_only, "named": bool(a.target),
+                **({"views": views} if any(views) else {}), **({"want": want} if any(want) else {}),
                 **({"avoid": sorted(AVOIDED)} if AVOIDED else {}),
                 **({"web_off": True} if web_off else {}), **({"guard": guard} if guard else {}),
                 **({"confine": True, "allow_read": allow_read, "allow_write": allow_write} if confined else {}),
@@ -2068,6 +2070,21 @@ def child_pids(rundir):
 MODEL_MARK = "delegate-model: "  # delegate.sh's line naming the model that answered
 
 
+def lane_views(targets, tier):
+    """-> ([view], [wanted model]) per lane: a panel's second lane on one account is view 1, and starts at another model
+    (models.view_chain), so a panel with more lanes than accounts still gets different opinions. `wanted` is the model
+    the lane starts with (None: unknown), which `delegate wait` compares with the model that answered."""
+    views = [targets[:i].count(t) for i, t in enumerate(targets)]
+    want = []
+    for t, v in zip(targets, views):
+        try:
+            chain = mdl.view_chain(t, tier, v) if tier else []
+        except (OSError, ValueError, KeyError):
+            chain = []
+        want.append(chain[0] if chain else None)
+    return views, want
+
+
 def run_one(rundir, i, target, prompt_file, plan):
     env = {k: v for k, v in os.environ.items()
            if k not in ("DELEGATE_SHARED_OK", "DELEGATE_SHARED_LAPSE", "DELEGATE_WRITE", "DELEGATE_SNAPSHOT",
@@ -2091,6 +2108,9 @@ def run_one(rundir, i, target, prompt_file, plan):
         env["DELEGATE_GH_CWD"] = plan.get("from") or ""
     # also caps an unset effort (some defaults are high); delegate.sh caps it on a shared account
     env.pop("DELEGATE_TIER", None)  # the caller's environment never picks the tier: the run's kind does
+    env.pop("DELEGATE_VIEW", None)
+    if (plan.get("views") or [0] * i)[i - 1]:
+        env["DELEGATE_VIEW"] = str(plan["views"][i - 1])  # a repeat lane on one account: another model than the first
     if plan.get("tier"):
         env["DELEGATE_TIER"] = plan["tier"]
     effort = budget_effort(target, plan.get("effort"), datetime.now(timezone.utc))
@@ -2328,6 +2348,14 @@ def cmd_supervise(rundir):
         open(f"{rundir}/done", "w").close()
 
 
+def model_note(res, want):
+    """The model that answered, and what it stands in for: ` [model]`, or ` [model; wanted X]` when a lane fell through."""
+    got = res.get("model")
+    if not got or not res.get("ok"):
+        return ""
+    return f" [{got}; wanted {want}]" if want and got != want else f" [{got}]"
+
+
 def report(rundir):
     """Print one line per target; -> (finished, any failed)."""
     try:
@@ -2338,17 +2366,25 @@ def report(rundir):
     finished = not alive(rundir)
     gone = finished and not os.path.exists(f"{rundir}/done")
     failed = False
+    missing, wants = [], plan.get("want") or []
     for i, t in enumerate(plan["targets"], 1):
         try:
             with open(f"{rundir}/{i}.status") as f:
                 res = json.load(f)
             failed |= not res["ok"]
             moved = f" (after {res['after']})" if res.get("after") else f" ({res['hint']})" if res.get("hint") else ""
-            print(f"{i} {res.get('target', t):<17} {'ok  ' if res['ok'] else ''}{res['line']}{moved}")
+            want = wants[i - 1] if i <= len(wants) else None
+            print(f"{i} {res.get('target', t):<17} {'ok  ' if res['ok'] else ''}{res['line']}{moved}{model_note(res, want)}")
+            if not res["ok"]:
+                missing.append(f"{i} {res.get('target', t)}" + (f" ({want})" if want else ""))
         except (OSError, ValueError):
             mins = int((time.time() - plan["started"]) // 60)
             print(f"{i} {t:<17} {'FAIL: the run was killed' if finished else f'running {mins}m'}")
             failed |= finished
+            if finished:
+                missing.append(f"{i} {t}")
+    if finished and missing and len(plan["targets"]) > 1:  # a panel: say whose opinion is not there
+        print(f"missing: {', '.join(missing)} ({len(plan['targets']) - len(missing)} of {len(plan['targets'])} answered)")
     if gone:  # the supervisor was killed outright: stop what it left running, then clean up, once
         kill_sessions(child_pids(rundir))
         drop_snapshot(rundir)

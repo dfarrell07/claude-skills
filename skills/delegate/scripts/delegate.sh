@@ -187,6 +187,7 @@ export DELEGATE_DEPTH=1 PATH=$here/nodelegate:$PATH
 [[ -z $ghsock ]] || export DELEGATE_GH_SPOOL=$ghsock PATH=$here/ghshim:$PATH
 [[ -z $fenced ]] || unset DELEGATE_GH_SPOOL  # nor the caller's own broker
 unset DELEGATE_SHARED_OK DELEGATE_TIER
+view=${DELEGATE_VIEW:-}; unset DELEGATE_VIEW  # models.py reads it: a panel's later lane on this account starts at another model
 # A CLI that is not installed is not a failed run of it: say so (delegate-cli then tries another target, and the
 # account is not held as logged out).
 command -v "$tool" >/dev/null || { echo "FAIL $target: $tool is not installed (not on PATH)" >&2; exit 127; }
@@ -195,7 +196,7 @@ if [[ -z $model && ( -z $shared || ( $tool == claude && -n $tier ) ) && ( $tool 
   # The tier's model and the tiers below it, or the newest models the account lists; then the static list. Models the
   # account refused are left out (models.py: a week; claude:work, until its monthly quota resets).
   # shellcheck disable=SC2086  # the static list is space-separated words
-  if [[ -n $tier ]]; then found=$(python3 -I "$here/models.py" --tier "$tier" "$target" $dmodels 2>/dev/null) || found=''
+  if [[ -n $tier ]]; then found=$(DELEGATE_VIEW=$view python3 -I "$here/models.py" --tier "$tier" "$target" $dmodels 2>/dev/null) || found=''
   else found=$(python3 -I "$here/models.py" "$target" $dmodels 2>/dev/null) || found=''; fi
   [[ -z $found ]] || dmodels=$found
 fi
