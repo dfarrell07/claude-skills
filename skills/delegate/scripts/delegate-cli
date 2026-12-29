@@ -95,7 +95,7 @@ delegate: hand a self-contained task to agents on other models and accounts.
   delegate subagent-gate                      (PreToolUse hook on Agent: picks haiku for an unnamed Explore and
                                                sonnet for an unnamed general-purpose (Plan too while behind pace),
                                                keeps a named model, points to delegate while behind pace, refuses
-                                               only while this session's own pool is spent; DELEGATE_ALLOW_SUBAGENTS=1
+                                               while this session's own pool is spent or nearly; DELEGATE_ALLOW_SUBAGENTS=1
                                                lifts it)
   delegate group [--dir D] [--strict]         (a stub for old launchers: prints personal, exits 0; --group no longer routes)
   delegate wait <dir> [--timeout SECONDS]    (default 300; exit 0 all ok, 1 some failed, 124 still running)
@@ -229,6 +229,11 @@ def lapse_minutes(why, committed=0.0):
     return None if not lapse or lapse.left_5h is None else (lapse.left_5h - b.SHARED_LAPSE_KEEP_5H - committed) / LAPSE_BURN
 
 
+def lapse_min_run():
+    """The least a lapse run may last: LAPSE_MIN_RUN, but never above LAPSE_RUN_MAX (set both and every run would be refused)."""
+    return min(LAPSE_MIN_RUN, LAPSE_RUN_MAX)
+
+
 def lapse_cut(target, why, now, committed=None, admitted=None):
     """-> (seconds a run starting now in a shared lapse may last, why it may not start). (None, None): no lapse, or no figure
     to size it by. The one rule for it: the pick, a named target and `advice` ask it before a run is announced, and run_one
@@ -240,13 +245,13 @@ def lapse_cut(target, why, now, committed=None, admitted=None):
     mins = lapse_minutes(why, committed)
     if mins is None:
         return None, None
-    if mins < LAPSE_MIN_RUN:
+    if mins < lapse_min_run():
         return 0, (f"the 5h window has room for {max(int(mins), 0)} min above the owner's margin (runs already going may still "
-                   f"spend {committed:.0f}% of it), a run needs {LAPSE_MIN_RUN}")
+                   f"spend {committed:.0f}% of it), a run needs {lapse_min_run()}")
     cut = reset_cut(why, int(min(mins, LAPSE_RUN_MAX) * 60), target, now, admitted)
-    if cut < LAPSE_MIN_RUN * 60:
+    if cut < lapse_min_run() * 60:
         return 0, ("the declared usage reset it was admitted on expires too soon (or is gone) for a run of "
-                   f"{LAPSE_MIN_RUN} min")
+                   f"{lapse_min_run()} min")
     return cut, None
 
 
@@ -513,7 +518,7 @@ def free_at(target, now):
     k = max(0, len(ends) - allowed)
     end = ends[k]
     if room is not None and (
-            room - sum(x - stamp for x in ends) / 60 < LAPSE_MIN_RUN  # what they spend until then, and may still spend after, leaves too little for a run (lapse_cut)
+            room - sum(x - stamp for x in ends) / 60 < lapse_min_run()  # what they spend until then, and may still spend after, leaves too little for a run (lapse_cut)
             or (room - sum(min(x, end) - stamp for x in ends) / 60) * LAPSE_BURN // LAPSE_SLOT_STEP < len(ends) - 1 - k):  # or for as many at once (slots_allowed)
         end = ends[-1]
     return None if end == float("inf") else end
@@ -957,9 +962,19 @@ def alive(rundir):
         with open(f"{rundir}/plan.json") as f:
             plan = json.load(f)
         pid, plan_started = plan.get("pid"), plan.get("started")
+        by, by_start = plan.get("by"), plan.get("by_start")
     except (OSError, ValueError):
         return True
-    if not pid:
+    if not pid:  # no supervisor yet: the `run` that announced it is starting it, unless that `run` was killed
+        if by:
+            try:
+                os.kill(by, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                pass
+            if by_start and proc_start(by) not in (None, by_start):
+                return False  # that pid is another process now
         return True
     try:
         os.kill(pid, 0)
@@ -1277,8 +1292,11 @@ def cmd_run(a):
     elif a.prompt_file == "-":
         prompt = sys.stdin.read()
     elif a.prompt_file:
-        with open(a.prompt_file) as f:
-            prompt = f.read()
+        try:
+            with open(a.prompt_file) as f:
+                prompt = f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            die(f"cannot read --prompt-file {a.prompt_file}: {e.strerror if isinstance(e, OSError) else 'not text'}")
     else:
         die("give --prompt \"text\" or --prompt-file F")
     if not prompt.strip():
@@ -1566,7 +1584,7 @@ def refusal_why(d, now):
     if ends and not any(a["state"] == "ok" for a in d["accounts"].values()):
         parts.append(f"retry after {datetime.fromtimestamp(min(ends), timezone.utc):%H:%M}Z when a busy account frees, "
                      "or run `delegate tokens` to see every account's state")
-    else:
+    elif parts:
         parts.append("`delegate tokens` shows each account's state")
     return "; ".join(parts) or "none set up on this machine"
 
@@ -1668,7 +1686,7 @@ ENV_FOLLOWS = {"general-purpose"}  # built-ins Claude Code moves to CLAUDE_CODE_
 def subagent_steer(hook, now):
     """-> None to leave a subagent call alone, or (decision, input or None, text) for the PreToolUse hook: ("steer",
     new input, note) picks a model for an unnamed built-in subagent, ("note", None, note) only adds a note, ("deny",
-    None, why) refuses, only while this session's own pool is spent (blocked) and delegate has room in this session's
+    None, why) refuses, only while this session's own pool is spent or nearly (blocked, scarce) and delegate has room in this session's
     group, and never a subagent that runs on haiku. A model the call names is always kept: the calling agent judged
     it; so is CLAUDE_CODE_SUBAGENT_MODEL where Claude Code applies it. A fork keeps its parent's model whatever it
     names, so it is never steered, but it is refused while the pool is spent and noted while behind pace. Nothing for
@@ -2300,6 +2318,8 @@ def cmd_wait(rundir, timeout):
     rundir = os.path.realpath(rundir)
     if not os.path.isdir(rundir):  # a mistyped folder never gets a pid: waiting would only sleep out the timeout
         die(f"no run folder {rundir}")
+    if not os.path.exists(f"{rundir}/plan.json"):  # `run` writes it before it prints the folder: this is not a run
+        die(f"{rundir} is not a delegate run directory")
     end = time.time() + timeout
     while alive(rundir) and time.time() < end:
         time.sleep(min(5, max(end - time.time(), 0.1)))
@@ -2806,7 +2826,7 @@ def account_advice(row, now):
         mins = lapse_minutes(row["why"], pending_burn(t) + committed_burn(t, None, now.timestamp())) if lapse else None
         if mins is not None:  # each run reserves its whole cut of the 5h window: only as many as run_one would start
             grace, n = limits.lookup(limits.KNOBS["KILL_GRACE"])[0] / 60, 0
-            while n < free and mins >= LAPSE_MIN_RUN:
+            while n < free and mins >= lapse_min_run():
                 mins, n = mins - min(mins, LAPSE_RUN_MAX) - grace, n + 1
             free = n
         runs = free if lapse else min(free, 1 if v in ("ok", "spare") else 0)  # (a stale lapse: a run reads it again first)
@@ -2841,7 +2861,7 @@ def account_advice(row, now):
     if t == b.ANCHOR:  # spent last by `run` itself: advice never asks for work to go there
         runs, urgency = 0, 0.0
     idle = idle_minutes(t, now) if runs and lapse else None  # only a shared lapse: `--lapse-only` is what the text view names
-    unattended = bool(runs and lapse and (room is None or room >= LAPSE_MIN_RUN)  # a run is admitted only with room
+    unattended = bool(runs and lapse and (room is None or room >= lapse_min_run())  # a run is admitted only with room
                       and (idle is None or idle >= IDLE_LAPSE_MIN))
     return {"target": t, "verdict": v, "idle_min": None if idle is None else round(idle), "unattended": unattended, "pace": None if row["r"] is None else round(row["r"], 2), "room_min": room,
             "pace_with_resets": pace2, "reset_extra_pct": round(extra, 1), "clicks": clicks,

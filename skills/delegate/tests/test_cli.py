@@ -2589,6 +2589,12 @@ class Kinds(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
                               capture_output=True, text=True, cwd=tempfile.gettempdir())
 
+    def test_a_prompt_file_that_cannot_be_read_is_an_error_not_a_traceback(self):
+        p = self.run_cli("run", "--group", "personal", "--kind", "review", "--prompt-file", f"{tempfile.gettempdir()}/no-such-prompt-file.md")
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("cannot read --prompt-file", p.stderr)
+
     def test_lapse_only_needs_a_shared_account_named(self):
         for extra in ((), ("--target", "codex:personal")):
             p = self.run_cli("run", "--group", "personal", "--kind", "audit", "--lapse-only", "--prompt", "x", *extra)
@@ -4076,6 +4082,16 @@ class Wait(unittest.TestCase):
         self.assertIn("no run folder", err.getvalue())
         self.assertLess(time.time() - started, 5)
 
+    def test_a_folder_that_is_not_a_run_ends_the_wait_at_once(self):
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other)
+        started = time.time()
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as e:
+            cli.cmd_wait(other, 600)
+        self.assertEqual(e.exception.code, 2)
+        self.assertIn("not a delegate run directory", err.getvalue())
+        self.assertLess(time.time() - started, 5)
+
     def test_still_running_is_124_with_partial_results(self):
         code, out = self.wait()
         self.assertEqual(code, 124)
@@ -4286,6 +4302,18 @@ class Sweep(unittest.TestCase):
         self.assertTrue(os.path.exists(f"{starting}/src"))
         self.assertTrue(os.path.exists(f"{live}/src"))
         self.assertEqual(self.killed, [[]], "children of the dead run only, none left here")
+
+    def test_a_run_whose_run_command_was_killed_before_its_supervisor_started_is_not_alive(self):
+        killed = self.run_dir("killed", plan={"by": self.dead_pid, "started": time.time()})
+        starting = self.run_dir("starting", plan={"by": os.getpid(), "started": time.time()})
+        reused = self.run_dir("reused", plan={"by": os.getpid(), "by_start": 1, "started": time.time()})
+        with unittest.mock.patch.object(cli, "proc_start", lambda pid: 2):
+            self.assertFalse(cli.alive(killed))
+            self.assertTrue(cli.alive(starting))
+            self.assertFalse(cli.alive(reused), "that pid is another process now")
+            cli.sweep()
+        self.assertFalse(os.path.exists(f"{killed}/src"), "the snapshot of a run that never started is dropped")
+        self.assertTrue(os.path.exists(f"{starting}/src"))
 
     def test_a_run_with_no_snapshot_is_left_and_stray_files_do_not_stop_the_sweep(self):
         plain = self.run_dir("plain", src=False, plan={"pid": self.dead_pid})
@@ -4570,6 +4598,13 @@ esac
                 self.assertLessEqual(secs, int(left.total_seconds()) - grace, case)
             else:
                 self.assertIn("declared usage reset it was admitted on", res["line"], case)
+
+    def test_a_minimum_run_above_the_maximum_does_not_refuse_every_run(self):
+        """LAPSE_MIN_RUN may be set to 30 and LAPSE_RUN_MAX to 6: a 6-minute run is then the least that starts."""
+        with unittest.mock.patch.object(cli, "LAPSE_MIN_RUN", 30), unittest.mock.patch.object(cli, "LAPSE_RUN_MAX", 6):
+            cut, why = cli.lapse_cut("claude:personal2", lapse_why("shared lapse: x", 100), datetime.now(timezone.utc), committed=0.0)
+        self.assertIsNone(why)
+        self.assertEqual(cut, 360)
 
     def test_a_lapse_run_is_cut_before_the_window_reaches_the_owners_margin(self):
         t = "claude:personal2"
