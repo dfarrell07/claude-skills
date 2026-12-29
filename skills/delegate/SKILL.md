@@ -52,7 +52,7 @@ delegate lease acquire TARGET --ttl MIN | release TARGET [ID] | list   a slot ho
 delegate advice [--content personal|internal|open] [--json]                    where work should go now: runs to start, urgency, prompt kind, and `unattended` when a lapsing account has had no ok run on this machine for IDLE_LAPSE_MIN minutes (read-only, for schedulers)
 delegate resets add|list|set|used|remove|advice          declared usage resets and when each is worth a click: references/resets.md
 delegate run --kind lookup|review|audit [--content personal|internal|open] [--diverse N | --target T ...] [--chain]
-             [--in-place [--write]] [--lapse-only] [--spill] [--wait SECS] [--web on|off] [--guard DIR]
+             [--not TARGET]... [--in-place [--write]] [--lapse-only] [--spill] [--wait SECS] [--web on|off] [--guard DIR]
              [--confine [--allow-read DIR]... [--allow-write DIR]...] (--prompt "text" | --prompt-file F | --prompt-file -)
 delegate wait <dir> [--timeout S]           exit 0 all ok, 1 some failed, 124 still running: wait again
 delegate status <dir>                       never blocks; same exit codes as wait
@@ -148,6 +148,9 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   runs the same kind's model again. When your own Claude pool is well ahead of pace, a `--diverse` panel (not
   `--write` or `--chain`; open content only) says so in its notes: add one built-in subagent reviewer on the other Claude model, from a
   pool that would otherwise lapse.
+- **`--not TARGET`** (repeatable, with `--diverse` or alone, never with `--target`) keeps an account out of the pick: a pick gives
+  a held work account its one run when nothing else can take it, and a caller that is saving that account (say `--not codex:work`)
+  gets the other accounts or the refusal instead. Unknown names are refused.
 - **Even drain**: every run, and every panel slot, goes to the usable account with the most spare for the time left
   (best pace first), so accounts drain evenly without naming targets. All limits today are account-wide; if an account
   gains a limit for one model only, a model whose limit is tight is tried last. A single run uses the account's best

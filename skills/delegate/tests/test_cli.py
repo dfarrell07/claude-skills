@@ -1055,7 +1055,7 @@ class Pick(unittest.TestCase):
                             if t in d["accounts"] and d["accounts"][t]["state"] != "left out":
                                 self.assertNotEqual(d["accounts"][t]["state"], "ok", f"{t} is held by a run")
 
-    def run_it(self, group_env=None):
+    def run_it(self, group_env=None, **extra):
         """The real cmd_run on the fixtures, stopped where it would start the run: -> (exit code, the targets steer left, stderr)."""
         class Stop(Exception):
             pass
@@ -1076,8 +1076,9 @@ class Pick(unittest.TestCase):
                 unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err):
             os.environ.pop("DELEGATE_DEPTH", None)  # not inside another delegated run, whatever runs these tests
             try:
-                cli.cmd_run(argparse.Namespace(kind="review", effort=None, group="open", content=None, target=None, diverse=None,
-                                               write=False, in_place=False, chain=False, prompt="x", prompt_file=None))
+                cli.cmd_run(argparse.Namespace(**{**dict(kind="review", effort=None, group="open", content=None, target=None,
+                                                         diverse=None, write=False, in_place=False, chain=False, prompt="x",
+                                                         prompt_file=None), **extra}))
                 code = 0
             except Stop:
                 code = 0
@@ -1114,6 +1115,30 @@ class Pick(unittest.TestCase):
                                     self.assertEqual(d["accounts"][t]["state"], "ok", d)
                             elif not d["instead"]:
                                 self.assertIn(cli.refusal_why(d, NOW).split("; ")[0], err)
+
+    def test_not_keeps_an_account_out_of_a_pick_that_would_take_it(self):
+        self.addCleanup(setattr, cli, "leases_active", cli.leases_active)
+        cli.leases_active = lambda *a, **k: []
+        self.addCleanup(setattr, cli, "AVOIDED", cli.AVOIDED)
+        self.readings_all([row("agy:personal2", "blocked"), row("claude:personal2", "blocked"), row("codex:work", "hold", 0.2)])
+        self.gaps = {"codex:work": 0}
+        code, targets, err = self.run_it()
+        self.assertEqual((code, targets), (0, ["codex:work"]), "a held work account takes one run when nothing else can")
+        code, targets, err = self.run_it(avoid=["codex:work"])
+        self.assertNotEqual(code, 0, "left out: no run at all")
+        self.readings_all([row("agy:personal2", r=1.2), row("claude:personal2", r=1.1), row("codex:work", "hold", 0.2)])
+        code, targets, err = self.run_it(avoid=["agy:personal2"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("agy:personal2", targets)
+        self.assertEqual(cli.left_reason("agy:personal2", None, False, False), "left out with --not", "explain says why")
+
+    def test_not_is_refused_with_target_and_for_an_unknown_account(self):
+        for argv, text in ((["--kind", "review", "--target", "agy:personal", "--not", "codex:work", "--prompt", "x"], "not with --target"),
+                           (["--kind", "review", "--not", "codex:wrok", "--prompt", "x"], "unknown target codex:wrok")):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as e,                     unittest.mock.patch.object(sys, "argv", ["delegate-cli", "run", *argv]):
+                cli.main()
+            self.assertNotEqual(e.exception.code, 0)
+            self.assertIn(text, err.getvalue())
 
     def test_the_view_follows_this_sessions_content_class(self):
         """An internal-content session sees only work accounts (as run does), and the advice for no account is the class's."""
