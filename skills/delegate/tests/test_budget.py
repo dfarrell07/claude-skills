@@ -42,6 +42,7 @@ H = timedelta(hours=1)
 
 
 b.USED_FILE = os.devnull  # never the owner's recorded figures
+b.HITS_FILE = os.path.join(tempfile.mkdtemp(), "limit-hits.json")  # never this machine's recorded limits
 b.RUNS_DIR = os.devnull  # nor this machine's run history
 
 
@@ -1796,6 +1797,80 @@ class Plan(unittest.TestCase):
         self.assertIsNone(b.plan(five(50, 2 * H), NOW))
         self.assertIsNone(b.plan(b.Pool("30d", 50, timedelta(days=30), NOW + timedelta(days=15)), NOW))
         self.assertIsNone(b.plan(b.Pool("week sonnet", 50, b.WEEK, NOW + b.WEEK / 2, "sonnet"), NOW))
+
+
+LNOW = datetime(2026, 12, 29, 18, 0, tzinfo=timezone.utc)
+CODEX_FULL = "FAIL codex:personal: ...e to Plus to continue using Codex (https://x), or try again at Dec 30th, 2026 4:46 AM. ERROR: You've hit your usage limit."
+AGY_FULL = 'FAIL agy-claude:personal: ... quota reached. Please switch to Gemini models. Resets in 104h0m25s.","status":"RESOURCE_EXHAUSTED"'
+
+
+class LimitHit(unittest.TestCase):
+    """A run told its limit is reached keeps that target out until the reset, whatever a usage feed says."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(setattr, b, "HITS_FILE", b.HITS_FILE)
+        b.HITS_FILE = os.path.join(self.tmp, "cache", "limit-hits.json")
+        self.room = [b.Pool("week", 90, b.WEEK, LNOW + timedelta(days=3)), b.Pool("5h", 90, b.H5, LNOW + 2 * H)]  # plenty left
+
+    def test_the_reset_is_read_from_each_clis_own_words(self):
+        self.assertEqual(b.parse_reset(CODEX_FULL, LNOW), datetime(2026, 12, 30, 4, 46, tzinfo=timezone.utc))
+        self.assertEqual(b.parse_reset(AGY_FULL, LNOW), LNOW + timedelta(hours=104, seconds=25))
+        self.assertEqual(b.parse_reset("hit your limit · resets 3pm", NOW), datetime(2026, 11, 24, 15, 0, tzinfo=timezone.utc) + timedelta(days=1))
+        self.assertEqual(b.parse_reset("resets 5:30pm (Europe/Berlin)", NOW), datetime(2026, 11, 25, 16, 30, tzinfo=timezone.utc))
+        self.assertEqual(b.parse_reset("limit reached|1795000000", NOW), datetime.fromtimestamp(1795000000, timezone.utc))
+        here = LNOW.astimezone()  # codex's same-day form has no date: the next occurrence of that clock time, local
+        for delta in (timedelta(hours=3), -timedelta(hours=3)):
+            at = here + delta
+            text = "try again at %d:%02d %s." % (at.hour % 12 or 12, at.minute, "AM" if at.hour < 12 else "PM")
+            want = (at.replace(second=0, microsecond=0) + (timedelta(days=1) if delta < timedelta(0) else timedelta(0))).astimezone(timezone.utc)
+            self.assertEqual(b.parse_reset(text, LNOW), want, text)
+        for text in ("rate limit, try again in 20s", "quota exceeded", "resets in", "resets 13pm", "try again at Foo 3rd, 2026 4:46 AM"):
+            self.assertIsNone(b.parse_reset(text, NOW), text)
+
+    def test_a_target_that_hit_its_limit_is_blocked_until_the_reset_over_a_good_reading(self):
+        self.assertEqual(b.judge("codex:personal", self.room, LNOW)[0], "ok")
+        self.assertTrue(b.record_limit_hit("codex:personal", CODEX_FULL, LNOW))
+        verdict, _, why = b.judge("codex:personal", self.room, LNOW)
+        self.assertEqual(verdict, "blocked")
+        self.assertIn("hit its limit in a run, resets in 10h46m", why)
+        self.assertEqual(b.judge("codex:personal", self.room, LNOW + timedelta(hours=11))[0], "ok", "the reset has passed")
+        self.assertEqual(b.judge("claude:personal", self.room, LNOW)[0], "ok", "another target is not held")
+
+    def test_only_a_wait_that_can_be_a_reset_is_recorded(self):
+        for text in ("rate limit, try again in 20s", "resets in 30s", "hit your usage limit", "resets in 40d", "quota"):
+            self.assertFalse(b.record_limit_hit("codex:personal", text, LNOW), text)
+        self.assertEqual(b.load_hits(), {})
+
+    def test_a_broken_or_foreign_hits_file_holds_nothing(self):
+        os.makedirs(os.path.dirname(b.hits_path()))
+        for content in ("{", "[]", '{"codex:personal": 5, "claude:personal": {"until": "x"}}'):
+            with open(b.hits_path(), "w") as f:
+                f.write(content)
+            self.assertIsNone(b.limit_hit("codex:personal", LNOW), content)
+            self.assertIsNone(b.limit_hit("claude:personal", LNOW), content)
+
+    def test_a_fresh_look_clears_what_was_recorded_for_the_targets_it_reads(self):
+        b.record_limit_hit("codex:personal", CODEX_FULL, LNOW)
+        b.record_limit_hit("agy-claude:personal", AGY_FULL, LNOW)
+        b.clear_limit_hits(["codex:personal"])
+        self.assertIsNone(b.limit_hit("codex:personal", LNOW))
+        self.assertIsNotNone(b.limit_hit("agy-claude:personal", LNOW))
+
+    def test_a_fresh_read_of_the_rows_clears_a_recorded_limit(self):
+        b.record_limit_hit("codex:personal", CODEX_FULL, LNOW)
+        saved = b.readings
+        self.addCleanup(setattr, b, "readings", saved)
+        b.readings = lambda targets, *a, **k: {t: (self.room, 0) for t in targets}
+        b.rows(["codex:personal"], LNOW, refresh=False)
+        self.assertIsNotNone(b.limit_hit("codex:personal", LNOW))
+        b.rows(["codex:personal"], LNOW, refresh=True)
+        self.assertIsNone(b.limit_hit("codex:personal", LNOW))
+
+    def test_an_old_hit_is_dropped_when_another_is_recorded(self):
+        b.record_limit_hit("codex:personal", CODEX_FULL, LNOW)
+        b.record_limit_hit("agy-claude:personal", AGY_FULL, LNOW + timedelta(hours=11))
+        self.assertEqual(list(b.load_hits()), ["agy-claude:personal"])
 
 
 if __name__ == "__main__":

@@ -1875,9 +1875,9 @@ RUN_MODE_REFUSAL = re.compile(r"needs (bubblewrap|sandbox-exec)|--confine|--web 
 
 def record_unusable(results, now):
     """A target delegate.sh reported unable to sign in or unsupported here: kept out of picks for a while (6 hours; 30
-    minutes when the CLI said only 401/403 and never that the login is gone). A quota failure only voids the cached
-    reading, so the next pick reads the account again. Only delegate's own markers count, never words in a child's
-    output."""
+    minutes when the CLI said only 401/403 and never that the login is gone). A quota failure voids the cached
+    reading (run_one has already kept the target out until the reset, when the CLI named one: note_limit). Only
+    delegate's own markers count, never words in a child's output."""
     for r in results:
         if r["ok"] or r["target"] not in b.TARGETS:
             continue
@@ -1891,6 +1891,17 @@ def record_unusable(results, now):
                 b.mark_unusable(twin.id, "logged out: a run failed: " + r["line"][:120], now, hold)
         elif fail_class(r["line"]) == "quota":
             b.invalidate(r["target"])
+
+
+LIMIT_MARK = re.compile(r"^FAIL \S+: limit reached \[(.*?)\] \.\.\.")  # delegate.sh's own note: the CLI's error line alone
+
+
+def note_limit(target, line, now):
+    """A run on `target` failed with `line`. When delegate.sh marked the CLI's own limit error and it names the reset, keep
+    the target out until then (record_limit_hit). Never words in a child's answer, and `now` is when the run failed (a
+    clock time such as "resets 3pm" is read from that moment, not from the end of a long panel)."""
+    m = LIMIT_MARK.match(line or "")
+    return bool(m) and target in b.TARGETS and b.record_limit_hit(target, m.group(1), now)
 
 
 def fail_class(line):
@@ -2096,6 +2107,8 @@ def run_one(rundir, i, target, prompt_file, plan):
     if ok and not plan.get("write") and only_asked(out):  # nobody can answer it
         ok, line = False, f"FAIL {target}: no answer, only a question ({out})"
     model = ([x[len(MODEL_MARK):].strip() for x in stdout.splitlines() if x.startswith(MODEL_MARK)] or [None])[-1]
+    if not ok:
+        note_limit(target, line, datetime.now(timezone.utc))  # here, at the failure: every path (a retry too) records it
     return {"target": target, "ok": ok, "secs": round(time.time() - start), **({"model": model} if model else {}),
             "line": f"{out} {os.path.getsize(out)}B {verdict_of(out)}" if ok else line or f"FAIL {target}: exit {p.returncode}"}
 

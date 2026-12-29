@@ -52,6 +52,7 @@ _open_work_pool()
 
 NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
 b.USED_FILE = os.devnull  # never the owner's recorded figures
+b.HITS_FILE = os.path.join(tempfile.mkdtemp(), "limit-hits.json")  # never this machine's recorded limits
 b.RUNS_DIR = os.devnull  # nor this machine's run history
 _leases = tempfile.mkdtemp()
 atexit.register(shutil.rmtree, _leases, True)
@@ -745,6 +746,9 @@ class Tokens(unittest.TestCase):
         self.profile = "personal"
         self.rs = [row("claude:personal"), row("claude:personal2", "ok"), row("agy:personal2", "ok"),
                    row("codex:personal", "blocked", why="1d 0% <= 10% floor")]
+        saved_cache = b.load_cache
+        self.addCleanup(setattr, b, "load_cache", saved_cache)
+        b.load_cache = lambda: {}  # nor the readings this machine took
         saved = cli.slot_held, cli.leases_active
         self.addCleanup(lambda: (setattr(cli, "slot_held", saved[0]), setattr(cli, "leases_active", saved[1])))
         cli.leases_active = lambda *a, **k: []
@@ -1671,6 +1675,22 @@ class NoTarget(unittest.TestCase):
 
 
 class FailClass(unittest.TestCase):
+    def test_a_limit_the_cli_names_keeps_the_target_out_until_its_reset_and_a_childs_words_do_not(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(setattr, b, "HITS_FILE", b.HITS_FILE)
+        b.HITS_FILE = os.path.join(tmp, "hits", "limit-hits.json")
+        mark = "FAIL %s: limit reached [%s] ...tail of the run"
+        self.assertTrue(cli.note_limit("codex:personal", mark % ("codex:personal", "ERROR: hit your usage limit, try again at Dec 3rd, 2026 4:46 AM."), NOW))
+        self.assertTrue(cli.note_limit("agy-claude:personal", mark % ("agy-claude:personal", 'AGY_ERROR: quota reached. Resets in 3h0m5s.'), NOW))
+        self.assertFalse(cli.note_limit("claude:personal", mark % ("claude:personal", "You've hit your limit"), NOW))  # no time named
+        # the same words with no delegate.sh note: a quota-worded line, or a child's answer quoting a date, records nothing
+        self.assertFalse(cli.note_limit("agy:personal", "FAIL agy:personal: ...quota reached. Resets in 3h0m5s.", NOW))
+        self.assertFalse(cli.note_limit("agy:personal", "FAIL agy:personal: ...quota. ### 1. try again at Jan 20th, 2027 4:46 AM", NOW))
+        self.assertFalse(cli.note_limit("agy:personal", "/x/1.md 300B VERDICT: try again at Jan 20th, 2027 4:46 AM", NOW))
+        self.assertEqual(sorted(b.load_hits()), ["agy-claude:personal", "codex:personal"])
+        self.assertEqual(b.load_hits()["agy-claude:personal"]["until"], (NOW + timedelta(hours=3, seconds=5)).timestamp())
+
     def test_only_delegates_own_markers_mark_a_target_unusable(self):
         saved = b.mark_unusable
         self.addCleanup(setattr, b, "mark_unusable", saved)

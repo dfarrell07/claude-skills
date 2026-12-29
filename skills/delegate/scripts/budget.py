@@ -977,6 +977,105 @@ def invalidate(target):
             save_cache(cache)
 
 
+LIMIT_HIT_MIN, LIMIT_HIT_MAX = 60, 35 * 86400  # seconds: a shorter wait is a retry hint, a longer one is no reset time
+
+
+HITS_FILE = ".cache/delegate/limit-hits.json"
+
+
+def hits_path():
+    return os.path.join(HOME, HITS_FILE)
+
+
+def load_hits():
+    try:
+        with open(hits_path()) as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {t: h for t, h in got.items() if isinstance(h, dict) and isinstance(h.get("until"), (int, float))} if isinstance(got, dict) else {}
+
+
+def limit_hit(target, now):
+    """The sentence for a target whose run said it had reached its limit, until that limit's reset; else None. It stands
+    over any reading: the CLI's own refusal is firmer than a usage feed that may lag."""
+    h = load_hits().get(target)
+    if h and h["until"] > now.timestamp():
+        return f"hit its limit in a run, resets in {until(datetime.fromtimestamp(h['until'], timezone.utc), now)}"
+    return None
+
+
+def record_limit_hit(target, text, now):
+    """A run on `target` failed with a limit message `text` that names when it resets: keep the target out until then.
+    Returns whether one was recorded (no time named, or a wait too short or too long to be a reset, records nothing)."""
+    end = parse_reset(text, now)
+    if end is None or not LIMIT_HIT_MIN <= (end - now).total_seconds() <= LIMIT_HIT_MAX:
+        return False
+    with file_locked(hits_path()):
+        hits = {t: h for t, h in load_hits().items() if h["until"] > now.timestamp()}
+        hits[target] = {"until": end.timestamp(), "at": now.timestamp()}
+        tmp = f"{hits_path()}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump(hits, f)
+        os.replace(tmp, hits_path())
+    return True
+
+
+def clear_limit_hits(targets):
+    """`budget --fresh`: the owner asked for a new look, so a recorded limit no longer stands."""
+    with file_locked(hits_path()):
+        hits = load_hits()
+        if not any(t in hits for t in targets):
+            return
+        tmp = f"{hits_path()}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump({t: h for t, h in hits.items() if t not in targets}, f)
+        os.replace(tmp, hits_path())
+
+
+MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_abbr) if m}
+RESET_AT = re.compile(r"try again at (?:(\w{3})\w* (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) )?(\d{1,2}):(\d\d) ?([AP]M)", re.I)  # codex
+RESET_IN = re.compile(r"resets? in (?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?![\w])", re.I)  # agy
+RESET_CLOCK = re.compile(r"resets? (?:at )?(\d{1,2})(?::(\d\d))? ?([ap]m)(?: \(([\w/+-]+)\))?", re.I)  # claude
+RESET_EPOCH = re.compile(r"limit reached\|(\d{9,11})")  # claude, older
+
+
+def parse_reset(text, now):
+    """When a CLI's limit message says the limit resets, as an aware datetime; None when it names no time. The clock
+    times are the machine's local time, as the CLIs print them; a bare clock time is its next occurrence."""
+    if m := RESET_EPOCH.search(text):
+        return datetime.fromtimestamp(int(m.group(1)), timezone.utc)
+    if m := RESET_AT.search(text):  # codex: "Dec 30th, 2026 4:46 AM" in local time, or the bare "4:46 AM" (next occurrence)
+        if not 1 <= int(m.group(4)) <= 12 or int(m.group(5)) > 59:
+            return None
+        hour = int(m.group(4)) % 12 + (12 if m.group(6).upper() == "PM" else 0)
+        try:
+            if m.group(1):
+                mon = MONTHS.get(m.group(1).lower())
+                return datetime(int(m.group(3)), mon, int(m.group(2)), hour, int(m.group(5))).astimezone(timezone.utc) if mon else None
+            here = now.astimezone()
+            end = here.replace(hour=hour, minute=int(m.group(5)), second=0, microsecond=0)
+            return (end if end > here else end + timedelta(days=1)).astimezone(timezone.utc)
+        except ValueError:
+            return None
+    if (m := RESET_IN.search(text)) and any(m.groups()):
+        d, h, mi, s = (int(x or 0) for x in m.groups())
+        return now + timedelta(days=d, hours=h, minutes=mi, seconds=s)
+    if m := RESET_CLOCK.search(text):
+        if not 1 <= int(m.group(1)) <= 12 or int(m.group(2) or 0) > 59:
+            return None
+        hour = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "pm" else 0)
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(m.group(4)) if m.group(4) else None
+        except Exception:
+            zone = None
+        here = now.astimezone(zone) if zone else now.astimezone()
+        end = here.replace(hour=hour, minute=int(m.group(2) or 0), second=0, microsecond=0)
+        return (end if end > here else end + timedelta(days=1)).astimezone(timezone.utc)
+    return None
+
+
 def collect(target, now):
     """-> [Pool] or a status string."""
     t = TARGETS[target]
@@ -1471,6 +1570,8 @@ def judge(target, pools, now, own=None, learned=None):
     """-> (verdict, R, reason). `own`: the claude target the caller itself spends (its subagents too). `learned`: the
     target's window/week sums (learn_ratio) and whether its last reading surged ("on"), for the surge test. "surge" is
     "ok" with a week that lapses unless used hard: picked first, each 5h window down to SURGE_KEEP_5H. "spare": shared_assess."""
+    if hit := limit_hit(target, now):  # a run was told its limit is reached: no reading lifts that before the reset
+        return "blocked", None, hit
     if target in WORK_TARGETS and not isinstance(pools, str):  # one budget: a read quota does not lift the pool's hold
         got = recorded(target, now)
         if got and got[0] in ("hold", "blocked"):
@@ -1645,6 +1746,8 @@ def rows(targets, now, refresh=False, probe_shared=(), reuse=0):
     """[{target, verdict, r, why, pools, age}] best first; `pools`: those the target draws on, plus single-model limits
     (agy and agy-claude share one reading, not pools). `reuse`: see readings()."""
     _, own = caller()
+    if refresh:  # a new look (`tk --fresh`, `delegate budget --fresh`): a limit a run was told of no longer stands
+        clear_limit_hits(targets)
     got = readings(targets, now, refresh, probe_shared, reuse)
     learned = load_cache()
     res = []

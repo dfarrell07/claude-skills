@@ -74,6 +74,16 @@ printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "> check the 401 unauthorize
 rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-auth2" 2>&1) || rc=$?
 if [[ $rc == 1 && $err != *"signin failed"* ]]; then echo "ok   echoed words are not a sign-in failure"
 else echo "FAIL echoed words marked: rc=$rc $err"; fail=1; fi
+# A limit the CLI itself reports (its own ERROR: line) is marked "limit reached [...]" in the FAIL line, for delegate-cli
+# to read the reset from; the same words in the child's answer are not.
+printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "ERROR: You hit your usage limit, or try again at Dec 30th, 2026 4:46 AM." >&2; exit 1\n' >"$tmp/bin/codex"
+rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-lim" 2>&1) || rc=$?
+if [[ $rc == 1 && $err == "FAIL codex:work: limit reached [ERROR: You hit your usage limit, or try again at Dec 30th, 2026 4:46 AM.] ..."* ]]; then
+  echo "ok   a limit the CLI reports is marked with its reset"; else echo "FAIL limit marker: rc=$rc $err"; fail=1; fi
+printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "> the usage limit resets: try again at Jan 20th, 2027 4:46 AM"; echo "ERROR: stream disconnected" >&2; exit 1\n' >"$tmp/bin/codex"
+rc=0; err=$(timeout 30 bash "$root/skills/delegate/scripts/delegate.sh" codex:work "$tmp/prompt" "$tmp/out-lim2" 2>&1) || rc=$?
+if [[ $rc == 1 && $err != *"limit reached ["* ]]; then echo "ok   a child's words about a limit are not marked"
+else echo "FAIL child words marked: rc=$rc $err"; fail=1; fi
 # A CLI that is not installed is named as that (exit 127, no sign-in marker), not reported as a failed run. PATH has
 # only the tools delegate.sh needs before it starts the CLI.
 mkdir -p "$tmp/sys"

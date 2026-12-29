@@ -38,6 +38,7 @@ ANCHOR = b.ANCHOR
 OTHERS = ("codex:personal", "agy:personal", "agy-claude:personal")
 ALL = (ANCHOR,) + OTHERS
 b.USED_FILE = os.devnull
+b.HITS_FILE = os.path.join(tempfile.mkdtemp(), "limit-hits.json")  # never this machine's recorded limits
 b.RUNS_DIR = os.devnull  # nor this machine's run history
 b.unmade = lambda t: False
 

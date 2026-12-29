@@ -222,7 +222,10 @@ if [[ $target == claude:work && $tier == top && -z $model && $workcap != cheap ]
   models=("${better[@]}")
 fi
 exec 3>&2 # the trap can fire while the tool's own stderr redirect is still active
-trap 'trap - ERR; echo "FAIL $target: ...$({ tail -c 300 "$err"; head -c 300 "$out"; } 2>/dev/null | tr -s "[:space:]" " ")" >&3 || true; rm -f "$out"' ERR
+# limit_note: the CLI's own limit error line (never the child's answer), set where the run fails; delegate-cli reads a
+# limit's reset time from it alone.
+limit_note=''
+trap 'trap - ERR; echo "FAIL $target: ${limit_note:+limit reached [$limit_note] }...$({ tail -c 300 "$err"; head -c 300 "$out"; } 2>/dev/null | tr -s "[:space:]" " ")" >&3 || true; rm -f "$out"' ERR
 
 # The tool runs in the background so a TERM (the supervisor stopping) can be passed on: `timeout` puts the tool in a
 # process group of its own, which a TERM to this script's group would miss.
@@ -606,13 +609,19 @@ if [[ -z $ok ]]; then
   auth_re="\b(401|403|unauthori[sz]ed|unauthenticated|invalid_api_key|incorrect api key|invalid_grant|not logged in|authentication required|reauthenticat[a-z]*)\b"
   # Only when the CLI itself exited non-zero (not a timeout or a signal), and only its final error: for codex the last
   # stderr line before delegate's own "exited" line, for Claude the first line of its reply.
-  own_error='' tail2=$(grep -v '^[[:space:]]*$' "$err" 2>/dev/null | tail -n 2 || true)
+  own_error='' agy_error='' tail2=$(grep -v '^[[:space:]]*$' "$err" 2>/dev/null | tail -n 2 || true)
   cli_rc=$(sed -n 's/^delegate: .* exited \([0-9]*\)$/\1/p' <<<"$tail2" | tail -n 1)
   if [[ -n $cli_rc && $cli_rc != 0 && $cli_rc != 124 && $cli_rc -lt 128 ]]; then
     case $tool in
       codex)  own_error=$(head -n 1 <<<"$tail2" | grep '^ERROR:' || true) ;;
-      claude) own_error=$(head -n 1 "$out" 2>/dev/null | grep -E '^API Error' | head -c 300 || true) ;;
+      claude) own_error=$(head -n 1 "$out" 2>/dev/null | grep -E "^(API Error|You've hit your)" | head -c 300 || true) ;;
+      agy)    agy_error=$(head -n 1 <<<"$tail2" | grep '^AGY_ERROR: ' | head -c 500 || true) ;;  # (not a sign-in test)
     esac
+  fi
+  limit_src=${own_error:-$agy_error}
+  if [[ -n $limit_src ]] && grep -qiE "usage limit|quota|rate limit|hit your" <<<"$limit_src"; then
+    limit_note=$(head -c 500 <<<"$limit_src" | tr -s '[:space:]' ' ' | tr -d '[]')
+    limit_note=${limit_note% }
   fi
   if [[ -n $loggedout ]] || grep -qiE "$auth_re" <<<"$own_error"; then
     trap - ERR
