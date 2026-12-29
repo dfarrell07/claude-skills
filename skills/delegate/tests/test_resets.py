@@ -206,6 +206,17 @@ class Advice(unittest.TestCase):
         self.assertEqual([a["action"] for a in out], ["skip"] * 3)
         self.assertEqual(out[0]["gain"], 0.0)
 
+    def test_a_weekly_reset_expiring_is_used_in_its_last_hours_unless_the_week_resets_by_then(self):
+        far = NOW + timedelta(days=5)
+        soon = NOW + timedelta(hours=1)
+        a = self.go("weekly", pools(week=5, week_reset=far), exp=soon)[0]  # the windows could not spend it: still last chance
+        self.assertEqual(a["action"], "click")
+        self.assertIn("last chance", a["text"])
+        self.assertAlmostEqual(a["gain"], 95.0)
+        self.assertEqual(self.go("weekly", pools(week=5, week_reset=NOW + timedelta(minutes=30)), exp=soon)[0]["action"], "skip")
+        self.assertEqual(self.go("weekly", pools(week=100, week_reset=far), exp=soon)[0]["action"], "skip")  # nothing to refill
+        self.assertEqual(self.go("weekly", pools(week=50, week_reset=far), exp=NOW + timedelta(hours=3))[0]["action"], "skip")
+
     def test_a_weekly_reset_is_worth_a_click_only_when_the_week_runs_out_before_the_windows_do(self):
         # no weekly reset before expiry (it is 6 days away), 4% left, 40h to go: 8 windows * 8% = 64% > 4%
         far = NOW + timedelta(days=6)
