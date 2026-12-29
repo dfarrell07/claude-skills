@@ -614,7 +614,7 @@ if [[ -z $ok ]]; then
   if [[ -n $cli_rc && $cli_rc != 0 && $cli_rc != 124 && $cli_rc -lt 128 ]]; then
     case $tool in
       codex)  own_error=$(head -n 1 <<<"$tail2" | grep '^ERROR:' || true) ;;
-      claude) own_error=$(head -n 1 "$out" 2>/dev/null | grep -E "^(API Error|You've hit your)" | head -c 300 || true) ;;
+      claude) own_error=$(head -n 1 "$out" 2>/dev/null | grep -E "^(API Error|You've hit your|Claude AI usage limit)" | head -c 300 || true) ;;
       agy)    agy_error=$(head -n 1 <<<"$tail2" | grep '^AGY_ERROR: ' | head -c 500 || true) ;;  # (not a sign-in test)
     esac
   fi
