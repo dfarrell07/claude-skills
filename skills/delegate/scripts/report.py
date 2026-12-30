@@ -122,7 +122,7 @@ def collect(home, since):
                     and hook.get("type") == "hook_success" and str(hook.get("hookName", "")).split(":")[-1] in ("Agent", "Task"):
                 try:
                     out = json.loads(hook.get("stdout") or "{}").get("hookSpecificOutput") or {}
-                except (ValueError, AttributeError):  # not JSON, or JSON that is not an object
+                except (TypeError, ValueError, AttributeError):  # not JSON, or JSON that is not an object
                     out = {}
                 if not isinstance(out, dict):
                     out = {}

@@ -787,10 +787,8 @@ def parse_agy(out, account="personal", now=None):
                 reset = (reset if reset.tzinfo else reset.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
             elif left >= 100:  # agy leaves the time blank until the window's first use: a full, unstarted pool
                 reset = (now or datetime.now(timezone.utc)) + window
-            elif left <= 0:
-                reset = None  # spent, with no time to wait for: assess() blocks on it
             else:
-                continue  # no reset time and not full: nothing to pace on, and an unknown pool must not read as room
+                reset = None  # no time to pace on, but assess() still checks the remaining balance
             pools.append(Pool(f"{group} {label}", left, window, reset))
     return pools or no_figures(out)
 
@@ -1048,19 +1046,22 @@ RESET_CLOCK = re.compile(r"resets? (?:at )?(?:([a-z]{3})[a-z]* (\d{1,2}), )?(\d{
 RESET_EPOCH = re.compile(r"limit reached\|(\d{9,11})")  # claude, older
 
 
-def next_clock(now, hour, minute, zone=None):
+def next_clock(now, hour, minute, zone=None, month=None, day=None, year=None):
     """The next time the wall clock in `zone` (default: the machine's own) shows hour:minute, as aware UTC. Wall-clock
     arithmetic: a DST change before then moves the UTC time, which a fixed-offset astimezone() would not."""
     here = now.astimezone(zone) if zone else now.astimezone().replace(tzinfo=None)
     end = here.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    for when in (end.replace(fold=0), end.replace(fold=1), end + timedelta(days=1)):  # the hour that repeats: its first pass, its second, then tomorrow
-        out = when.astimezone(timezone.utc)  # a naive time is read as the machine's local time
-        back = out.astimezone(zone) if zone else out.astimezone()
-        if back.replace(tzinfo=None) != when.replace(tzinfo=None, fold=0):
-            continue  # that wall-clock time does not exist today (the clocks went forward over it)
-        if out > now:
-            return out
-    return out
+    if month:
+        end = end.replace(year=here.year if year is None else year, month=month, day=day)
+    while True:
+        for fold in (0, 1):  # try both passes through a repeated hour
+            out = end.replace(fold=fold).astimezone(timezone.utc)
+            back = out.astimezone(zone) if zone else out.astimezone()
+            if out > now and back.replace(tzinfo=None) == end.replace(tzinfo=None):
+                return out
+        if year or (month and end.year > here.year):
+            return None  # no valid future occurrence on the given date
+        end = end.replace(year=end.year + 1) if month else end + timedelta(days=1)
 
 
 def parse_reset(text, now):
@@ -1075,7 +1076,7 @@ def parse_reset(text, now):
         try:
             if m.group(1):
                 mon = MONTHS.get(m.group(1).lower())
-                return datetime(int(m.group(3)), mon, int(m.group(2)), hour, int(m.group(5))).astimezone(timezone.utc) if mon else None
+                return next_clock(now, hour, int(m.group(5)), month=mon, day=int(m.group(2)), year=int(m.group(3))) if mon else None
             return next_clock(now, hour, int(m.group(5)))
         except ValueError:
             return None
@@ -1096,13 +1097,9 @@ def parse_reset(text, now):
             if not mon:
                 return None
             try:
-                here = now.astimezone(zone) if zone else now.astimezone().replace(tzinfo=None)
-                end = here.replace(month=mon, day=int(m.group(2)), hour=hour, minute=int(m.group(4) or 0), second=0, microsecond=0)
-                if end <= here:
-                    end = end.replace(year=end.year + 1)
+                return next_clock(now, hour, int(m.group(4) or 0), zone, mon, int(m.group(2)))
             except ValueError:
                 return None
-            return end.astimezone(timezone.utc)
         return next_clock(now, hour, int(m.group(4) or 0), zone)
     return None
 
@@ -1704,7 +1701,9 @@ def needs_read(t, c, stamp, refresh=False, probe=False, reuse=0):
         return False
     if TARGETS[t].shared:
         return probe and (c or {}).get("hold_until", 0) <= stamp and not reusable(c, stamp, reuse)  # not under a sign-in hold
-    return bool(refresh or not c or (c.get("hold_until", 0) <= stamp and (t in LOCAL or expired(c, stamp))))
+    if refresh is True or not c:
+        return True
+    return c.get("hold_until", 0) <= stamp and (refresh == "run" or t in LOCAL or expired(c, stamp))
 
 
 NO_COLLECT = False  # set by delegate-cli's read_only(): readings() returns the cache and never collects, writes or kicks
@@ -1712,8 +1711,8 @@ NO_COLLECT = False  # set by delegate-cli's read_only(): readings() returns the 
 
 def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
     """{target: (pools or status, age in seconds)}. Cached readings younger than CACHE_TTL are reused unless
-    `refresh`. A shared account is never read here unless named in `probe_shared` (each read is a real request on
-    the owner's account) and its last run reading is older than `reuse` seconds; otherwise its last reading is
+    `refresh` ("run" respects sign-in holds, True clears them). A shared account is never read here unless named in
+    `probe_shared` (each read is a real request on the owner's account) and its last run reading is older than `reuse` seconds; otherwise its last reading is
     returned with its age, or a status saying it is unread. Targets on one tool and account share one read."""
     cache, stamp = load_cache(), now.timestamp()
     want = [t for t in targets if needs_read(t, cache.get(t), stamp, refresh, t in probe_shared, reuse)]

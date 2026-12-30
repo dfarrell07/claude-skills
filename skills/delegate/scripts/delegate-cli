@@ -684,8 +684,7 @@ def owner_ok(target, now):
     """Another person's account, read afresh and judged by its owner-first rule (budget.judge)."""
     if b.TARGETS[target].shared:
         return shared_ok(target, now, b.SHARED_RUN_REUSE)  # just before the run: the pick's read, if seconds old, stands
-    held = ((b.load_cache().get(target) or {}).get("hold_until") or 0) > now.timestamp()  # a run found it signed out: only
-    (row,) = b.rows([target], now, refresh=not held)  # the owner's --fresh clears that, not the next run's own check
+    (row,) = b.rows([target], now, refresh="run")  # only the owner's --fresh clears a sign-in hold
     return row["verdict"] == "ok", row["why"] or row["verdict"]
 
 
@@ -1580,7 +1579,7 @@ def read_again(t, state, now):
     if t in b.LOCAL:
         return False  # the view evaluated it just now, as a run does
     if state == "ok" and x.other:  # run_one reads another person's account once more as it starts there (owner_ok)
-        return b.needs_read(t, c, stamp, refresh=True, probe=True, reuse=b.SHARED_RUN_REUSE)
+        return b.needs_read(t, c, stamp, refresh="run", probe=True, reuse=b.SHARED_RUN_REUSE)
     if not b.needs_read(t, c, stamp, probe=x.shared, reuse=b.SHARED_PROBE_MAX_AGE):
         return False
     if state == "busy":  # a shared account is read while it is held only when a lapse may allow it one more run

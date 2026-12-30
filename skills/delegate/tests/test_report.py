@@ -81,7 +81,7 @@ class Report(unittest.TestCase):
     def test_a_hook_whose_output_is_not_an_object_is_neither_steered_nor_refused(self):
         proj = os.path.join(self.home, "projects", "-src-app")
         with open(os.path.join(proj, "s4.jsonl"), "w") as f:
-            for out in ("null", "[]", '"x"', '{"hookSpecificOutput": "x"}', '{"hookSpecificOutput": []}'):
+            for out in ("null", "[]", '"x"', '{"hookSpecificOutput": "x"}', '{"hookSpecificOutput": []}', {"bad": True}):
                 e = hook(30, {})
                 e["attachment"]["stdout"] = out
                 f.write(json.dumps(e) + "\n")

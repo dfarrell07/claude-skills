@@ -991,8 +991,10 @@ class Parsers(unittest.TestCase):
         self.assertTrue(b.kicks("agy", pools, NOW, family="claude"))
         full = [p for p in pools if p.name == "Claude/GPT week"][0]
         self.assertEqual(full.reset, NOW + b.WEEK)
-        mixed = b.parse_agy("A\tWeekly Limit Remaining\t40%\t\nB\tWeekly Limit Remaining\t100%\t\n", now=NOW)
-        self.assertEqual([p.name for p in mixed], ["B week"])  # partly used with no time: skipped, never read as room
+        mixed = b.parse_agy("Gemini Models\tFive Hour Limit Remaining\t2%\t\n"
+                            "Gemini Models\tWeekly Limit Remaining\t90%\t2026-12-01T15:55:09Z\n", now=NOW)
+        self.assertEqual(b.judge_reading("agy:personal", mixed, NOW)[0], "blocked")
+        self.assertIsNone(mixed[0].reset)
         spent = b.parse_agy("A\tFive Hour Limit Remaining\t0%\t\nB\tWeekly Limit Remaining\t100%\t\n", now=NOW)
         self.assertEqual(b.assess(spent, NOW)[0], "blocked")  # nothing left with no time is still nothing left
 
@@ -1863,6 +1865,17 @@ class LimitHit(unittest.TestCase):
         gap = datetime(2026, 3, 8, 7, 10, tzinfo=timezone.utc)  # 03:10 EDT, after the clocks skipped 02:00-03:00
         self.assertEqual(b.parse_reset("resets 2:30am", gap), datetime(2026, 3, 9, 6, 30, tzinfo=timezone.utc), "2:30 is tomorrow, not in 20 min")
         self.assertEqual(b.parse_reset("resets 2:30am (America/New_York)", gap), datetime(2026, 3, 9, 6, 30, tzinfo=timezone.utc))
+
+    def test_dated_reset_in_the_repeated_hour(self):
+        first = datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)
+        text = "resets Nov 1, 1:15am (America/New_York)"
+        self.assertEqual(b.parse_reset(text, first), datetime(2026, 11, 1, 6, 15, tzinfo=timezone.utc))
+        self.assertTrue(b.record_limit_hit("agy:personal", text, first))
+
+    def test_tomorrows_clock_time_is_skipped_by_dst(self):
+        evening = datetime(2026, 3, 8, 1, tzinfo=timezone.utc)  # March 7, 8pm EST
+        self.assertEqual(b.parse_reset("resets 2:30am (America/New_York)", evening),
+                         datetime(2026, 3, 9, 6, 30, tzinfo=timezone.utc))
 
     def test_a_target_that_hit_its_limit_is_blocked_until_the_reset_over_a_good_reading(self):
         self.assertEqual(b.judge("codex:personal", self.room, LNOW)[0], "ok")

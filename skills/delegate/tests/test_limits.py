@@ -144,6 +144,10 @@ class Cli(unittest.TestCase):
                 with open(self.file) as f:
                     self.assertEqual(f.read(), text)
 
+    def test_devnull_silently_selects_the_defaults(self):
+        p = self.run_cli("get", "LAPSE_SLOTS", env={"DELEGATE_LIMITS_FILE": os.devnull})
+        self.assertEqual((p.stdout.strip(), p.stderr), ("3", ""))
+
     def test_a_corrupt_file_leaves_the_defaults(self):
         with open(self.file, "w") as f:
             f.write("{not json")
