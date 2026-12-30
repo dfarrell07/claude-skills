@@ -158,11 +158,12 @@ def week_deficits(week, until_exp, now):
     stretch from that reset on, since each stretch has its own refill of 100 and room left in one cannot pay for
     another. Each deficit above 100 needs one more weekly reset."""
     w = RESET_WINDOW_WEEK
-    to_reset = min(week.reset - now, until_exp - now) if week.reset else until_exp - now
+    reset = week.reset or now + week.window
+    to_reset = min(reset, until_exp) - now
     first = max(0.0, hours(to_reset) / 5 * w - week.left)
     after = []
-    if week.reset and week.reset < until_exp:
-        later = hours(until_exp - now - to_reset)
+    if reset < until_exp:
+        later = hours(until_exp - reset)
         full, rest = divmod(later, 168.0)
         after = [max(0.0, 168.0 / 5 * w - 100.0)] * int(full)
         if rest > 0:
@@ -274,18 +275,22 @@ def advice(target, pools, now, entries=None):
     windows can spend are marked skip."""
     out = []
     s5, week, fable = pick(pools, now)
+    used = 0  # later expiries include the same weeks as earlier ones
     for e in active(load() if entries is None else entries, target, now):
-        for i in range(e["count"] if e["kind"] == "weekly" else 1):
+        for _ in range(e["count"] if e["kind"] == "weekly" else 1):
             a = one(e, pools, now)
-            if i and a["action"] == "click":  # one click at a time: the next after the week has run down again
-                a = {**a, "action": "wait", "gain": 0.0, "text": "after the first: click one at a time, as the week runs down again"}
             if e["kind"] == "weekly" and week is not None:
                 first, after = week_deficits(week, e["expires"], now)
                 useful = math.ceil(first / 100) + sum(math.ceil(d / 100) for d in after)
-                used = sum(1 for x in out if x["kind"] == "weekly" and x["expires"] == e["expires"])
                 if used >= useful and not (used == 0 and a["action"] == "click"):  # the last-chance click needs no deficit
                     a = {**a, "action": "skip", "gain": 0.0, "text": "not worth a click: the windows before it expires "
                          f"cannot spend more than the week plus {useful} refill(s)"}
+                elif used and a["action"] == "click":
+                    a = {**a, "action": "wait", "gain": 0.0, "text": "after the first: click one at a time, as the week runs down again"}
+                if a["action"] != "skip":
+                    used += 1
+                if week.reset is None and week.left < 100:
+                    a["text"] += " (weekly reset time unknown, assuming a full week from now)"
             out.append(a)
     return out
 
