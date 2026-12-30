@@ -295,8 +295,9 @@ Three flags tighten a read-only run (not `--write`), for unattended runs and sen
   working directory and `CLAUDE_PROJECT_DIR` set to DIR, so a hook sees DIR's files, never the reviewed checkout's.
   A hook runs under the shell it names (`bash` when it names none; only `bash` and `sh` are carried over) and under GNU
   `timeout` three seconds short of its own `timeout` (60 s when it sets none; 5 to 3600 s), and is killed with its process
-  group when it overruns, because Claude Code lets a call through when it kills a slow hook. A hook that is cut, or a
-  machine with no `timeout` or `gtimeout`, blocks the call. Deny rules are copied as written: write them with no relative
+  group when it overruns. The wrapper exits 2 on failure, including a missing timeout tool. Claude Code 2.1.295 and later
+  also block if the wrapper itself fails or times out (`onFailure: "block"`).
+  Deny rules are copied as written: write them with no relative
   path (a `./` or `/` rule is read against the reviewed checkout's directory in the child, not DIR), or use tool-name rules.
   The guard is trusted code: its hooks run as you, outside the child's sandbox, so DIR, its `.claude` and its
   `.claude/settings.json` must be yours and not writable by group or others (mode bits and owner are checked, not ACLs: on

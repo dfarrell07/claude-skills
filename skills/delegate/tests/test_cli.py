@@ -4102,7 +4102,8 @@ class Refusals(unittest.TestCase):
         out = fence.settings(d)
         hook = out["hooks"]["PreToolUse"][0]["hooks"][0]
         self.assertEqual((hook["timeout"], out["permissions"]), (7, {"deny": ["Read(~/x)"]}))
-        run = lambda c: subprocess.run(["sh", "-c", c], env={**os.environ, "CLAUDE_PROJECT_DIR": "/nonexistent"}).returncode
+        def run(c):
+            return subprocess.run(["sh", "-c", c], timeout=5, env={**os.environ, "CLAUDE_PROJECT_DIR": "/nonexistent"}).returncode
         self.assertEqual(run(hook["command"]), 0, "the guard's project, not the child's")
         for failing in ("exit 1", "exit 2", "no-such-command-zz", "sh -c 'kill -TERM $$'"):
             self.assertEqual(run(fence.guarded(failing, d)), 2, failing)
@@ -4114,7 +4115,7 @@ class Refusals(unittest.TestCase):
         self.addCleanup(shutil.rmtree, elsewhere)
         with open(f"{elsewhere}/check.sh", "w") as f:
             f.write("exit 2\n")
-        p = subprocess.run(["sh", "-c", fence.guarded("sh ./check.sh", d)], cwd=elsewhere)
+        p = subprocess.run(["sh", "-c", fence.guarded("sh ./check.sh", d)], cwd=elsewhere, timeout=5)
         self.assertEqual(p.returncode, 0, "a relative command runs the guard's file, not the checkout's")
         os.chmod(f"{d}/.claude/settings.json", 0o666)
         with self.assertRaises(fence.FenceError, msg="a settings file others can write"):
@@ -4128,6 +4129,13 @@ class Refusals(unittest.TestCase):
             os.makedirs(f"{d}/{bad}")
             with self.assertRaises(fence.FenceError, msg=bad):
                 fence.guard_dir(f"{d}/{bad}")
+
+    def test_a_failed_hook_returns_before_claude_can_time_out_the_wrapper(self):
+        command = fence.guarded("exit 1", self.guard_project(), limit=5)
+        for shell in {"/bin/bash", "/bin/sh", shutil.which("bash")}:
+            with self.subTest(shell=shell):
+                p = subprocess.run([shell, "-c", command], capture_output=True, timeout=5)
+                self.assertEqual(p.returncode, 2, p.stderr)
 
     def test_a_hook_that_runs_past_its_timeout_blocks_and_so_does_a_missing_timeout_tool(self):
         d = self.guard_project()
@@ -4185,6 +4193,8 @@ class Refusals(unittest.TestCase):
                                  for e in ("PreToolUse", "UserPromptSubmit", "SessionStart")}}, f)
         hooks = fence.settings(d)["hooks"]
         self.assertEqual(sorted(hooks), ["PreToolUse", "UserPromptSubmit"])
+        for entries in hooks.values():
+            self.assertEqual(entries[0]["hooks"][0]["onFailure"], "block")
         self.assertIn("echo UserPromptSubmit", hooks["UserPromptSubmit"][0]["hooks"][0]["command"])
 
     def test_an_explicit_empty_class_is_unknown_not_open(self):
