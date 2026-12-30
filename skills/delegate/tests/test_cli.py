@@ -1146,16 +1146,24 @@ class Pick(unittest.TestCase):
             self.assertIn(text, err.getvalue())
 
     def test_a_runs_own_check_of_another_persons_account_keeps_a_sign_in_hold(self):
-        asked = []
-        self.addCleanup(setattr, b, "load_cache", b.load_cache)
-        b.rows = lambda targets, now, *a, **k: asked.append(k.get("refresh")) or [row("agy:personal2", "blocked", why="logged out")]
-        b.load_cache = lambda: {"agy:personal2": {"hold_until": NOW.timestamp() + 600}}
-        self.assertEqual(cli.owner_ok("agy:personal2", NOW), (False, "logged out"))
-        b.load_cache = lambda: {"agy:personal2": {"hold_until": NOW.timestamp() - 1}}  # the hold has run out
-        cli.owner_ok("agy:personal2", NOW)
-        b.load_cache = lambda: {}
-        cli.owner_ok("agy:personal2", NOW)
-        self.assertEqual(asked, [False, True, True], "a refresh would drop the hold: only the owner's --fresh does that")
+        target = "agy:personal2"
+        rows = b.rows
+
+        def concurrent_hold(*args, **kwargs):
+            self.cache[target] = {"at": NOW.timestamp(), "pools": "logged out", "hold_until": NOW.timestamp() + 600}
+            return rows(*args, **kwargs)
+
+        with unittest.mock.patch.object(b, "rows", concurrent_hold), \
+                unittest.mock.patch.object(b, "collect", return_value="error: probe") as collect, \
+                unittest.mock.patch.object(b, "cache_locked", contextlib.nullcontext), \
+                unittest.mock.patch.object(b, "save_cache"):
+            self.assertFalse(cli.owner_ok(target, NOW)[0])
+            collect.assert_not_called()
+            self.cache[target]["hold_until"] = NOW.timestamp() - 1
+            self.assertTrue(b.needs_read(target, self.cache[target], NOW.timestamp(), refresh="run"))
+            self.cache[target]["hold_until"] = NOW.timestamp() + 600
+            b.fresh_rows([target], NOW)
+            collect.assert_called_once_with(target, NOW)
 
     def test_the_view_follows_this_sessions_content_class(self):
         """An internal-content session sees only work accounts (as run does), and the advice for no account is the class's."""
@@ -4234,7 +4242,7 @@ class SharedReads(unittest.TestCase):
         asked = []  # an account that is another person's but has no shared slot: always read afresh, ok only when "ok"
         b.rows = lambda targets, now, *a, **k: asked.append(k) or [row("codex:personal", "spare")]
         self.assertFalse(cli.owner_ok("codex:personal", NOW)[0])
-        self.assertEqual(asked, [{"refresh": True}])
+        self.assertEqual(asked, [{"refresh": "run"}])
         b.rows = lambda targets, now, *a, **k: [row("codex:personal", "ok")]
         self.assertTrue(cli.owner_ok("codex:personal", NOW)[0])
 

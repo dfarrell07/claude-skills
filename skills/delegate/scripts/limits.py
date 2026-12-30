@@ -51,6 +51,8 @@ def decode_int(digits):
 def file_values(strict=False):
     """The file's values; a missing or broken file is none. With `strict`, for a caller about to rewrite the file, a
     broken one raises ValueError instead."""
+    if not strict and path() == os.devnull:
+        return {}
     try:
         with open(path()) as f:
             v = json.load(f, parse_int=decode_int)
