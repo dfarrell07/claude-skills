@@ -275,18 +275,24 @@ def advice(target, pools, now, entries=None):
     windows can spend are marked skip."""
     out = []
     s5, week, fable = pick(pools, now)
+    clicked = False
     used = 0  # later expiries include the same weeks as earlier ones
     for e in active(load() if entries is None else entries, target, now):
         for _ in range(e["count"] if e["kind"] == "weekly" else 1):
             a = one(e, pools, now)
             if e["kind"] == "weekly" and week is not None:
                 first, after = week_deficits(week, e["expires"], now)
-                useful = math.ceil(first / 100) + sum(math.ceil(d / 100) for d in after)
+                # A click now only tops up this week. Waiting resets can refill a spent week.
+                if clicked:
+                    first = max(0.0, first - (100 - week.left))
+                useful = int(clicked) + math.ceil(first / 100) + sum(math.ceil(d / 100) for d in after)
                 if used >= useful and not (used == 0 and a["action"] == "click"):  # the last-chance click needs no deficit
                     a = {**a, "action": "skip", "gain": 0.0, "text": "not worth a click: the windows before it expires "
                          f"cannot spend more than the week plus {useful} refill(s)"}
                 elif used and a["action"] == "click":
                     a = {**a, "action": "wait", "gain": 0.0, "text": "after the first: click one at a time, as the week runs down again"}
+                if a["action"] == "click":
+                    clicked = True
                 if a["action"] != "skip":
                     used += 1
                 if week.reset is None and week.left < 100:
