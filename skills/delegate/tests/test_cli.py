@@ -1060,7 +1060,7 @@ class Pick(unittest.TestCase):
                             if t in d["accounts"] and d["accounts"][t]["state"] != "left out":
                                 self.assertNotEqual(d["accounts"][t]["state"], "ok", f"{t} is held by a run")
 
-    def run_it(self, group_env=None, **extra):
+    def run_it(self, group_env=None, pool_lock=io.StringIO, **extra):
         """The real cmd_run on the fixtures, stopped where it would start the run: -> (exit code, the targets steer left, stderr)."""
         class Stop(Exception):
             pass
@@ -1077,7 +1077,7 @@ class Pick(unittest.TestCase):
         env = {"DELEGATE_CONTENT": group_env or "open"}
         with unittest.mock.patch.object(cli, "steer", steer), unittest.mock.patch.object(cli, "sweep", stop), \
                 unittest.mock.patch.object(cli, "box_usable", lambda: True), \
-                unittest.mock.patch.object(cli, "take_pool_lock", lambda: None), \
+                unittest.mock.patch.object(cli, "take_pool_lock", pool_lock), \
                 unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err):
             os.environ.pop("DELEGATE_DEPTH", None)  # not inside another delegated run, whatever runs these tests
             try:
@@ -1269,6 +1269,16 @@ class Pick(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn("one lane per account", err)
 
+    def test_a_held_pick_lock_stops_audit_choices(self):
+        self.audit_fixture()
+        self.readings_all([row("agy:personal")])
+        take = cli.take_pool_lock
+        with take():
+            for target in (["agy:personal"], None):
+                code, _, err = self.run_it(kind="audit", target=target, pool_lock=lambda: take(wait=0))
+                self.assertEqual(code, 1, err)
+                self.assertIn("lock", err)
+
     def test_an_audit_whose_run_died_before_its_supervisor_started_holds_nothing(self):
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home)
@@ -1281,6 +1291,8 @@ class Pick(unittest.TestCase):
         with open(f"{home}/{name}/plan.json", "w") as f:
             json.dump({**plan, "by": 2 ** 22 + 12345}, f)  # a pid no process has
         self.assertEqual(cli.audits_in_flight("agy:personal"), [])
+        with unittest.mock.patch.object(os, "kill", side_effect=PermissionError):
+            self.assertEqual(len(cli.audits_in_flight("agy:personal")), 1)
 
     def test_an_audit_lane_that_moved_to_another_account_is_counted_there(self):
         home = tempfile.mkdtemp()
@@ -1324,16 +1336,50 @@ class Pick(unittest.TestCase):
         os.rename(f"{home}/{name}", f"{home}/{old}")
         self.assertEqual(len(cli.audits_in_flight("agy:personal")), 1)
 
+    def test_a_shared_audit_uses_the_refreshed_window(self):
+        self.audit_fixture()
+        t = "claude:personal2"
+        cli.shared_ok = self.saved[2]
+        for cached, fresh in ((80, 19), (19, 80)):
+            def read(ts, now, **kw):
+                left = fresh if kw.get("probe_shared") else cached
+                pools = [b.Pool("5h", left, b.H5, now + timedelta(hours=2))]
+                return [{**row(t, "spare", r=2), "pools": pools}] if t in ts else []
+
+            b.rows = read
+            with unittest.mock.patch.object(cli, "lapse_refusal", return_value=None):
+                self.assertEqual(cli.pick("open", 0, NOW, kind="audit")[0], [t] if fresh == 80 else [], fresh)
+
+    def test_an_audit_on_another_persons_account_reports_when_it_frees(self):
+        home = self.audit_fixture()
+        t = "claude:personal2"
+        self.readings_all([row(t)])
+        self.audit_run(home, [t])
+        with unittest.mock.patch.object(cli, "pending", return_value=[]):
+            self.assertTrue(cli.free_at(t, datetime.now(timezone.utc), "audit"))
+
+    def test_a_refused_audit_spills_only_when_no_named_account_can_run(self):
+        home = self.audit_fixture()
+        t, other = "agy:personal2", "claude:personal2"
+        self.readings_all([row(t, r=1.5), row(other, r=1.2)])
+        self.audit_run(home, [t])
+        with unittest.mock.patch.object(cli, "lapse_refusal", return_value=None):
+            for named in ([t], [t, other]):
+                code, targets, err = self.run_it(kind="audit", group="personal", target=named, spill=True, lapse_only=False)
+                self.assertEqual((code, targets), (0, [other]), err)
+
     def test_a_named_account_of_another_person_must_have_room_for_an_audit(self):
         home = self.audit_fixture()
         other = {**row("agy:personal2", r=1.2), "pools": [b.Pool("Gemini 5h", 10, b.H5, datetime.now(timezone.utc) + timedelta(hours=3))]}  # run reads the real clock
         self.readings_all([other, row("codex:personal", r=1.1)])
-        for name, val in (("owner_ok", lambda t, now: (True, "")), ("lapse_refusal", lambda *a: None)):
-            self.addCleanup(setattr, cli, name, getattr(cli, name))
-            setattr(cli, name, val)
+        self.addCleanup(setattr, cli, "lapse_refusal", cli.lapse_refusal)
+        cli.lapse_refusal = lambda *a: None
         code, targets, err = self.run_it(kind="audit", target=["agy:personal2"], lapse_only=False, spill=False)
         self.assertEqual(code, 1, err)
         self.assertIn("5h window has 10% left", err)
+        self.readings_all([other, row("claude:personal2")])
+        code, targets, err = self.run_it(kind="audit", group="personal", target=["agy:personal2"], lapse_only=False, spill=True)
+        self.assertEqual((code, targets), (0, ["claude:personal2"]), err)
         code, targets, err = self.run_it(kind="review", target=["agy:personal2"], lapse_only=False, spill=False)
         self.assertEqual((code, targets), (0, ["agy:personal2"]), "a review does not need a whole audit's room")
 
@@ -2142,6 +2188,9 @@ class Retry(unittest.TestCase):
     QUOTA = "FAIL codex:personal: ...You have hit your limit"
 
     def setUp(self):
+        lock = unittest.mock.patch.object(cli, "take_pool_lock", io.StringIO)
+        lock.start()
+        self.addCleanup(lock.stop)
         self.ran, self.picks, self.voided = [], [], []
         self.held = {}
         saved = cli.run_one, cli.pick_for_run, b.invalidate, b.mark_unusable
@@ -2180,6 +2229,20 @@ class Retry(unittest.TestCase):
             got = json.load(f)
         self.assertEqual(got["target"], "codex:work")
         self.assertLess(abs(got["started"] - time.time()), 60)
+
+    def test_a_retry_needs_its_reservation(self):
+        with tempfile.TemporaryDirectory() as d:
+            plan = {**self.plan, "kind": "audit"}
+            with unittest.mock.patch.object(cli, "take_pool_lock", return_value=None):
+                self.assertEqual(cli.run_retrying(d, 1, "codex:personal", plan)["line"], self.QUOTA)
+            self.assertFalse(self.picks)
+
+    def test_a_failed_reservation_keeps_the_first_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            plan = {**self.plan, "kind": "audit"}
+            with unittest.mock.patch.object(cli, "write_json", side_effect=OSError("disk full")):
+                self.assertEqual(cli.run_retrying(d, 1, "codex:personal", plan)["line"], self.QUOTA)
+            self.assertEqual([t for t, _ in self.ran], ["codex:personal"])
 
     def test_a_retried_audit_lane_records_where_it_moved(self):
         d = tempfile.mkdtemp()
@@ -2679,6 +2742,9 @@ class KindPick(unittest.TestCase):
         saved = cli.b.available
         cli.b.available = lambda t: True
         self.addCleanup(setattr, cli.b, "available", saved)
+        lock = unittest.mock.patch.object(cli, "take_pool_lock", io.StringIO)
+        lock.start()
+        self.addCleanup(lock.stop)
         with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()) as err:
             cli.cmd_run(argparse.Namespace(kind="audit", effort=None, group="open", content=None, target=["claude:work"], diverse=None,
                                            write=False, in_place=False, chain=False, prompt="x", prompt_file=None))
@@ -3139,6 +3205,19 @@ class Advice(unittest.TestCase):
     ADVICE_ACCOUNT = {"target", "verdict", "pace", "room_min", "pace_with_resets", "reset_extra_pct", "clicks", "pair",
                       "reason", "runs_now", "urgency", "next_reset", "long_prompts", "prefer_kind", "week_days_left",
                       "read_age_s"}
+
+    def test_pick_caps_audits_by_slots_and_window(self):
+        t = "codex:personal"
+        r = self.week_row(t, "surge", 20, 2)
+        with unittest.mock.patch.object(cli, "audits_in_flight", return_value=[time.time()]):
+            self.assertEqual(self.pick_json([r], [t], "--kind", "audit")["action"], "skip")
+        with unittest.mock.patch.object(cli, "audits_in_flight", return_value=[]):
+            self.assertEqual(self.pick_json([r], [t], "--kind", "audit", "--in-flight", f"{t}=1")["action"], "skip")
+        with unittest.mock.patch.object(cli, "AUDIT_SLOTS", 3):
+            for left, runs in ((19, 0), (39, 1), (45, 2)):
+                pools = r["pools"] + [b.Pool("5h", left, b.H5, datetime.now(timezone.utc) + timedelta(hours=2))]
+                got = self.pick_json([{**r, "pools": pools}], [t], "--kind", "audit")
+                self.assertEqual(got["accounts"][0]["runs_now"], runs)
 
     def test_pick_json_keeps_the_keys_a_scheduler_reads(self):
         rows = [self.week_row("codex:personal", "surge", 20, 2)]
@@ -4741,19 +4820,34 @@ esac
         self.assertEqual((res["ok"], res["secs"], res["line"]), (False, 0, "FAIL claude:personal: not available here (a work machine, or a scheduled call)"))
         self.assertFalse(os.path.exists(f"{self.rundir}/1.md"))
 
+    def test_a_delayed_shared_audit_checks_the_new_window_without_counting_itself_twice(self):
+        t = "claude:personal2"
+        self.plan["kind"] = "audit"
+        for left in (19, 20):
+            lock = open(f"{self.tmp}/slot", "w")
+            self.addCleanup(lock.close)
+            pools = [b.Pool("5h", left, b.H5, datetime.now(timezone.utc) + timedelta(hours=2))]
+            with unittest.mock.patch.object(b, "available", return_value=True), \
+                    unittest.mock.patch.object(cli, "take_slot", return_value=lock), \
+                    unittest.mock.patch.object(cli, "owner_ok", self.real_owner_ok), \
+                    unittest.mock.patch.object(cli, "audits_in_flight", return_value=[time.time()]), \
+                    unittest.mock.patch.object(b, "rows", return_value=[{**row(t), "pools": pools}]):
+                res = self.run_one("ok", t)
+                self.assertEqual(res["ok"], left == 20, res)
+
     def test_another_persons_account_runs_alone_after_a_fresh_look_and_says_why_it_did_not(self):
         t = "claude:personal2"
         lock = open(f"{self.tmp}/slot", "w")
         self.addCleanup(lambda: lock.closed or lock.close())
         reads = []
         with unittest.mock.patch.object(b, "available", lambda t: True), \
-                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, "")), \
+                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, **kw: (True, "")), \
                 unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: None):
             res = self.run_one("ok", t)
         self.assertEqual(cli.fail_class(res["line"]), "busy")
         with unittest.mock.patch.object(b, "available", lambda t: True), \
                 unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
-                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: reads.append(t) or (False, "owner active")):
+                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, **kw: reads.append(t) or (False, "owner active")):
             res = self.run_one("ok", t)
         self.assertEqual(res["line"], f"FAIL {t}: not started: owner active")
         self.assertEqual(cli.fail_class(res["line"]), "shared")
@@ -4762,7 +4856,7 @@ esac
         lock = open(f"{self.tmp}/slot", "w")
         with unittest.mock.patch.object(b, "available", lambda t: True), \
                 unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
-                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, "")):
+                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, **kw: (True, "")):
             res = self.run_one("shared", t)
         self.assertTrue(res["ok"])
         self.assertTrue(res["line"].endswith("VERDICT: shared=1"), res["line"])
@@ -4799,7 +4893,7 @@ esac
         for judged, then, ran in ((soon, soon, True), (soon, None, False), (soon, later, False)):
             lock = open(f"{self.tmp}/slot", "w")
 
-            def admit(t, now, judged=judged):
+            def admit(t, now, judged=judged, **kw):
                 return True, lapse_why(text, 100, judged)  # as judge() records the expiry it saw
 
             with unittest.mock.patch.object(b, "available", lambda t: True), \
@@ -4893,7 +4987,7 @@ esac
                     unittest.mock.patch.object(cli, "held_slots", lambda t: 1), \
                     unittest.mock.patch.object(cli, "committed_burn", lambda t, own, now: 0.0), \
                     unittest.mock.patch.object(cli, "owner_ok",
-                                               lambda t, now, work=False, left=left: (True, lapse_why("shared lapse: x", left))):
+                                               lambda t, now, left=left, **kw: (True, lapse_why("shared lapse: x", left))):
                 res = self.run_one("timeout_env", t)
             self.assertEqual(res["ok"], ran, res["line"])
             if ran:
@@ -4911,7 +5005,7 @@ esac
         with unittest.mock.patch.object(b, "available", lambda t: True), \
                 unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
                 unittest.mock.patch.object(cli, "held_slots", lambda t: 3), \
-                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, why)):
+                unittest.mock.patch.object(cli, "owner_ok", lambda t, now, **kw: (True, why)):
             res = self.run_one("shared", t)
         self.assertEqual(cli.fail_class(res["line"]), "busy")
         self.assertTrue(lock.closed)
@@ -4924,7 +5018,7 @@ esac
             lock = open(f"{self.tmp}/slot", "w")
             with unittest.mock.patch.object(b, "available", lambda t: True), \
                     unittest.mock.patch.object(cli, "take_slot", lambda t, n=1: lock), \
-                    unittest.mock.patch.object(cli, "owner_ok", lambda t, now, work=False: (True, why)):
+                    unittest.mock.patch.object(cli, "owner_ok", lambda t, now, **kw: (True, why)):
                 res = self.run_one("shared", t)
             self.assertEqual(res["ok"], ran, res["line"])
             if not ran:
