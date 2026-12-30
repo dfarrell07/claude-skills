@@ -119,7 +119,7 @@ Exit 4 from run: a named --target breaks the --content rule: nothing runs and no
   audit   a security review, hard debugging, release gating (best model, high effort)
   An org-billed account behind pace on its budget runs at medium effort at most, and for open content a run on it alone exits
   3 while the calling Claude session's own pool is not behind pace: use a built-in subagent (only that held account; personal or internal
-  content has no such exit and is never steered to your own account). claude:personal2 and codex:personal
+  content has no such exit and is never steered to your own account). claude:personal2 and codex:personal2
   never take the best tier. claude:work's monthly quota: once Sonnet and Opus are refused it runs Haiku until the
   month resets, so it takes lookups first and no audits. Accounts are picked best pace first, so they drain evenly.
 Targets: agy:personal agy:personal2 agy-claude:personal codex:personal codex:personal2 claude:personal claude:personal2 codex:work

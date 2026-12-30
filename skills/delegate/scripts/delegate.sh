@@ -102,7 +102,7 @@ case $kind:$account in
   codex:work)  dmodels="gpt-6.2-astra gpt-5.6-luna" deffort=medium ;;  # org-billed
   codex:personal2) dmodels="gpt-6.2-sol gpt-6-luna" deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED  # shared: short and capped
                [[ $tier != cheap ]] || dmodels="gpt-6-luna gpt-6.2-sol" ;;  # (its list is not read: a lookup's order is fixed here)
-  codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
+  codex:*)     dmodels="gpt-6.3-astra gpt-6.2-sol gpt-6-luna" deffort=medium ;;  # a ChatGPT Pro pool (2026-12-30)
   claude:work) dmodels="sonnet haiku"             deffort=medium ;;  # monthly quota: haiku alone once it is spent
   claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED ;;  # shared: short and capped
   claude:*)    dmodels="sonnet opus"              deffort=medium ;;

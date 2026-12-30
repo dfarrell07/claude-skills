@@ -1460,7 +1460,7 @@ class WorkPool(unittest.TestCase):
         import models
         self.assertEqual(models.tier_chain("claude:work", "top", (), self.now.timestamp()), ["haiku"], "Haiku only on work Claude")
         self.assertEqual(models.cap_of("claude:work"), "cheap")
-        self.assertEqual(models.cap_of("codex:personal"), "balanced", "a free account keeps its own cap")
+        self.assertEqual(models.cap_of("codex:personal2"), "balanced", "a shared account keeps its own cap")
         for target in ("claude:work", "codex:work"):  # both on hold or blocked together would be wrong: it is unlimited now
             verdict, r, why = b.recorded(target, self.now)
             self.assertEqual((verdict, r), ("metered", None))
@@ -1476,6 +1476,7 @@ class WorkPool(unittest.TestCase):
         self.assertEqual(b.work_phase(self.reset + timedelta(seconds=1)), 1, "a new month, a new budget")
 
     def test_a_read_quota_does_not_lift_the_pools_hold(self):
+        self.now = self.reset - timedelta(days=20)  # early in the month, whatever day the suite runs
         self.spend(1900)  # 95% spent early in the month: behind pace
         held = b.recorded("claude:work", self.now)
         self.assertEqual(held[0], "hold")

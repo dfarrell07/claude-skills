@@ -201,7 +201,7 @@ class Memory(Base):
 
 TODAY_CODEX_WORK = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra",
                     "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"]
-TODAY_CODEX_PERSONAL = ["gpt-6-luna", "gpt-5.6-luna"]
+TODAY_CODEX_PERSONAL = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-luna"]
 AGY_CLAUDE_TEXT = "claude-opus-5-5-low\tx\nclaude-opus-5-5-high\tx\nclaude-sonnet-5-5-low\tx\n"
 
 
@@ -232,7 +232,7 @@ class Kinds(Base):
             "claude:personal": ("haiku", "sonnet", "opus"),
             "claude:work": ("haiku", "sonnet", "opus"),
             "codex:work": ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"),
-            "codex:personal": ("gpt-6-luna", "gpt-6-luna", "gpt-6-luna"),  # a free account never takes the top
+            "codex:personal": ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"),  # a Pro pool: no cap
             "agy:personal": ("gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"),
             "agy-claude:personal": ("claude-sonnet-5-5", "claude-sonnet-5-5", "claude-opus-5-5"),
             "claude:personal2": ("haiku", "sonnet", "sonnet"),  # shared: balanced at most
@@ -248,7 +248,6 @@ class Kinds(Base):
         self.assertEqual(self.models("claude:personal2", "audit")[0], "sonnet")
         with mock.patch.dict(os.environ, {"DELEGATE_SHARED_LAPSE": "1"}):
             self.assertEqual(self.models("claude:personal2", "audit")[0], "opus")
-            self.assertEqual(self.models("codex:personal", "audit")[0], "gpt-6-luna")  # nothing else is lifted
         with mock.patch.dict(os.environ, {"DELEGATE_SHARED_LAPSE": "0"}):
             self.assertEqual(self.models("claude:personal2", "audit")[0], "sonnet")
 

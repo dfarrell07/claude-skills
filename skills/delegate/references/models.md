@@ -43,7 +43,7 @@ Per tool, a tier is:
 
 - **claude**: `opus` (top), `sonnet` (balanced), `haiku` (cheap): aliases, so a new release is picked up unedited.
 - **codex**: top is the provider's flagship (the "most capable" label, see above); balanced the newest `sol`; cheap the
-  newest `luna`. A free account (`codex:personal`) never takes top.
+  newest `luna`.
 - **agy**: `neon` (top), `hydrogen` (balanced), `carbon` (cheap): the newest generation that has the name.
 - **agy-claude**: the newest Opus (top), the newest Sonnet (balanced and cheap, until agy lists a Haiku).
 
@@ -89,7 +89,8 @@ A failed model falls through to the next candidate; the last error is what `FAIL
 
 ## codex
 
-- Personal (`~/.codex-personal`, free account) offers `gpt-6-luna`, `gpt-5.6-terra`, `gpt-5.6-luna`. All cheap tier.
+- Personal (`~/.codex-personal`) is a ChatGPT Pro pool since 2026-12-30 (before: a free account, cheap models only):
+  the flagship and the 6.x tiers, resolved from its list like the work account.
 - Work (`~/.codex`) lists eleven: Codex puts `gpt-6.2-sol` ("fast, go-to") first and describes `gpt-6.2-astra` as its
   most capable, which delegate runs first (2026-12-04). On 2026-10-27 the project refused all but `gpt-5.6-luna`; on
   2026-12-02 `gpt-6.2-sol` answered, so access changes: models.py retries refused models weekly.

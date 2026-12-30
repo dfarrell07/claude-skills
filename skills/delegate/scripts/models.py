@@ -65,14 +65,13 @@ def lapsing(target):
 
 
 def cap_of(target):
-    """The highest tier a target's runs may take: a free or shared account's cap, a work account's limit while the shared
+    """The highest tier a target's runs may take: a shared account's cap, a work account's limit while the shared
     work budget's phase sets one (budget.work_tier_cap), whichever is lower."""
     caps = [c for c in (None if lapsing(target) else CAP.get(target), budget.work_tier_cap(target)) if c]
     return min(caps, key=TIERS.index) if caps else None
 
 
-CAP = {"codex:personal": "balanced", "claude:personal2": "balanced",
-       "codex:personal2": "balanced"}  # a free or shared account never takes top
+CAP = {"claude:personal2": "balanced", "codex:personal2": "balanced"}  # a shared account never takes top
 MONTHLY = ("claude:work",)  # a refused model stays refused until the 1st of next month (its quota is monthly)
 # Gemini variants, best first, from measurement (references/models.md). One not listed here is never put first: a
 # new generation's cheap tier must not displace the measured best.

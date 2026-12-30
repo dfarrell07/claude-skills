@@ -129,7 +129,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   `lookup` (find or summarize; cheap model, low effort), `review` (a second opinion or diff review, the usual case;
   balanced, medium), `audit` (security review, hard debugging, release gating; best model, high effort, org-billed accounts
   first). A target resolves the tier from its live list (a new flagship becomes the top tier unedited); a refused model
-  falls through to the tier below. `claude:personal2`, `codex:personal2` and `codex:personal` never take the top tier.
+  falls through to the tier below. `claude:personal2` and `codex:personal2` never take the top tier.
 - **claude:work has a monthly quota**: Opus and Sonnet work until it is used up, then only Haiku. A refusal is remembered
   until the 1st of next month and the run falls back to Haiku. In that state it takes lookups first, reviews last, and
   no audit.
