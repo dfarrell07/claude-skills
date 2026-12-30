@@ -244,6 +244,12 @@ class Advice(unittest.TestCase):
         acts = [a["action"] for a in r.advice(T, ps, NOW, es)]
         self.assertEqual(acts, ["wait"] * 4 + ["skip"] * 2)
 
+    def test_an_early_click_only_refills_the_missing_part_of_the_week(self):
+        ps = pools(week=90, week_reset=NOW + b.WEEK)
+        es = [entry("weekly", exp=NOW + timedelta(hours=1)), entry("weekly", 2, NOW + timedelta(days=6))]
+        acts = [a["action"] for a in r.advice(T, ps, NOW, es)]
+        self.assertEqual(acts, ["click", "wait", "wait"])
+
     def test_a_week_without_a_reset_time_is_bounded_by_its_window(self):
         exp = NOW + 2 * b.WEEK
         ps = pools(week=100, week_reset=None)
