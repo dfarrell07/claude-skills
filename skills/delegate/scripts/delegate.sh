@@ -31,10 +31,13 @@ tool=${kind%%-*}  # agy-claude runs on agy
 # A delegated agent never delegates again: depth is passed down, and children also find a refusing `delegate` first
 # on PATH in case their CLI drops the variable.
 ((${DELEGATE_DEPTH:-0} < 1)) || { echo "refusing: already inside a delegated run" >&2; exit 2; }
-# The lock on another person's account comes from delegate-cli and is inherited by all that runs here. It is released when this
-# script ends: delegate-cli does so too, but may have been killed, and a process the tool left behind must not keep it.
-slot_fd=${DELEGATE_SLOT_FD:-}; unset DELEGATE_SLOT_FD
-free_slot() { [[ -z $slot_fd ]] || python3 -I -c 'import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_UN)' "$slot_fd" 2>/dev/null || true; }
+# Release the inherited account and audit locks even if the supervisor died and the tool left processes behind.
+slot_fds=${DELEGATE_SLOT_FD:-}; unset DELEGATE_SLOT_FD
+free_slot() {
+  [[ -z $slot_fds ]] || python3 -I -c 'import fcntl, sys
+for fd in sys.argv[1].split():
+    fcntl.flock(int(fd), fcntl.LOCK_UN)' "$slot_fds" 2>/dev/null || true
+}
 trap free_slot EXIT
 # claude:personal2 and codex:personal2 are another person's own accounts: only `delegate run` may start them, after
 # their owner-first checks.

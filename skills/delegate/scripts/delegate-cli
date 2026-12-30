@@ -496,16 +496,15 @@ def holding(target):
 AUDIT_SLOTS = knob("AUDIT_SLOTS", 1, 1, 8, "big audits (`--kind audit`) that may run on one account at once; the next one waits")
 AUDIT_COST = knob("AUDIT_COST", 20, 1, 100,
     "percent of a 5h window one big audit counts for: it starts only where that much is left")
-AUDIT_SPAN = 24 * 3600  # seconds back that a run folder may hold an audit still going (a run's timeout may be set past 4 hours)
 
 
 def audits_in_flight(target):
     """Start times (epoch seconds) of the audit lanes still going on this account: each lane of a `--kind audit` run whose
-    supervisor lives and that has no status yet, announced ones (no slot yet) included. The pick lock holds from a choice to
-    its plan.json, so a chooser always sees the audits chosen before it."""
-    stamp, found = time.time(), []
+    supervisor is still responsible for it (including startup), or whose worker outlived the supervisor. The pick lock
+    holds from a choice to its plan.json, so a chooser always sees the audits chosen before it."""
+    found = []
     try:
-        names = [n for n in os.listdir(RUNS) if n >= f"{datetime.fromtimestamp(stamp - AUDIT_SPAN, timezone.utc):%Y%m%dT%H%M%S}"]
+        names = os.listdir(RUNS)  # DELEGATE_TIMEOUT can exceed a day
     except OSError:
         return found
     for name in names:
@@ -513,15 +512,16 @@ def audits_in_flight(target):
         try:
             with open(f"{d}/plan.json") as f:
                 plan = json.load(f)
-            if plan.get("kind") != "audit" or not alive(d):
+            if plan.get("kind") != "audit":
                 continue
+            supervised = alive(d)
             for i, t in enumerate(plan["targets"], 1):
                 try:  # a lane that gave way to the next candidate (a repick, --spill) runs there now
                     with open(f"{d}/attempt-{i}.json") as f:
                         t = json.load(f)["target"]
                 except (OSError, ValueError, KeyError, TypeError):
                     pass
-                if t == target and not os.path.exists(f"{d}/{i}.status"):
+                if t == target and ((supervised and not os.path.exists(f"{d}/{i}.status")) or lock_held(f"{d}/{i}.audit")):
                     found.append(float(plan["started"]))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
             continue
@@ -1029,11 +1029,14 @@ def drop_snapshot(rundir):
 
 def sweep():
     """Run directories older than a week (results included), and snapshots a killed run left behind."""
-    cutoff = time.time() - 7 * 86400  # longer than any run (a timeout ends a run)
+    cutoff = time.time() - 7 * 86400
     for name in os.listdir(RUNS):
         d = f"{RUNS}/{name}"
         try:
             if os.path.getmtime(d) < cutoff:
+                if os.path.isfile(f"{d}/plan.json") and (alive(d) or any(
+                        lock_held(f"{d}/{n}") for n in os.listdir(d) if n.endswith(".audit"))):
+                    continue
                 shutil.rmtree(d, ignore_errors=True)
             elif os.path.isdir(f"{d}/src") and not alive(d):
                 kill_sessions(child_pids(d))
@@ -2237,9 +2240,13 @@ def run_one(rundir, i, target, prompt_file, plan):
                     "secs": 0}
         # The slot's lock goes to the child under a number that delegate.sh does not use itself, as it does 3 (bash takes only free ones from 10 up).
         held = [fcntl.fcntl(lock, fcntl.F_DUPFD_CLOEXEC, 10)] if lock else []
-        if held:
-            env["DELEGATE_SLOT_FD"] = str(held[0])  # delegate.sh releases it at its end, should this process be gone by then
         try:
+            if plan.get("kind") == "audit":  # a worker in its own session can outlive the supervisor
+                with open(f"{rundir}/{i}.audit", "a") as audit:
+                    fcntl.flock(audit, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held.append(fcntl.fcntl(audit, fcntl.F_DUPFD_CLOEXEC, 10))
+            if held:
+                env["DELEGATE_SLOT_FD"] = " ".join(map(str, held))  # delegate.sh releases these at its end
             p = subprocess.Popen(["bash", f"{HERE}/delegate.sh", target, prompt_file, out], cwd=plan["workdir"],
                                  env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  text=True, start_new_session=True, pass_fds=held)
