@@ -515,10 +515,6 @@ def audits_in_flight(target):
                 plan = json.load(f)
             if plan.get("kind") != "audit" or not alive(d):
                 continue
-            if plan.get("by") and not plan.get("pid"):  # announced, not yet supervised: its `run` must still live
-                os.kill(plan["by"], 0)  # ProcessLookupError: it was killed before it started anything
-                if plan.get("by_start") and proc_start(plan["by"]) not in (None, plan["by_start"]):
-                    continue  # that pid is another process now
             for i, t in enumerate(plan["targets"], 1):
                 try:  # a lane that gave way to the next candidate (a repick, --spill) runs there now
                     with open(f"{d}/attempt-{i}.json") as f:
@@ -538,22 +534,29 @@ def audit_room(pools, now):
     return min(left) if left else None
 
 
-def audit_hold(target, pools, now):
+def audit_capacity(room):
+    """How many audits fit together under both the slot and window limits."""
+    return AUDIT_SLOTS if room is None else min(AUDIT_SLOTS, int(room // AUDIT_COST))
+
+
+def audit_hold(target, pools, now, reserved=False):
     """-> (why a big audit may not start on this account now or None, state, free_at or None). One account takes AUDIT_SLOTS audits
     at once, and a new one only where its 5h window has AUDIT_COST percent more than the audits going are counted to spend:
     many audits started together on one reading all run dry. `busy` is for the wait that helps (another audit is going),
     `no` for an account too low for even one."""
     going = audits_in_flight(target)
+    if reserved:  # this lane already counts in its plan or attempt
+        going = going[1:]
     room = audit_room(pools, now)
-    left = None if room is None else room - AUDIT_COST * len(going)
-    if going and (room is None or room >= AUDIT_COST) and (len(going) >= AUDIT_SLOTS or (left is not None and left < AUDIT_COST)):
+    capacity = audit_capacity(room)
+    if capacity > 0 and len(going) >= capacity:
         end = min(going) + run_limit(os.environ)
         by = f" (free by {datetime.fromtimestamp(end, timezone.utc):%H:%M}Z at the latest)" if end > now.timestamp() else ""
         cause = (("one big audit" if AUDIT_SLOTS == 1 else f"{AUDIT_SLOTS} big audits") + " at a time per account" if len(going) >= AUDIT_SLOTS
                  else "its 5h window holds no more than that")
         return (f"busy with another delegated run{by}: {len(going)} audit{'s' if len(going) > 1 else ''} going here, "
                 f"{cause}"), "busy", end if end > now.timestamp() else None
-    if left is not None and left < AUDIT_COST:
+    if capacity < 1:
         return (f"its 5h window has {room:.0f}% left, a whole audit counts for {AUDIT_COST}%"), "no", None
     return None, "ok", None
 
@@ -562,9 +565,12 @@ def free_at(target, now, kind=None):
     """Epoch seconds by which enough of the runs (and leases) holding another person's account have to be done for one more to
     start, else None: nobody holds it, or a holder's deadline is unreadable or already past (it is about to end, or stuck).
     kind audit: the audits going on any account hold it too (audit_hold)."""
-    if kind == "audit" and not b.TARGETS[target].other:
+    audit_end = None
+    if kind == "audit":
         (row,) = b.rows([target], now)
-        return audit_hold(target, row["pools"], now)[2]
+        audit_end = audit_hold(target, row["pools"], now)[2]
+        if not b.TARGETS[target].other:
+            return audit_end
     longest = SLOT_MAX_RUN if b.TARGETS[target].shared else run_limit(os.environ)  # from now: an announced run may still be in its snapshot
     ends = [now.timestamp() + longest for _ in pending(target)]  # first: see holding
     for k in range(LAPSE_SLOTS_MAX):
@@ -578,7 +584,7 @@ def free_at(target, now, kind=None):
             ends.append(now.timestamp() + SLOT_MAX_RUN)
     ends += [x["until"] for x in leases_active(target)]
     if not ends:
-        return None
+        return audit_end
     allowed, room = 1, None
     if b.TARGETS[target].shared and len(ends) > 1:  # in a lapse more than one may hold it: by its last reading
         (row,) = b.rows([target], now)
@@ -592,7 +598,7 @@ def free_at(target, now, kind=None):
             room - sum(x - stamp for x in ends) / 60 < lapse_min_run()  # what they spend until then, and may still spend after, leaves too little for a run (lapse_cut)
             or (room - sum(min(x, end) - stamp for x in ends) / 60) * LAPSE_BURN // LAPSE_SLOT_STEP < len(ends) - 1 - k):  # or for as many at once (slots_allowed)
         end = ends[-1]
-    return None if end == float("inf") else end
+    return None if end == float("inf") else max(end, audit_end or 0)
 
 
 def busy_text(target, now):
@@ -636,7 +642,7 @@ def read_only():
         CACHE_ONLY, b.NO_COLLECT = saved
 
 
-def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE):
+def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE, audit=False, reserved=False):
     """A read of a shared account, judged by its owner-first rule: every read is a real request on the owner's
     account, so one a run took less than `reuse` seconds ago is used again. CACHE_ONLY: the last reading only (a run
     reads the account again first), and an account never read counts as usable, to be read when a run starts."""
@@ -646,12 +652,15 @@ def shared_ok(target, now, reuse=b.SHARED_PROBE_MAX_AGE):
             return False, "no reading"
         row = got[0]
         if row["age"] is None:
+            if audit and (held := audit_hold(target, (), now)[0]):
+                return False, held
             return True, "not read yet: a run reads it first"
-        if row["verdict"] in ("ok", "spare", "stale"):
-            return True, row["why"] or row["verdict"]
-        return False, row["why"] or row["verdict"]
-    (row,) = b.rows([target], now, probe_shared=[target], reuse=reuse)
-    return row["verdict"] in ("ok", "spare"), row["why"] or row["verdict"]
+    else:
+        (row,) = b.rows([target], now, probe_shared=[target], reuse=reuse)
+    good = row["verdict"] in ("ok", "spare") or (CACHE_ONLY and row["verdict"] == "stale")
+    if good and audit and (held := audit_hold(target, row["pools"], now, reserved=reserved)[0]):
+        return False, held
+    return good, row["why"] or row["verdict"]
 
 
 def pick_for_run(group, n, now, exclude_agy, write, effort=None, skip=(), kind=None):
@@ -749,11 +758,13 @@ def refuse_content(targets, content):
             die(f"{t} is {'a work' if b.TARGETS[t].group == 'work' else 'not a work'} account: {out_of_scope(t, content)}", 4)
 
 
-def owner_ok(target, now):
+def owner_ok(target, now, audit=False, reserved=False):
     """Another person's account, read afresh and judged by its owner-first rule (budget.judge)."""
     if b.TARGETS[target].shared:
-        return shared_ok(target, now, b.SHARED_RUN_REUSE)  # just before the run: the pick's read, if seconds old, stands
+        return shared_ok(target, now, b.SHARED_RUN_REUSE, audit=audit, reserved=reserved)
     (row,) = b.rows([target], now, refresh="run")  # only the owner's --fresh clears a sign-in hold
+    if audit and row["verdict"] == "ok" and (held := audit_hold(target, row["pools"], now, reserved=reserved)[0]):
+        return False, held
     return row["verdict"] == "ok", row["why"] or row["verdict"]
 
 
@@ -886,14 +897,14 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
 
     def ok(r):
         t = r["target"]
-        if t not in checked and kind == "audit" and (held := audit_hold(t, r["pools"], now)[0]):
+        if t not in checked and kind == "audit" and not b.TARGETS[t].shared and (held := audit_hold(t, r["pools"], now)[0]):
             checked[t] = (False, held)
             notes.append(f"skipped {t}: {held}")
         if not b.TARGETS[t].other:
             return checked.get(t, (True,))[0]
         if t not in checked:  # a held account is skipped, not failed later
             checked[t] = ((False, busy_text(t, now)) if slots_busy(t, now)
-                          else shared_ok(t, now) if b.TARGETS[t].shared else (True, ""))
+                          else shared_ok(t, now, audit=kind == "audit") if b.TARGETS[t].shared else (True, ""))
             if checked[t][0] and (short := lapse_refusal(t, checked[t][1], now)):
                 checked[t] = (False, short)
             if not checked[t][0]:
@@ -1399,6 +1410,8 @@ def cmd_run(a):
     # Held to the run folder's first plan: the next chooser counts this run. A named account of the user's own needs no such count.
     pick_lock = take_pool_lock() if not a.target or a.kind == "audit" or any(
         t in b.TARGETS and b.TARGETS[t].other for t in a.target) else None
+    if a.kind == "audit" and pick_lock is None:
+        die("audit not started: could not take the pick lock", 1)
     now = datetime.now(timezone.utc)  # after the wait: by an older time the reading just taken by the run before is from the future, and is taken again
     if a.target:
         refuse_content(a.target, a.group)  # first of all: the content class is the caller's rule, never a preference
@@ -1429,7 +1442,7 @@ def cmd_run(a):
             if slots_busy(t, now):
                 refusal = busy_text(t, now)
             else:
-                good, why = owner_ok(t, now)
+                good, why = owner_ok(t, now, audit=a.kind == "audit")
                 refusal = why if not good else (f"not in a lapse ({why})"
                                                 if a.lapse_only and not b.lapse_of(why)
                                                 else lapse_refusal(t, why, now) if b.TARGETS[t].shared else None)
@@ -1437,12 +1450,8 @@ def cmd_run(a):
                 if not a.spill:
                     die(f"{t} not started: {refusal}", 1)
                 spilled[t] = refusal
-        if a.kind == "audit":
-            if len(set(a.target)) < len(a.target):
-                die("an audit takes one lane per account: name each account once", 1)
-            for t in a.target:
-                if b.TARGETS[t].other and (held := audit_hold(t, b.rows([t], now)[0]["pools"], now)[0]):  # owner_ok read it just now
-                    die(f"{t} not started: {held}", 1)
+        if a.kind == "audit" and len(set(a.target)) < len(a.target):
+            die("an audit takes one lane per account: name each account once", 1)
         for r in b.rows([t for t in dict.fromkeys(a.target) if not b.TARGETS[t].other], now):
             if a.kind == "audit" and (held := audit_hold(r["target"], r["pools"], now)[0]):
                 die(f"{r['target']} not started: {held}", 1)
@@ -2182,7 +2191,8 @@ def run_one(rundir, i, target, prompt_file, plan):
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
         admitted = datetime.now(timezone.utc)
-        good, why = owner_ok(target, admitted)  # re-read now: a chain step may start late
+        # A chain step may start late. Its audit already holds a place in the queue.
+        good, why = owner_ok(target, admitted, audit=plan.get("kind") == "audit", reserved=True)
         if not good:
             lock.close()
             return {"target": target, "ok": False, "line": f"FAIL {target}: not started: {why}", "secs": 0}
@@ -2281,6 +2291,8 @@ def run_retrying(rundir, i, target, plan):
     if spill:  # only another person's accounts: a spill never reaches the caller's own, nor an account already refused
         skip |= {x for x in b.TARGETS if not b.TARGETS[x].other} | set(spill.get("refused", []))
     lock = take_pool_lock()  # a retry chooses an account too: it must see the runs just reserved, and be seen
+    if lock is None and plan.get("kind") == "audit":
+        return res
     now = datetime.now(timezone.utc)
     try:
         try:
@@ -2304,7 +2316,7 @@ def run_retrying(rundir, i, target, plan):
             try:
                 write_json(f"{rundir}/attempt-{i}.json", {"target": more[0], "started": time.time()})
             except OSError:
-                pass
+                return res
     finally:
         if lock:
             lock.close()
@@ -2877,7 +2889,11 @@ def cmd_pick(argv):
         out = []
         for r in b.rows(t, now, probe_shared=probe, reuse=b.SHARED_PROBE_MAX_AGE):
             adv = {**account_advice(r, now), "tier": "accounts", "in_flight": flying.get(r["target"], 0)}
-            adv["runs_now"] = max(0, adv["runs_now"] - flying.get(r["target"], 0))
+            if a.kind == "audit" and adv["runs_now"]:
+                going = len(audits_in_flight(r["target"]))
+                room = audit_room(r["pools"], now)
+                adv["runs_now"] = min(adv["runs_now"], audit_capacity(room) - going)
+            adv["runs_now"] = max(0, adv["runs_now"] - adv["in_flight"])
             out.append(adv)
         return out
 
