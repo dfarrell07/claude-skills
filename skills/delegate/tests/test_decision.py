@@ -507,7 +507,7 @@ class Scenes(World):
         """The run moves to the next account instead of ending there."""
         self.only("claude:personal2", "codex:personal")
         self.read("claude:personal2", usage("claude:personal2", (95, 4 * HOUR), (90, 2 * DAY)))
-        with self.machine(), um.patch.object(cli, "owner_ok", lambda t, now: (False, "shared: owner active")):
+        with self.machine(), um.patch.object(cli, "owner_ok", lambda t, now, **kw: (False, "shared: owner active")):
             _, targets, _, res = self.run_it()
         self.assertEqual(targets, ["claude:personal2"])
         self.assertEqual((res["ok"], res["target"]), (True, "codex:personal"))
