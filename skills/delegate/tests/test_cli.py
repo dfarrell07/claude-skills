@@ -2586,8 +2586,10 @@ class Spill(unittest.TestCase):
 
 class Kinds(unittest.TestCase):
     def run_cli(self, *args):
-        return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
-                              capture_output=True, text=True, cwd=tempfile.gettempdir())
+        env = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}
+        with tempfile.TemporaryDirectory() as home:  # the real runs directory may also contain the test's cwd
+            return subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "delegate-cli"), *args],
+                                  capture_output=True, text=True, env={**env, "HOME": home}, cwd=home)
 
     def test_a_prompt_file_that_cannot_be_read_is_an_error_not_a_traceback(self):
         p = self.run_cli("run", "--group", "personal", "--kind", "review", "--prompt-file", f"{tempfile.gettempdir()}/no-such-prompt-file.md")
@@ -3543,7 +3545,13 @@ class Used(NudgeFixture, unittest.TestCase):
         self.addCleanup(setattr, b, "rows", b.rows)
         b.rows = lambda ts, now, *x, **k: [row(t) for t in ts]
         out, launched = io.StringIO(), []
-        popen = lambda cmd, **k: launched.append(cmd) or argparse.Namespace(pid=1)  # noqa: E731
+
+        def popen(cmd, **kwargs):
+            launched.append(cmd)
+            inherited = os.dup(kwargs["stdout"].fileno())
+            self.addCleanup(os.close, inherited)
+            return argparse.Namespace(pid=1)
+
         before = time.time()
         with unittest.mock.patch.dict(os.environ), unittest.mock.patch.object(cli, "RUNS", runs), \
                 unittest.mock.patch.object(cli, "sweep", lambda: None), \
@@ -3558,6 +3566,8 @@ class Used(NudgeFixture, unittest.TestCase):
         with open(f"{rundir}/plan.json") as f:
             plan = json.load(f)
         self.assertEqual(launched[0][-2:], ["_supervise", rundir])
+        with open(f"{rundir}/supervisor.log") as log, self.assertRaises(BlockingIOError):
+            fcntl.flock(log, fcntl.LOCK_SH | fcntl.LOCK_NB)
         self.assertEqual(plan["from"], os.getcwd())
         self.assertTrue(before - 1 <= plan["started"] <= time.time() + 1, plan["started"])
         with open(f"{rundir}/prompt.md") as f:
@@ -4333,6 +4343,30 @@ class Sweep(unittest.TestCase):
         self.assertTrue(os.path.exists(f"{starting}/src"))
         self.assertTrue(os.path.exists(f"{live}/src"))
         self.assertEqual(self.killed, [[]], "children of the dead run only, none left here")
+
+    def test_a_launcher_killed_after_spawn_leaves_the_snapshot_and_slot_for_the_supervisor(self):
+        target = "claude:personal2"
+        started = time.time()
+        d = self.run_dir("starting", plan={"by": self.dead_pid, "started": started, "targets": [target], "group": "open"})
+        # Only the supervisor's copy of the log is still open after the launcher dies.
+        with open(f"{d}/supervisor.log", "w") as log:
+            fcntl.flock(log, fcntl.LOCK_EX)
+            with subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=log) as child:
+                log.close()
+                try:
+                    cli.sweep()
+                    self.assertTrue(os.path.isdir(f"{d}/src"))
+                    self.assertEqual(self.killed, [])
+                    self.assertEqual(cli.pending(target), [started])
+                finally:
+                    child.stdin.close()
+        self.assertFalse(cli.alive(d), "the supervisor died before publishing its pid")
+
+        with unittest.mock.patch.object(cli.signal, "signal", side_effect=RuntimeError("before workers")), \
+                self.assertRaisesRegex(RuntimeError, "before workers"):
+            cli.cmd_supervise(d)
+        with open(f"{d}/plan.json") as f:
+            self.assertEqual(json.load(f)["pid"], os.getpid())
 
     def test_a_run_whose_run_command_was_killed_before_its_supervisor_started_is_not_alive(self):
         killed = self.run_dir("killed", plan={"by": self.dead_pid, "started": time.time()})
