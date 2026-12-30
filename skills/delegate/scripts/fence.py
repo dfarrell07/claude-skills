@@ -50,11 +50,9 @@ MIN_TIMEOUT = 5  # below this the inner limit and the margin before Claude Code'
 
 
 def guarded(command, directory, limit=DEFAULT_TIMEOUT, shell="bash"):
-    """One hook command as the child runs it: for the guard's project, and blocking on any failure (Claude Code lets a
-    call through on every exit code but 2, and on a hook it killed for running past its timeout). So the hook runs under
-    GNU timeout, which kills its whole process group three seconds before Claude Code would (a hook that is cut, or a
-    machine with no timeout tool, exits 2). The variable is replaced here because the child's own project dir is its
-    empty snapshot."""
+    """Run the guard's hook and exit 2 on any failure. Older Claude Code versions ignore onFailure and let a timed-out
+    hook through, so GNU timeout kills the hook's group three seconds early. Replace the project variable here because
+    the child's own project dir is its empty snapshot."""
     command = PROJECT_VAR.sub(lambda _: directory, command)
     # The status is tested with `[ ... ] ||`, so an `errexit` in the shell that runs this does not turn a failure into its own
     # status; the hook's own `set -e` stays inside `sh -c`. A relative command must find the guard's files, not the
@@ -65,10 +63,11 @@ def guarded(command, directory, limit=DEFAULT_TIMEOUT, shell="bash"):
             'T=$(command -v timeout || command -v gtimeout) || exit 2\n'
             # timeout's group is the hook's: killed once the hook has ended, a child it left running holds no pipe of ours
             # stdin is saved on fd 3 first: an async command gets /dev/null for fd 0 in dash, whatever `<&0` says
-            'command exec 3<&0 || exit 2\n'
             f'S=$(command -v {shell}) || exit 2\n'  # the hook's own interpreter (bash unless it says sh), never the wrapper's
-            f'"$T" -s KILL {inner} "$S" -c {shlex.quote(command)} <&3 3<&- &\n'
-            'p=$!; exec 3<&-; r=0; wait "$p" || r=$?; kill -s KILL -- "-$p" 2>/dev/null || :\n'
+            # Scope fd 3 to the launch: Bash 3.2 spins at exit after `command exec 3<&0`.
+            f'{{ "$T" -s KILL {inner} "$S" -c {shlex.quote(command)} <&3 3<&- &\n'
+            '} 3<&0 || exit 2\n'
+            'p=$!; r=0; wait "$p" || r=$?; kill -s KILL -- "-$p" 2>/dev/null || :\n'
             '[ "$r" -eq 0 ] || exit 2')
 
 
@@ -87,7 +86,8 @@ def carried(entries, source, event, directory):
             shell = hook.get("shell", "bash")
             if shell not in ("bash", "sh"):
                 raise FenceError(f"{source}: a {event} hook runs under {shell!r}: only bash and sh can be carried over")
-            hooks.append({"type": "command", "command": guarded(command, directory, limit, shell), "timeout": int(limit)})
+            hooks.append({"type": "command", "command": guarded(command, directory, limit, shell),
+                          "timeout": int(limit), "onFailure": "block"})
         if not hooks:
             raise FenceError(f"{source}: a {event} entry has no hooks")
         out.append({**({"matcher": entry["matcher"]} if "matcher" in entry else {}), "hooks": hooks})
