@@ -1476,6 +1476,7 @@ class WorkPool(unittest.TestCase):
         self.assertEqual(b.work_phase(self.reset + timedelta(seconds=1)), 1, "a new month, a new budget")
 
     def test_a_read_quota_does_not_lift_the_pools_hold(self):
+        self.now = self.now.replace(day=3)  # pinned early: near a month's end 95% spent is not ahead
         self.spend(1900)  # 95% spent early in the month: behind pace
         held = b.recorded("claude:work", self.now)
         self.assertEqual(held[0], "hold")
