@@ -954,17 +954,22 @@ def check_inventory(packet, sources, data, require, provisional):
                     provisional.append('unknown native assigned status category: ' + item['key'])
                     require(item.get('active') is True, 'unknown assigned status category cannot exclude decision accounting')
     require(all(i.get('role') in {'assigned', 'context', 'specialist'} for i in inventory), 'unsupported inventory role')
-    triage_keys = packet.get('scope', {}).get('triage_keys')
+    def scope_keys(field, label, allow_empty=False):
+        keys = packet.get('scope', {}).get(field, [])
+        valid = (isinstance(keys, list) and (allow_empty or bool(keys))
+                 and all(isinstance(key, str) and KEY.fullmatch(key) for key in keys))
+        require(valid, label + ' scope must be a list of valid issue keys' if allow_empty
+                else label + ' scope must be a nonempty list of valid issue keys')
+        if not valid:
+            return set()
+        require(len(set(keys)) == len(keys), 'duplicate ' + label + ' scope key')
+        require(set(keys) <= {i['key'] for i in inventory}, label + ' scope key outside inventory')
+        return set(keys)
+
     required_decisions = {i['key'] for i in assigned if i.get('active')}
     if 'triage_keys' in packet.get('scope', {}):
-        valid_focus = (isinstance(triage_keys, list) and bool(triage_keys)
-                       and all(isinstance(key, str) and KEY.fullmatch(key) for key in triage_keys))
-        require(valid_focus, 'triage scope must be a nonempty list of valid issue keys')
-        if valid_focus:
-            require(len(set(triage_keys)) == len(triage_keys), 'duplicate triage scope key')
-            require(set(triage_keys) <= {i['key'] for i in inventory}, 'triage scope key outside inventory')
-            required_decisions = set(triage_keys)
-    return required_decisions
+        required_decisions = scope_keys('triage_keys', 'triage')
+    return required_decisions, scope_keys('selected_context_keys', 'context', allow_empty=True)
 
 
 def check_operation(draft, fields, comments, metadata, audited, require):
@@ -1090,7 +1095,7 @@ def check(directory):
         # A hand-edited gap of another shape is shown as it is, without losing the rest of the report.
         provisional.append('collection gap: ' + (g['source'] + ': ' + g['reason'] if named else json.dumps(g)))
     sources, data = check_sources(root, packet, require, provisional)
-    required_decisions = check_inventory(packet, sources, data, require, provisional)
+    required_decisions, context_keys = check_inventory(packet, sources, data, require, provisional)
     inventory, scope = packet.get('inventory', []), packet.get('scope', {})
     authored = [root / name for name in ['decisions.json', 'drafts.json', 'reviews.json']]
     decisions, drafts, reviews = (load_json(path) if path.exists() else [] for path in authored)
@@ -1111,6 +1116,14 @@ def check(directory):
         require(decision.get('disposition') in allowed_dispositions, 'invalid disposition')
         require(bool(decision.get('reason')), 'missing decision reason')
         require(all(i in sources for i in decision.get('evidence', [])), 'unknown decision evidence')
+    valid_drafts = []
+    for index, draft in enumerate(drafts):
+        if (not isinstance(draft, dict) or not isinstance(draft.get('id'), str) or not draft['id'].strip()
+                or not isinstance(draft.get('key'), str) or not isinstance(draft.get('kind'), str)):
+            require(False, f'malformed draft at index {index}')
+            continue
+        valid_drafts.append(draft)
+    drafts = valid_drafts
     require(len({d['id'] for d in drafts}) == len(drafts), 'duplicate draft id')
     def check_draft(draft):
         ident, key = draft['id'], draft.get('key')
@@ -1147,13 +1160,14 @@ def check(directory):
                 require(sources[sid]['site'] == sources[issue_id]['site'] and sources[sid].get('identity_ref') == sources[issue_id].get('identity_ref'), 'cross-site/account draft baseline')
         owner = (fields.get('assignee') or {}).get('accountId')
         identity = packet.get('identities', {}).get('jira', {})
-        in_scope = key in scope.get('selected_context_keys', [])
+        in_scope = key in context_keys
         owned = bool(identity.get('account_id')) and owner == identity['account_id']
         if audited:
             require(owned or in_scope, 'audited draft lacks ownership/explicit context scope')
             require(all(s.get('complete') for s in used), 'audited draft has incomplete evidence')
             require(all(s.get('identity_ref') in sources for s in used if needs_reader(s)), 'audited draft lacks authenticated source identity')
             require(all(sources[s['identity_ref']].get('complete') for s in used if s.get('identity_ref') in sources), 'audited draft relies on incomplete identity')
+            all_listed(data[comment_id], data[issue_id])
             require(comment_fidelity(data[comment_id]) == 'native', 'audited operation requires complete native comment ADF/authors/visibility, not rendered CLI projection')
             require(metadata_id in sources and sources[metadata_id]['kind'] == 'jira_metadata' and sources[metadata_id]['resource'] == key, 'audited draft lacks native metadata')
         elif not owned and not in_scope:

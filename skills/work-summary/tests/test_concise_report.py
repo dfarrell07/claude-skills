@@ -584,19 +584,19 @@ class ConciseReportTest(unittest.TestCase):
                 self.assertEqual(source['jira']['metadata']['status'],status)
                 self.assertEqual('partly read' in ws.render(source),status=='partial')
 
-    def test_a_gitlab_host_whose_name_lookup_stalls_costs_a_bounded_wait(self):
+    def test_arbitrary_jira_links_do_not_trigger_a_read(self):
         jira={'metadata':{'status':'ok','site':'jira.example.test','coverage':{'updated_by':{'status':'ok'}}},'activity':[],
               'issues':[{'key':'ACM-1','url':'https://jira.example.test/browse/ACM-1','title':'T','sensitive':False,
                          'roles':['updated_by'],'source':{},
-                         'detail':{'fields':{'customfield_1':'https://gitlab.off.test/team/repo/-/merge_requests/1'}}}]}
+                         'detail':{'fields':{
+                             'customfield_1': {'type':'text','text':'https://gitlab.off.test/team/repo/-/merge_requests/1'},
+                             'issuelinks':[{'outwardIssue':{'fields':{'summary':'https://nested.test/a/b/-/merge_requests/2'}}}]}}}]}
         with patch.dict(os.environ,{'GH_HOST':'invalid@host'}), \
              patch.object(ws,'collect_local_safely',return_value=(empty_local(),'ok',{'status':'ok'})), \
              patch.object(ws,'collect_jira',return_value=jira), \
-             patch.object(gitlab_api,'getproxies',return_value={}), \
-             patch.object(gitlab_api,'resolve',side_effect=PublicReadError('name_lookup_failed')) as resolve, \
-             patch('urllib.request.OpenerDirector.open',side_effect=AssertionError('unbounded read')):
+             patch.object(gitlab_api,'read_public',side_effect=AssertionError('unexpected read')):
             source=ws.collect('7',[])
-        resolve.assert_called_once_with('gitlab.off.test')
+        self.assertEqual(len(source['gitlab']['metadata']['failures']), 2)
         self.assertEqual(source['gitlab']['metadata']['status'],'partial')
 
     def test_local_collection_is_told_where_the_user_has_pull_requests(self):
@@ -638,7 +638,7 @@ class ConciseReportTest(unittest.TestCase):
     def test_a_jira_comment_or_description_cannot_name_a_trusted_gitlab_host(self):
         mr = 'https://gitlab.{}.test/group/project/-/merge_requests/1'
         issue = {'url': 'https://jira.example.test/browse/T-1', 'sensitive': False,
-                 'detail': {'fields': {
+                 'detail': {'names': {'customfield_10001': 'Code Review'}, 'fields': {
                      'description': 'see ' + mr.format('described'),
                      'issuelinks': [{'outwardIssue': {'fields': {'summary': 'Review ' + mr.format('linked')}}}],
                      'customfield_10001': mr.format('field'),
@@ -647,7 +647,7 @@ class ConciseReportTest(unittest.TestCase):
                          {'id': '2', 'body': mr.format('restricted'), 'author': {'accountId': 'x'},
                           'visibility': {'type': 'group', 'value': 'staff'}}]}}}}
         hosts = ws.trusted_gitlab_hosts({}, {'issues': [issue]}, None, '')
-        self.assertEqual(hosts, {'gitlab.com', 'gitlab.linked.test', 'gitlab.field.test'})
+        self.assertEqual(hosts, {'gitlab.com', 'gitlab.field.test'})
 
     def test_the_log_says_when_it_stops_listing_distinct_warnings(self):
         def noisy(collector, roots, start, end, warn, **kwargs):

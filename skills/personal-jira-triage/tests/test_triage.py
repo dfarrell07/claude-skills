@@ -1651,6 +1651,34 @@ class PacketCase(unittest.TestCase):
                                "evidence": [], "draft_ids": []})
         self.check()
 
+    def test_explicit_context_requires_exact_unique_keys(self):
+        self.issue["fields"]["assignee"] = {"accountId": "another-owner"}
+        self.update_source("issue", self.issue)
+        for keys in (KEY + "0", [KEY, KEY], [KEY, 1], {KEY: True}):
+            self.packet["scope"]["selected_context_keys"] = keys
+            self.candidate()
+            self.assertEqual(self.check(False)["audited_drafts"], [])
+
+    def test_saved_flat_comments_must_cover_issue_count(self):
+        self.issue["fields"]["comment"] = {"total": 2, "comments": []}
+        self.update_source("issue", self.issue)
+        self.update_source("comments", [])
+        self.candidate()
+        self.assertIn("0 of the 2 comments", str(self.check(False)["errors"]))
+        self.update_source("comments", self.comments)
+        self.candidate()
+        self.check()
+
+    def test_bad_draft_rows_preserve_diagnostics(self):
+        draft = self.candidate()
+        del draft["id"]
+        self.drafts.extend([None, {"id": []}, {"id": "other", "key": []}])
+        self.decisions[0]["reason"] = ""
+        errors = self.check(False)["errors"]
+        self.assertIn("missing decision reason", errors)
+        for index in range(4):
+            self.assertIn(f"malformed draft at index {index}", errors)
+
     def test_explicit_triage_focus_never_authorizes_other_owner_draft(self):
         self.packet["scope"]["triage_keys"] = [KEY]
         self.issue["fields"]["assignee"] = {"accountId": "another-owner"}

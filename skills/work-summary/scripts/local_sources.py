@@ -264,6 +264,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
             foreign = False
         (exclusions if foreign else unreadable).append(str(error.filename))
 
+    home_state = tuple(str(home_real / name) + os.sep for name in HOME_STATE_DIRS) if home_real else ()
     for root in dict.fromkeys(scan_roots):
         try:
             if not root.is_dir():
@@ -328,7 +329,8 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
                     parts = target.parts
                 dependency_cache = any((target_text + os.sep).startswith(prefix) for prefix in dependency_prefixes)
                 hidden_state = (name in STATE_DIRS or any(part in STATE_DIRS for part in parts)
-                                or (name in HOME_STATE_DIRS and real == home_real))
+                                or (name in HOME_STATE_DIRS and real == home_real)
+                                or (target_text + os.sep).startswith(home_state))
                 excluded_target = any(part in PRUNED or part.startswith('pytest-of-') for part in parts)
                 if name in PRUNED or name.startswith('pytest-of-') or dependency_cache or hidden_state or excluded_target:
                     if name != '.git':

@@ -389,8 +389,7 @@ def render(state, level):
     """Questions for the user by priority, in the level document's order."""
     order = {key: index for index, key in enumerate(level)}
     lines = ['# Interview', '',
-             f'Run {state["runs"]}. The next run rewrites this file: answers go in '
-             f'questions.json, or tell the agent. {SOURCE}', '']
+             f'Run {state["runs"]}. The next run rewrites this file: tell the agent your answers. {SOURCE}', '']
     current = [q for q in state['questions'] if q['status'] == 'open']
 
     def label(question, key):
@@ -461,16 +460,28 @@ def load_state(path, text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--level', required=True, type=Path)
-    parser.add_argument('--draft', required=True, type=Path)
+    parser.add_argument('--level', type=Path)
+    parser.add_argument('--draft', type=Path)
     parser.add_argument('--state', required=True, type=Path)
-    parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--out', type=Path)
+    parser.add_argument('--question', help='question id to update')
+    change = parser.add_mutually_exclusive_group()
+    change.add_argument('--answer', help='record an answer')
+    change.add_argument('--fold', help='exact answer incorporated in the draft')
     args = parser.parse_args(argv)
+    if args.question is not None or args.answer is not None or args.fold is not None:
+        if not args.question or not (args.answer or args.fold):
+            parser.error('supply --question and a nonempty --answer or --fold')
+    elif not (args.level and args.draft and args.out):
+        parser.error('generation requires --level, --draft and --out')
     try:
         folder = os.open(args.state.parent, os.O_RDONLY)
         try:
             fcntl.flock(folder, fcntl.LOCK_EX)  # a second run waits for this one
-            interview(args)
+            if args.question:
+                record(args)
+            else:
+                interview(args)
         finally:
             os.close(folder)
     except json.JSONDecodeError as error:
@@ -479,6 +490,33 @@ def main(argv=None):
         sys.exit(f'{error.filename}: {error.strerror}')
     except ValueError as error:
         sys.exit(str(error))
+
+
+def record(args):
+    before = saved(args.state)
+    state = load_state(args.state, before)
+    question = next((q for q in state.get('questions', []) if q['id'] == args.question), None)
+    if question is None:
+        raise ValueError(f'Unknown question: {args.question}')
+    if args.fold is not None:
+        if question.get('answer') != args.fold:
+            raise ValueError('Answer changed; review the current answer before folding it')
+        question['folded'] = args.fold
+    else:
+        question['answer'] = args.answer
+    temp = args.state.with_name(args.state.name + '.tmp')
+    try:
+        stage_state(args.state, before, state, temp)
+        os.replace(temp, args.state)
+    finally:
+        if temp.is_file():
+            temp.unlink()
+
+
+def stage_state(path, before, state, temp):
+    temp.write_text(json.dumps(state, indent=2) + '\n')
+    if saved(path) != before:
+        raise ValueError(f'{path}: changed during this run, which wrote nothing; run it again')
 
 
 def interview(args):
@@ -512,9 +550,7 @@ def interview(args):
     temp = args.state.with_name(args.state.name + '.tmp')
     try:
         out_temp.write_text(render(state, level))
-        temp.write_text(json.dumps(state, indent=2) + '\n')
-        if saved(args.state) != before:  # the agent of another session edits it without the lock
-            raise ValueError(f'{args.state}: changed during this run, which wrote nothing; run it again')
+        stage_state(args.state, before, state, temp)
     except (OSError, ValueError):
         for path in (out_temp, temp):
             if path.is_file():

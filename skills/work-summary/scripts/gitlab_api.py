@@ -1,10 +1,9 @@
 """Anonymous GitLab MR detail reads for MRs linked from the user's work."""
 
 import re
-import socket
+from queue import Empty, Queue
 import threading
 from urllib.parse import quote, urlsplit
-from urllib.request import getproxies, proxy_bypass
 
 from evidence import HOST, integer, require, timestamp
 from public_http import PublicReadError, read_public
@@ -56,39 +55,38 @@ def valid_mr(source):
     return host, repo, number
 
 
-def resolve(host, timeout=5):
-    """Name lookup ignores socket timeouts; an internal host off VPN can stall it for minutes."""
-    found = []
+def bounded_read(read, url, timeout):
+    """Bound the whole request, including DNS inside urllib and any proxy or redirect."""
+    done = Queue()
 
-    def look_up():
+    def fetch():
         try:
-            found.append(socket.getaddrinfo(host, 443))
-        except (OSError, UnicodeError):  # UnicodeError: no host can have this name
-            pass
+            done.put(read(url))
+        except Exception as error:
+            done.put(error)
 
-    # A daemon thread: a stalled lookup must not hold up the result or interpreter exit.
-    worker = threading.Thread(target=look_up, daemon=True)
-    worker.start()
-    worker.join(timeout)
-    if not found:
-        raise PublicReadError('name_lookup_failed')
+    threading.Thread(target=fetch, daemon=True).start()
+    try:
+        result = done.get(timeout=timeout)
+    except Empty as error:
+        raise PublicReadError('read_timeout') from error
+    if isinstance(result, Exception):
+        raise result
+    return result
 
 
 class PublicReader:
     def __init__(self, read):
         self.read, self.unreachable = read, set()
 
-    def get(self, url):
+    def get(self, url, timeout=25):
         host = urlsplit(url).hostname
         # A host that cannot be reached (VPN down, firewall) times out on every request;
         # one failure is enough to skip the rest of its reads in this run.
         if host in self.unreachable:
             raise PublicReadError('host_unreachable_earlier_in_this_run')
         try:
-            # A proxy looks the name up itself, and may be the only one that can.
-            if self.read is read_public and (not getproxies().get('https') or proxy_bypass(host)):
-                resolve(host)
-            return self.read(url)
+            return bounded_read(self.read, url, timeout)
         except PublicReadError as error:
             if error.status is None:
                 self.unreachable.add(host)

@@ -161,9 +161,11 @@ def trusted_gitlab_hosts(local_metadata, jira, github=None, login=''):
     hosts.update(remote['host'].casefold() for entry in local_metadata.get('repositories', [])
                  for remote in entry.get('remotes', []) if isinstance(remote.get('host'), str))
     for issue in jira.get('issues', []):
+        names = (issue.get('detail') or {}).get('names')
+        if not isinstance(names, dict):
+            continue
         for link in issue_links(issue, 'gitlab'):
-            # review fields only: a description or comment is text someone else may have written
-            if link['proof'] in ('issue_link', 'custom_field'):
+            if link['proof'] == 'custom_field' and names.get(link['field_id']) in ('Code Review', 'Merge Request URL'):
                 hosts.add(urlsplit(link['url']).hostname or '')
     return hosts
 
