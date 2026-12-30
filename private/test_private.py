@@ -1217,6 +1217,18 @@ class RealRecipients(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('make'), 'make is not installed')
 class MakeTargets(unittest.TestCase):
+    def test_make_does_not_expand_values_when_exporting_to_a_real_recipe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / 'python3'
+            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            stub.chmod(0o755)
+            value = 'a$b $(shell echo EXPANDED >&2)'
+            result = run('make', '--no-print-directory', 'private-sync', 'NAME=demo', 'DIR=' + value,
+                         cwd=HERE.parent, env=dict(os.environ, PATH=tmp + os.pathsep + os.environ['PATH']))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn('EXPANDED', result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ['-I', 'private/private.py', 'sync', 'demo', value])
+
     def test_a_value_with_a_space_or_a_semicolon_reaches_the_tool_as_one_argument(self):
         # The recipe once pasted NAME, DIR and IDENTITY into the shell line as they were
         result = subprocess.run(['make', '-n', '--no-print-directory', 'private-sync', 'NAME=demo', "DIR=/tmp/a b;touch pwn", "IDENTITY=/tmp/it's key"],
