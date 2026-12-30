@@ -364,8 +364,12 @@ def mark_slot(lock, secs):
 
 def slot_held(target, k=0):
     """Whether a run holds slot k of another person's account now (probed, never kept)."""
+    return lock_held(slot_file(target, k))
+
+
+def lock_held(path):
     try:
-        f = open(slot_file(target, k), "rb")
+        f = open(path, "rb")
     except FileNotFoundError:  # never taken: free
         return False
     with f:
@@ -472,11 +476,9 @@ def pending(target):
             if not any(t == target and not any(os.path.exists(f"{d}/{i}.{x}") for x in ("slot", "status"))
                        for i, t in enumerate(first, 1)):
                 continue
-            if plan.get("by") and not plan.get("pid"):
-                os.kill(plan["by"], 0)  # ProcessLookupError: the `run` was killed before it started anything
-                if plan.get("by_start") and proc_start(plan["by"]) not in (None, plan["by_start"]):
-                    continue  # that pid is another process now: the `run` died and its number was reused
-            elif stamp - written >= 60 or not alive(d):
+            if (plan.get("pid") or not plan.get("by")) and stamp - written >= 60:
+                continue
+            if not alive(d):
                 continue
             found.append(float(plan["started"]))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
@@ -965,17 +967,29 @@ def alive(rundir):
         by, by_start = plan.get("by"), plan.get("by_start")
     except (OSError, ValueError):
         return True
-    if not pid:  # no supervisor yet: the `run` that announced it is starting it, unless that `run` was killed
-        if by:
-            try:
-                os.kill(by, 0)
-            except ProcessLookupError:
-                return False
-            except PermissionError:
-                pass
-            if by_start and proc_start(by) not in (None, by_start):
-                return False  # that pid is another process now
-        return True
+    if not pid:
+        if not by:
+            return True
+        try:
+            os.kill(by, 0)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            return True
+        else:
+            if not by_start or proc_start(by) in (None, by_start):
+                return True
+        # The launcher died or its pid was reused. The supervisor inherits the log lock
+        # across exec and publishes its pid before starting workers. Our first read may be stale.
+        try:
+            if lock_held(f"{rundir}/supervisor.log"):
+                return True
+            with open(f"{rundir}/plan.json") as f:
+                pid = json.load(f).get("pid")
+        except (OSError, ValueError):
+            return True
+        if not pid:
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -1433,14 +1447,14 @@ def cmd_run(a):
                    if a.spill and not a.write and not a.chain and len(targets) == 1 else {})}
         write_json(f"{rundir}/plan.json", plan)
         with open(f"{rundir}/supervisor.log", "w") as log:
+            fcntl.flock(log, fcntl.LOCK_EX)
             proc = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_supervise", rundir],
                                     cwd=rundir, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                     start_new_session=True)
-        started = True
+            started = True
         plan["pid"] = proc.pid
         write_json(f"{rundir}/plan.json", plan)
     except BaseException:
-        drop_snapshot(rundir)
         if not started:  # nobody will wait on it or sweep it for a week
             shutil.rmtree(rundir, ignore_errors=True)
         raise
@@ -2212,6 +2226,9 @@ def cmd_supervise(rundir):
             or any(not isinstance(t, str) or t not in b.TARGETS for t in tl)):
         die("plan.json has a missing or unknown content class or target: nothing started", 4)
     refuse_content(tl, plan["group"])  # a plan that breaks the class starts nothing
+    if not plan.get("pid"):  # the launcher may have died just after spawning us
+        plan["pid"] = os.getpid()
+        write_json(f"{rundir}/plan.json", plan)
     targets = tl
     results = {}
 
