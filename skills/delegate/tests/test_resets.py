@@ -238,14 +238,28 @@ class Advice(unittest.TestCase):
             acts = [a["action"] for a in self.go("weekly", ps, count=9, exp=NOW + timedelta(days=15))]
         self.assertEqual(acts.count("skip"), 5)
 
+    def test_weekly_resets_with_different_expiries_share_the_same_capacity(self):
+        ps = pools(week=100, week_reset=NOW + b.WEEK)
+        es = [entry("weekly", 3, NOW + timedelta(days=d)) for d in (14.5, 14)]
+        acts = [a["action"] for a in r.advice(T, ps, NOW, es)]
+        self.assertEqual(acts, ["wait"] * 4 + ["skip"] * 2)
+
+    def test_a_week_without_a_reset_time_is_bounded_by_its_window(self):
+        exp = NOW + 2 * b.WEEK
+        ps = pools(week=100, week_reset=None)
+        out = self.go("weekly", ps, count=5, exp=exp)
+        self.assertEqual([a["action"] for a in out], ["wait"] * 4 + ["skip"])
+        partial = self.go("weekly", pools(week=40, week_reset=None), exp=exp)
+        self.assertIn("reset time unknown", partial[0]["text"])
+
     def test_a_short_last_week_does_not_pay_for_the_shortfall_of_the_full_ones(self):
-        # 238h after the weekly reset: one full week short by 168.8 and 70h of the next short by 12; the next week's refill
-        # of 100 is its own, so that is 2 + 1 resets, not the 2 that one pool of 200 would give
+        # Two full weeks short by 168.8 each and 70h of the next short by 12 need 2 + 2 + 1 resets.
+        # Pooling the deficits would give only 4 for the combined 349.6.
         ps = pools(week_reset=NOW + timedelta(hours=10))
         with unittest.mock.patch.object(r, "RESET_WINDOW_WEEK", 8.0):
-            _, after = r.week_deficits(ps[1], NOW + timedelta(hours=10 + 238), NOW)
-            self.assertEqual([round(d, 1) for d in after], [168.8, 12.0])
-            self.assertEqual(sum(math.ceil(d / 100) for d in after), 3)
+            _, after = r.week_deficits(ps[1], NOW + timedelta(hours=10 + 406), NOW)
+            self.assertEqual([round(d, 1) for d in after], [168.8, 168.8, 12.0])
+            self.assertEqual(sum(math.ceil(d / 100) for d in after), 5)
             _, after = r.week_deficits(ps[1], NOW + timedelta(hours=10 + 173), NOW)
             self.assertEqual([round(d, 1) for d in after], [168.8, 0.0])  # 5h into the next week: it holds them
 
