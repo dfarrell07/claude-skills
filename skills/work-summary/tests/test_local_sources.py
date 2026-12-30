@@ -31,13 +31,13 @@ class LocalSourcesTest(GitSandbox):
 
     def test_symlink_cannot_bypass_state_directory_exclusions(self):
         home = self.home
-        for name in ('.ssh', '.aws', '.docker'):
+        for name in ('.ssh', '.aws', '.docker', '.cache'):
             self.repo(home / name / 'private-repository')
             (home / ('workspace-' + name[1:])).symlink_to(home / name, target_is_directory=True)
         with patch.object(local_sources.Path, 'home', return_value=home):
             data = self.capture(home)
         self.assertEqual(data['metadata']['repositories'], [])
-        for name in ('ssh', 'aws', 'docker'):
+        for name in ('ssh', 'aws', 'docker', 'cache'):
             self.assertIn(str(home / ('workspace-' + name)), data['metadata']['scan_exclusions'])
 
     def test_precise_go_build_cache_exclusion_preserves_backups_and_explicit_roots(self):
@@ -113,10 +113,15 @@ class LocalSourcesTest(GitSandbox):
     def test_home_application_data_is_pruned_but_nested_library_projects_remain(self):
         home = self.home
         app_data = self.repo(home / 'Library' / 'Application Support' / 'tool')
+        (home / 'alias').symlink_to(app_data, target_is_directory=True)
+        trash = self.repo(home / '.Trash' / 'private')
+        (home / 'trash-alias').symlink_to(trash, target_is_directory=True)
         project = self.repo(home / 'src' / 'Library')
         with patch.object(local_sources.Path, 'home', return_value=home):
             data = self.capture(home)
         self.assertNotIn(str(app_data), data['commits'])
+        self.assertNotIn(str(trash), data['commits'])
+        self.assertIn(str(home / 'alias'), data['metadata']['scan_exclusions'])
         self.assertIn(str(project), data['commits'])
         self.assertIn(str(home / 'Library'), data['metadata']['scan_exclusions'])
 

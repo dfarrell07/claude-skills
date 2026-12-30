@@ -614,6 +614,28 @@ class InterviewTest(unittest.TestCase):
                 fcntl.flock(folder, fcntl.LOCK_UN)
                 self.assertTrue(second.communicate(timeout=60)[0].startswith('run 2: '))
 
+    def test_answer_waits_for_regeneration_and_fold_checks_the_answer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            run(tmp, LEVEL, draft(r1='meets'))
+            path = tmp / 'q.json'
+            key = json.loads(path.read_text())['questions'][0]['id']
+            command = [sys.executable, str(SCRIPT), '--state', str(path), '--question', key]
+            folder = os.open(tmp, os.O_RDONLY)
+            self.addCleanup(os.close, folder)
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            with subprocess.Popen(command + ['--answer', 'First'], stderr=subprocess.PIPE) as writer:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    writer.wait(0.5)
+                fcntl.flock(folder, fcntl.LOCK_UN)
+                self.assertEqual(writer.wait(10), 0)
+            subprocess.run(command + ['--fold', 'First'], check=True)
+            subprocess.run(command + ['--answer', 'Second'], check=True)
+            self.assertNotEqual(subprocess.run(command + ['--fold', 'First'], capture_output=True).returncode, 0)
+            run(tmp, LEVEL, draft(r1='meets'))
+            question = json.loads(path.read_text())['questions'][0]
+            self.assertEqual((question['answer'], question['folded']), ('Second', 'First'))
+
     def test_bad_question_fields_leave_files_untouched(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

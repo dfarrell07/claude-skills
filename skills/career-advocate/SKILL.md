@@ -144,15 +144,17 @@ mkdir -p -m 700 "$STORE" && git -C "$STORE" init -q
    record them as `look up: <record and what to find>`, find them yourself where
    you can reach the record, and give the person the rest as one list at the
    end, not question by question.
-   Record each answer in that question's `answer` field in `questions.json`;
-   that is what stops it being asked again. Record what the person recalls plus
+   Use the same interview script with only `--state "$STORE/questions.json"`
+   and `--question "$ID" --answer "$ANSWER"` to record each answer under lock.
+   Use this command for corrections too. Recording the answer under its ID
+   prevents repeat questions and protects it during regeneration. Record what the person recalls plus
    `look up: <what's missing>` for the rest; `questions.md` lists such answers
    under "Look-ups pending", even after the question closes. When found,
    replace only the `look up:` part with the finding and keep the rest.
    A reworded `*(lead)*` is asked again.
    Other answers, open or retired, are listed under "Answered, not yet folded"
-   until folded. Fold each into `recorded.md` and the draft, set
-   `"folded": true` (the script records the answer it covers, so a changed
+   until folded. Fold each into `recorded.md` and the draft, run the same command with
+   `--fold "$ANSWER"` in place of `--answer "$ANSWER"` (the script records the answer it covers, so a changed
    answer is listed again), then remove or replace its `Next step:` or
    `*(lead)*` marker so the question retires; a new `Next step:` is a new
    question, and a folded question that comes back is asked afresh.
