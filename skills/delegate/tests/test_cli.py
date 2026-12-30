@@ -4625,6 +4625,25 @@ class Sweep(unittest.TestCase):
         self.assertTrue(os.path.exists(f"{finished}/result.md"))  # the answer stays for its week
         self.assertFalse(os.path.exists(f"{finished}/src"))
 
+    def test_without_proc_a_reused_pid_keeps_an_old_audit_only_while_a_lock_is_held(self):
+        target = "claude:personal"
+        started = time.time() - 9 * 86400
+        d = self.run_dir("audit", plan={"kind": "audit", "targets": [target], "started": started, "pid": os.getpid()})
+        isdir = os.path.isdir
+        with open(f"{d}/supervisor.log", "w") as log, open(f"{d}/1.audit", "w") as worker, \
+                unittest.mock.patch.object(os.path, "isdir", lambda path: path != "/proc/self" and isdir(path)):
+            os.utime(d, (started, started))
+            for lock in (log, worker):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertEqual(cli.audits_in_flight(target), [started])
+                cli.sweep()
+                self.assertTrue(os.path.exists(d))
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            self.assertFalse(cli.alive(d))
+            self.assertEqual(cli.audits_in_flight(target), [])
+            cli.sweep()
+            self.assertFalse(os.path.exists(d))
+
     def test_a_killed_runs_snapshot_goes_but_a_live_or_starting_runs_stays(self):
         killed = self.run_dir("killed", plan={"pid": self.dead_pid})
         starting = self.run_dir("starting")  # no plan yet
@@ -4823,6 +4842,14 @@ esac
             res = self.run_one("ok")
         self.assertEqual((res["ok"], res["secs"], res["line"]), (False, 0, "FAIL claude:personal: not available here (a work machine, or a scheduled call)"))
         self.assertFalse(os.path.exists(f"{self.rundir}/1.md"))
+
+    def test_a_retried_audit_waits_for_a_reader_to_release_its_lock(self):
+        self.plan["kind"] = "audit"
+        with open(f"{self.rundir}/1.audit", "a") as reader:
+            fcntl.flock(reader, fcntl.LOCK_SH)
+            with unittest.mock.patch.object(cli.time, "sleep", lambda delay: reader.close()):
+                res = self.run_one("ok")
+        self.assertTrue(res["ok"], res)
 
     def test_a_worker_holds_its_audit_after_the_supervisor_is_killed(self):
         target = "claude:personal"

@@ -1111,9 +1111,9 @@ def exec_pending(pid, started):
 
 def is_supervisor(pid, rundir, started=None):
     """A live pid is this run's supervisor, not a stranger that got the number after a reboot: where /proc exists, its
-    command line must be `_supervise <rundir>`; elsewhere (macOS) the pid alone has to do."""
+    command line must be `_supervise <rundir>`; elsewhere (macOS) it inherits the launcher's log lock."""
     if not os.path.isdir("/proc/self"):
-        return True
+        return lock_held(f"{rundir}/supervisor.log")
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as f:
             args = f.read().decode(errors="replace").split("\0")
@@ -2241,9 +2241,17 @@ def run_one(rundir, i, target, prompt_file, plan):
         # The slot's lock goes to the child under a number that delegate.sh does not use itself, as it does 3 (bash takes only free ones from 10 up).
         held = [fcntl.fcntl(lock, fcntl.F_DUPFD_CLOEXEC, 10)] if lock else []
         try:
-            if plan.get("kind") == "audit":  # a worker in its own session can outlive the supervisor
+            # If delegate.sh is killed before its EXIT trap, surviving processes keep the audit reserved until they exit.
+            if plan.get("kind") == "audit":
                 with open(f"{rundir}/{i}.audit", "a") as audit:
-                    fcntl.flock(audit, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    for attempt in range(5):  # a status reader can briefly hold a shared lock between attempts
+                        try:
+                            fcntl.flock(audit, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if attempt == 4:
+                                raise
+                            time.sleep(0.05)
                     held.append(fcntl.fcntl(audit, fcntl.F_DUPFD_CLOEXEC, 10))
             if held:
                 env["DELEGATE_SLOT_FD"] = " ".join(map(str, held))  # delegate.sh releases these at its end
