@@ -1254,17 +1254,16 @@ class Pick(unittest.TestCase):
         self.readings_all([row("agy:personal", r=1.2), row("codex:personal", r=1.1)])
         seen = {}
 
-        def at_the_stop(rundir):  # the first run is stopped at sweep(): its placeholder plan is all there is, until this returns
-            seen["going"] = len(cli.audits_in_flight("agy:personal"))
-            seen["second"] = self.run_it(kind="audit", target=["agy:personal"])[::2]  # (exit code, stderr)
-        self.addCleanup(setattr, cli, "drop_snapshot", cli.drop_snapshot)
-        cli.drop_snapshot = at_the_stop
-        code, targets, err = self.run_it(kind="audit", target=["agy:personal"])
+        def at_the_stop(rundir, **kw):  # the first run is stopped at sweep(): its placeholder plan is all there is, until this returns
+            if not seen:
+                seen["going"] = len(cli.audits_in_flight("agy:personal"))
+                seen["second"] = self.run_it(kind="audit", target=["agy:personal"])[::2]  # (exit code, stderr)
+        with unittest.mock.patch.object(cli.shutil, "rmtree", at_the_stop):  # the failed launch removes its run folder
+            code, targets, err = self.run_it(kind="audit", target=["agy:personal"])
         self.assertEqual(code, 0, err)
         self.assertEqual(seen["going"], 1)
         self.assertEqual(seen["second"][0], 1, seen["second"])
         self.assertIn("busy with another delegated run", seen["second"][1])
-        cli.drop_snapshot = lambda rundir: None
         code, targets, err = self.run_it(kind="audit", target=["agy:personal", "agy:personal"])
         self.assertEqual(code, 1, err)
         self.assertIn("one lane per account", err)
