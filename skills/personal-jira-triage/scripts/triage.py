@@ -430,8 +430,10 @@ class Collector:
     def command(self, *argv, config=()):
         """The exact stdout bytes of one read-only native command; config is (key, value) git settings for it."""
         try:
-            # GIT_NO_LAZY_FETCH: in a partial clone status may fetch a blob, and that runs the repo's own ssh or helper command
+            # A lazy fetch can run the repo's ssh or helper command. Older Git needs the transport ban.
             env = dict(os.environ, GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1')
+            if argv[0] == 'git':
+                env['GIT_ALLOW_PROTOCOL'] = ''
             # In the environment, not as -c: a key holding an '=' (a filter named a=b) would be split at it there.
             if config:
                 first = int(env['GIT_CONFIG_COUNT']) if env.get('GIT_CONFIG_COUNT', '').isdigit() else 0

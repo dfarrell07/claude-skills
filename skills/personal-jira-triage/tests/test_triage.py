@@ -2362,7 +2362,13 @@ class LocalRepositories(unittest.TestCase):
             git(repo, "add", "c")
             git(repo, "config", "remote.origin.url", "ssh://example.invalid/x")
             git(repo, "config", "core.sshCommand", "touch '%s'; false" % marker)
-            with unittest.mock.patch.dict(os.environ, env):
+            # Simulate Git before 2.45, which ignores GIT_NO_LAZY_FETCH.
+            run = subprocess.run
+            def old_git(*args, **kwargs):
+                kwargs["env"].pop("GIT_NO_LAZY_FETCH", None)
+                return run(*args, **kwargs)
+            env.pop("GIT_ALLOW_PROTOCOL", None)
+            with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(subprocess, "run", old_git):
                 collector = triage.Collector(base / "run", 10)
                 collector.local([str(base / "root")], [])
             # the blob is not fetched, so git cannot finish: that is a visible gap, never the repo's command running

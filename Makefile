@@ -113,6 +113,8 @@ hooks-test:
 # make private-<command> [NAME=x] [DIR=y] [FORCE=1] [IDENTITY=file] runs private/private.py <command>; see
 # private/README.md. Variables count only on the command line, never from the environment.
 PRIVATE := sync status seal open verify rekey squash check
+# Exporting command-line variables to the recipe would expand Make expressions in their values.
+unexport NAME DIR FORCE IDENTITY
 .PHONY: $(addprefix private-,$(PRIVATE))
 cli = $(if $(filter command line,$(origin $(1))),$(value $(1)))
 quote = '$(subst ','\'',$(1))'
