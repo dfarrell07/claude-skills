@@ -1328,12 +1328,15 @@ class Pick(unittest.TestCase):
             self.assertEqual(hold(10)[1], "no", "waiting for the audit cannot help an account that low")
         self.assertIn("one big audit at a time", hold(90)[0], "with one slot, that is the cause")
 
-    def test_an_audit_still_going_after_five_hours_still_holds_its_account(self):
+    def test_an_audit_still_going_after_a_day_holds_its_account_until_it_finishes(self):
         home = self.audit_fixture()
-        name = self.audit_run(home, ["agy:personal"])
-        old = f"{datetime.now(timezone.utc) - timedelta(hours=5):%Y%m%dT%H%M%S}-000001"
+        started = datetime.now(timezone.utc) - timedelta(hours=25)
+        name = self.audit_run(home, ["agy:personal"], started=started.timestamp())
+        old = f"{started:%Y%m%dT%H%M%S}-000001"
         os.rename(f"{home}/{name}", f"{home}/{old}")
-        self.assertEqual(len(cli.audits_in_flight("agy:personal")), 1)
+        self.assertEqual(cli.audit_hold("agy:personal", [], NOW)[1], "busy")
+        open(f"{home}/{old}/1.status", "w").close()
+        self.assertEqual(cli.audit_hold("agy:personal", [], NOW)[1], "ok")
 
     def test_a_shared_audit_uses_the_refreshed_window(self):
         self.audit_fixture()
@@ -4613,9 +4616,11 @@ class Sweep(unittest.TestCase):
         return d
 
     def test_a_week_old_run_goes_whole_a_finished_one_loses_only_its_snapshot(self):
+        live = self.run_dir("live", age_days=8, plan={"kind": "audit", "by": os.getpid()})
         old = self.run_dir("old", age_days=8, done=True)
         finished = self.run_dir("finished", age_days=1, done=True)
         cli.sweep()
+        self.assertTrue(os.path.exists(f"{live}/plan.json"))
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.exists(f"{finished}/result.md"))  # the answer stays for its week
         self.assertFalse(os.path.exists(f"{finished}/src"))
@@ -4818,6 +4823,43 @@ esac
             res = self.run_one("ok")
         self.assertEqual((res["ok"], res["secs"], res["line"]), (False, 0, "FAIL claude:personal: not available here (a work machine, or a scheduled call)"))
         self.assertFalse(os.path.exists(f"{self.rundir}/1.md"))
+
+    def test_a_worker_holds_its_audit_after_the_supervisor_is_killed(self):
+        target = "claude:personal"
+        self.plan.update(kind="audit", started=time.time())
+        with open(f"{self.tmp}/delegate.sh", "w") as f:
+            f.write('read -t 15 < "$3.pipe"\n')
+        pipe = f"{self.rundir}/1.md.pipe"
+        os.mkfifo(pipe)
+        control = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, control)
+        supervisor = """
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from test_cli import cli, b
+cli.HERE, d, data = sys.argv[2:]
+b.available = lambda t: True
+b.rows = lambda ts, now: [{"verdict": "ok"}]
+plan = json.loads(data)
+cli.write_json(f"{d}/plan.json", dict(plan, pid=os.getpid()))
+cli.run_one(d, 1, plan["targets"][0], "prompt", plan)
+"""
+        args = [sys.executable, "-I", "-c", supervisor, HERE, self.tmp, self.rundir, json.dumps(self.plan)]
+        with unittest.mock.patch.object(cli, "RUNS", self.tmp), subprocess.Popen(args) as p:
+            end = time.time() + 5
+            while not os.path.exists(f"{self.rundir}/1.pid") and time.time() < end and p.poll() is None:
+                time.sleep(0.01)
+            p.kill()
+            p.wait()
+            self.assertTrue(os.path.exists(f"{self.rundir}/1.pid"))
+            try:
+                self.assertEqual(cli.audit_hold(target, [], NOW)[1], "busy")
+            finally:
+                os.write(control, b"done\n")
+            end = time.time() + 5
+            while cli.audits_in_flight(target) and time.time() < end:
+                time.sleep(0.01)
+            self.assertEqual(cli.audit_hold(target, [], NOW)[1], "ok")
 
     def test_a_delayed_shared_audit_checks_the_new_window_without_counting_itself_twice(self):
         t = "claude:personal2"
