@@ -110,9 +110,9 @@ class Tokens(unittest.TestCase):
         self.assertNotIn("\033", out)  # not a TTY
         self.assertTrue(all(len(ln) <= 100 for ln in out.splitlines()))
         self.assertIn("NEEDS ACTION", out)
-        self.assertIn("claude:personal: week: 98% of the quota will lapse", out)
+        self.assertIn("claude:personal: week: will lapse", out)
         self.assertNotIn("Gemini", out.split("\n\n")[1] if "NEEDS ACTION" in out else "")  # near a limit: not a flag
-        self.assertRegex(out, r"\d+ behind")  # the distance, not a label
+        self.assertIn("can no longer be used", out)
         self.assertIn("Bar:  = used so far", out)  # the legend is on the page
 
     def test_accounts_are_grouped_by_harness_then_account_in_every_view(self):
@@ -151,34 +151,28 @@ class Tokens(unittest.TestCase):
         out = render.render([dict(row("agy:personal"), pools=[fast, fast5])], [], now, "t", "", b, width=100, color=True)
         self.assertNotIn("NEEDS ACTION", out)  # nothing is wrong
         self.assertNotIn("RUNS OUT", out)
-        self.assertIn("+20 ahead", out)
+        self.assertIn("ahead", out)
         self.assertIn("at this pace it empties about", out)
         self.assertNotIn("\033[31", out)  # no red anywhere
         short = render.judge(b.Pool("5h", 100, b.H5, now + b.H5 * 0.4), now, b, True)
         self.assertIn(short["state"], ("on", "idle"))
         under = render.judge(b.Pool("week", 100, b.WEEK, now + b.WEEK * 0.2), now, b, False)
-        self.assertEqual(under["state"], "under")
+        self.assertEqual(under["state"], "lapsing")
         self.assertLess(under["delta"], -50)
         self.assertEqual(render.judge(b.Pool("week", 0, b.WEEK, now + b.WEEK / 2), now, b, False)["state"], "empty")
 
-    def test_week_left_behind_a_spent_day_window_is_not_a_lapse_to_act_on(self):
-        # codex:personal, 12-15: week 42% left, resets in 1h21m, but its 1d window is spent until 19h from now, so
-        # nothing can be run before the reset. The 42% is capacity the plan cannot spend, not a routing miss.
-        now = datetime.now(timezone.utc)
+    def test_spent_day_is_certain_loss_even_without_a_ratio(self):
+        now = datetime(2026, 12, 15, 10, tzinfo=timezone.utc)
         week = b.Pool("7d", 42, b.WEEK, now + timedelta(hours=1, minutes=21))
         day = b.Pool("1d", 0, b.DAY, now + timedelta(hours=19))
-        self.rs = [dict(row("codex:personal", "blocked"), pools=[day, week], why="1d 0% <= 10% floor")]
-        out = self.output()
+        x = dict(row("codex:personal", "blocked"), pools=[day, week])
+        out = render.render([x], [], now, "t", "", b)
+        self.assertIn("42% can no longer be used before the reset", " ".join(out.split()))
+        self.assertIn("NEEDS ACTION", out)
+        day.left = 5
+        out = render.render([x], [], now, "t", "", b)
+        self.assertIn("catch up", out)
         self.assertNotIn("will lapse", out)
-        self.assertNotIn("NEEDS ACTION", out)
-        j = {j["pool"].name: j for j in render.judge_account(self.rs[0], b, now)}
-        self.assertEqual(j["7d"]["state"], "capped")
-        # the day window refills before the week resets: the spare can still be used, so it is still flagged
-        day.reset = now + timedelta(minutes=30)
-        self.assertEqual({j["pool"].name: j for j in render.judge_account(self.rs[0], b, now)}["7d"]["state"], "under")
-        # room in the day window now: also still flagged
-        day.reset, day.left = now + timedelta(hours=19), 60
-        self.assertEqual({j["pool"].name: j for j in render.judge_account(self.rs[0], b, now)}["7d"]["state"], "under")
 
     def test_capped_week_edge_cases(self):
         now = datetime.now(timezone.utc)
@@ -189,47 +183,42 @@ class Tokens(unittest.TestCase):
         # an account-wide short window at its floor also caps a model-only week; a different model's does not
         week = b.Pool("opus 7d", 42, b.WEEK, now + timedelta(hours=1), "opus")
         general = b.Pool("7d", 90, b.WEEK, now + timedelta(hours=1))
-        self.assertTrue(render.spend_blocked(week, [day, general, week], now, b))
+        self.assertTrue(b.spend_blocked(week, [day, general, week], now))
         other = b.Pool("sonnet 1d", 0, b.DAY, now + timedelta(hours=19), "sonnet")
-        self.assertFalse(render.spend_blocked(week, [other, general, week], now, b))
+        self.assertFalse(b.spend_blocked(week, [other, general, week], now))
         # agy: another family's spent 5h window does not cap the Gemini week
         gw, cg = b.Pool("Gemini week", 2, b.WEEK, now + timedelta(hours=1)), b.Pool("Claude/GPT 5h", 0, b.H5, now + timedelta(hours=4))
         gem5 = b.Pool("Gemini 5h", 0, b.H5, now + timedelta(hours=4))
-        self.assertFalse(render.spend_blocked(gw, [cg, gw], now, b))
-        self.assertTrue(render.spend_blocked(gw, [gem5, gw], now, b))
-        self.assertTrue(render.spend_blocked(gw, [b.Pool("Gemini 5h", 0, b.H5, None), gw], now, b))  # spent, no time given
+        self.assertFalse(b.spend_blocked(gw, [cg, gw], now))
+        self.assertTrue(b.spend_blocked(gw, [gem5, gw], now))
+        self.assertTrue(b.spend_blocked(gw, [b.Pool("Gemini 5h", 0, b.H5, None), gw], now))  # spent, no time given
         # Claude's own names differ ("session 5h", "week"): the 5h at its floor still caps the week
         cw, c5 = b.Pool("week", 42, b.WEEK, now + timedelta(hours=1)), b.Pool("session 5h", 0, b.H5, now + timedelta(hours=4))
-        self.assertTrue(render.spend_blocked(cw, [c5, cw], now, b))
+        self.assertTrue(b.spend_blocked(cw, [c5, cw], now))
         # a surge lowers the 5h floor: a window above that is still spendable, so the week is not capped
         c5.left = b.SURGE_KEEP_5H + 1  # below the 10% floor but above what a surge keeps back
-        self.assertFalse(render.spend_blocked(cw, [c5, cw], now, b))
+        self.assertFalse(b.spend_blocked(cw, [c5, cw], now))
         # advice: a week that is only capped is not "behind"
         adv = cli.account_advice(dict(row("codex:personal"), pools=[day, b.Pool("7d", 42, b.WEEK, now + timedelta(hours=1))]), now)
         self.assertEqual(adv.get("urgency", 0), 0)
-        # the same week is capped beside a spent day window and lapses without one
-        wk = b.Pool("7d", 42, b.WEEK, now + timedelta(hours=1))
-        for pools, state in (([day, wk], "capped"), ([wk], "under")):
-            self.assertEqual({j["pool"].name: j for j in render.judge_account(dict(row("codex:personal"), pools=pools), b, now)}["7d"]["state"], state)
 
     def test_only_behind_on_a_long_window_is_styled_to_be_noticed(self):
         now = datetime.now(timezone.utc)
         behind = b.Pool("week", 70, b.WEEK, now + b.WEEK / 2)  # 30% used, 20 behind: yellow, not red
         idle5 = b.Pool("5h", 100, b.H5, now + b.H5 * 0.4)
         out = render.render([dict(row("claude:personal"), pools=[behind, idle5])], [], now, "t", "", b, width=100, color=True)
-        lines = [ln for ln in out.splitlines() if "behind" in ln and "used" in ln]
+        lines = [ln for ln in out.splitlines() if "used " in ln and "target " in ln]
         week = [ln for ln in lines if "week" in ln]
         five = [ln for ln in lines if "5-hour" in ln]
         self.assertTrue(week and all("\033[33;1m" in ln for ln in week))  # the week: yellow, bold
-        self.assertTrue(five and not any("\033[33;1m" in ln for ln in five))  # the refilling 5h: dim only
-        self.assertIn("N behind = N points under the target", out)  # the legend says what the words mean
+        self.assertTrue(five and all("\033[33;1m" in ln for ln in five))  # loud idle window
+        self.assertIn("target pace", out)  # the legend says what the words mean
 
     def test_a_per_model_sub_limit_is_never_far_behind(self):
         now = datetime.now(timezone.utc)
         sub = b.Pool("opus week", 100, b.WEEK, now + b.WEEK / 2, "opus")  # unused model sub-limit, half the week gone
         j = render.judge(sub, now, b, False)
-        self.assertEqual(j["state"], "under")
-        self.assertFalse(j["far"])
+        self.assertNotIn("pacing", j)
 
     def test_alarms_fire_only_when_there_is_something_to_catch_up_on(self):
         now = datetime.now(timezone.utc)
@@ -347,7 +336,7 @@ class Tokens(unittest.TestCase):
                             banked={"claude:personal2": [soon]})
         self.assertIn("3 banked full resets (refills the 5-hour window and the weekly limit): expire", out)
         self.assertIn("they are lost unless used", out)
-        self.assertTrue(any(red in ln and "banked resets expire" in ln for ln in out.splitlines()))  # within 2 days
+        self.assertTrue(any("<< ACT NOW" in ln for ln in out.splitlines()))  # within 2 days
         self.assertFalse(any(red in ln and "5-hour" in ln and "nothing used in this window" in ln for ln in out.splitlines()),
                          "the week is ahead, so the idle 5-hour window loses nothing that matters")
         # an expired declaration is said once, dimly, not dropped
@@ -358,7 +347,7 @@ class Tokens(unittest.TestCase):
         # a usable account with an idle 5-hour window and a week that is behind: loud
         ok = row("claude:personal2", "ok")
         out = render.render([dict(ok, pools=[h5, week_behind])], [], now, "t", "", b, width=100, color=True)
-        self.assertTrue(any(red in ln and "5-hour" in ln for ln in out.splitlines()))
+        self.assertTrue(any("5-hour" in ln and "used 0%" in ln for ln in out.splitlines()))
         self.assertIn("nothing used in this window", out)
         # a usable account whose week is ahead: not an alarm
         out = render.render([dict(ok, pools=[h5, week_ahead])], [], now, "t", "", b, width=100, color=True)
@@ -406,42 +395,20 @@ class Tokens(unittest.TestCase):
         for ln in render.models_lines(long_, 100):
             self.assertLessEqual(len(ln), 100)
 
-    def test_an_unused_far_behind_account_is_the_loudest_thing_on_the_page(self):
-        now = datetime.now(timezone.utc)
-        unused = b.Pool("week", 100, b.WEEK, now + b.WEEK / 2)  # nothing used, half the week gone
-        idle5 = b.Pool("5h", 100, b.H5, now + b.H5 * 0.4)
-        ok = b.Pool("week", 50, b.WEEK, now + b.WEEK / 2)
-        out = render.render([dict(row("claude:personal"), pools=[ok]), dict(row("agy:personal2"), pools=[unused, idle5])],
-                            [], now, "t", "", b, width=100, color=True)
-        red = "\033[31;1m"
-        self.assertIn("FAR BEHIND", out)
-        lines = out.splitlines()
-        self.assertTrue(any(red in ln and "NEEDS ACTION" in ln for ln in lines))
-        self.assertTrue(any(red in ln and "FAR BEHIND" in ln for ln in lines))
-        self.assertTrue(any(red in ln and "agy:personal2" in ln and "Available" in ln for ln in lines))  # its heading
-        self.assertTrue(any(red in ln and "used 0%" in ln and "50 behind" in ln for ln in lines))  # the row
-        self.assertTrue(any(red in ln and "5-hour" in ln for ln in lines))  # usable, unused, week behind: loud too
-        self.assertFalse(any(red in ln and "claude:personal" in ln and "agy" not in ln for ln in lines))  # the healthy one
-        near = b.Pool("week", 70, b.WEEK, now + b.WEEK / 2)
-        mild = render.render([dict(row("claude:personal"), pools=[near])], [], now, "t", "", b, width=100, color=True)
-        self.assertNotIn("FAR BEHIND", mild)  # a little behind is yellow, not red
-        self.assertFalse(any(red in ln for ln in mild.splitlines() if "NEEDS" not in ln))
-        ahead = render.render([dict(row("claude:personal"), pools=[b.Pool("week", 10, b.WEEK, now + b.WEEK / 2)])],
-                              [], now, "t", "", b, width=100, color=True)
-        self.assertNotIn("\033[31", ahead)  # ahead is never red
-
-    def test_a_usable_account_that_was_never_used_is_red_too(self):
-        now = datetime.now(timezone.utc)
-        week = b.Pool("week", 100, b.WEEK, now + b.WEEK)  # as agy reports an unstarted window: full, reset a week out
-        h5 = b.Pool("5h", 100, b.H5, now + b.H5)
-        out = render.render([dict(row("agy:personal2"), pools=[h5, week])], [], now, "t", "", b, width=100, color=True)
-        self.assertIn("nothing used at all", out)
-        reds = [ln for ln in out.splitlines() if "\033[31;1m" in ln]
-        self.assertTrue(any("nothing used at all" in ln or "FAR BEHIND" in ln for ln in reds))
-        self.assertTrue(any("week" in ln and "not started" in ln for ln in reds))
-        self.assertFalse(any("5-hour" in ln for ln in reds))
-        held = render.render([dict(row("agy:personal2", "blocked"), pools=[h5, week])], [], now, "t", "", b, width=100)
-        self.assertNotIn("nothing used at all", held)  # not usable now: delegate has a reason
+    def test_only_lapsing_is_red(self):
+        now = datetime(2026, 12, 15, 10, tzinfo=timezone.utc)
+        week = b.Pool("week", 95, b.WEEK, now + 6 * b.DAY)
+        x = dict(row("claude:personal"), pools=[week])
+        out = render.render([x], [], now, "t", "", b, color=True)
+        self.assertIn("catch up", out)
+        self.assertNotIn("\033[31", out)
+        week.reset = now + b.DAY
+        out = render.render([x], [], now, "t", "", b, color=True)
+        self.assertTrue(any("\033[31;1m" in ln and "will lapse" in ln for ln in out.splitlines()))
+        week.left, week.reset = 100, now + b.WEEK
+        out = render.render([x], [], now, "t", "", b, color=True)
+        self.assertIn("not started", out)
+        self.assertNotIn("\033[31", out)
 
     def test_login_and_failed_reading_are_actions(self):
         now = datetime.now(timezone.utc)
@@ -483,8 +450,8 @@ class Tokens(unittest.TestCase):
         on = b.Pool("week", 100 - round(b.total_line(0.5)), b.WEEK, now + b.WEEK / 2)
         self.rs = [dict(row("claude:personal"), pools=[early]), dict(row("codex:personal"), pools=[on])]
         out = self.output()
-        self.assertIn("69 behind", out)
-        self.assertIn("on target", out)
+        self.assertIn("will lapse", out)
+        self.assertIn("on pace", out)
         data = json.loads(self.output("--json"))
         self.assertEqual([[pl["state"] for pl in a["plan"]] for a in data["accounts"]], [["behind"], ["on"]])
 
@@ -528,6 +495,37 @@ class Tokens(unittest.TestCase):
         self.assertIn("codex:work", out)
         self.assertIn("billed per token", out)
         self.assertNotIn("resets", out)
+
+    def test_pacing_from_cached_ratios_and_account_priority(self):
+        now = datetime(2026, 12, 15, 10, tzinfo=timezone.utc)
+        week = b.Pool("week", 95, b.WEEK, now + 6 * b.DAY)
+        month = b.Pool("month", 0, 30 * b.DAY, now + 10 * b.DAY)
+        self.rs = [dict(row("claude:personal"), pools=[week, month]),
+                   dict(row("claude:personal2"), pools=[week, b.Pool("week opus", 50, b.WEEK, now + b.DAY, "opus")]),
+                   dict(row("codex:personal"), pools=[b.Pool("5h", 50, b.H5, now + timedelta(hours=1)),
+                                                         b.Pool("7d", None, b.WEEK, now + b.DAY)])]
+        cache = {"claude:personal2": {"ratio": {"d5": 200, "dw": 6}}}
+        with unittest.mock.patch.object(b, "load_cache", return_value=cache), \
+                unittest.mock.patch.object(cli, "decision_for", return_value={}), \
+                unittest.mock.patch.object(cli, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            data = json.loads(self.output("--json"))
+            out = self.output()
+        self.assertEqual(data["legend"], {"marker": "target pace", "levels": [["good", "on pace"], ["warn", "behind"],
+                         ["low", "ahead"], ["bad", "will lapse"], ["blocked", "blocked"]]})
+        blocked, bad, short = data["accounts"]
+        self.assertEqual(blocked["pacing"]["state"], "empty")
+        self.assertEqual(blocked["pools"][0]["pacing"]["lost"], 95)
+        self.assertEqual(bad["pacing"], bad["pools"][0]["pacing"])
+        self.assertEqual(set(bad["pacing"]), {"state", "level", "word", "detail", "used", "target_used",
+                                              "marker_left", "lost", "estimated"})
+        self.assertEqual((bad["pacing"]["lost"], bad["pacing"]["level"]), (8, "bad"))
+        self.assertNotIn("pacing", bad["pools"][1])
+        self.assertIsNone(short["pacing"])
+        self.assertNotIn("pacing", short["pools"][1])
+        self.assertIn("target pace", out)
+        self.assertIn("will lapse", out)
+        self.assertIn("8% can no longer be used before the reset", " ".join(out.split()))
 
     def test_json_has_machine_accounts_and_unauthenticated(self):
         self.rs = [row("codex:work", "metered", why="no quota: org"),

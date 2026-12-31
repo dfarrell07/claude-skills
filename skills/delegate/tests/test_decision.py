@@ -803,7 +803,8 @@ class Scenes(World):
         self.lease("claude:personal2", 600, 600, 600)
         with self.machine():
             text = " ".join(self.said(cli.cmd_tokens, []).split())
-        self.assertRegex(text, r"! claude:personal2: week: \d+% of the quota will lapse [^!]*delegate is not using it now: busy with another")
+        self.assertRegex(text, r"! claude:personal2: week: will lapse: 37% can no longer be used before the reset "
+                         r"[^!]*delegate is not using it now: busy with another")
 
     def test_a_write_run_leaves_other_peoples_accounts_out(self):
         self.only("claude:personal2", "agy:personal2")

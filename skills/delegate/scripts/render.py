@@ -1,11 +1,4 @@
-"""Presentation of `delegate tokens`: each window's use against its even-spend target, in plain words.
-
-The goal is to USE the quota, so each window is drawn by its distance from the even-spend target, in points of quota:
-near it is good, ahead of it is neutral (running an account down early is often the plan; at most a note says when it
-would empty) and only behind it, with quota left to lapse, calls for action. The target is
-budget.py's own line (total_line of week_x) and its PLAN_BAND; nothing here changes a pacing number, it only draws them.
-`--json` is unchanged.
-"""
+"""Draw the pacing figures from budget.py alongside delegate's routing decision."""
 import os
 import re
 import shutil
@@ -232,83 +225,54 @@ def bar(used, target, n=BAR):
     return "".join(cells)
 
 
-def spend_blocked(p, pools, now, b):
-    """True when `p`'s quota cannot be spent before it resets: a short window of the same scope (a Codex 1d beside its
-    week) is at its floor and refills only after `p` resets, so no run can draw on `p` first. What is left of `p`
-    then lapses whatever delegate routes: capacity the plan cannot spend, not a routing miss."""
+def judge(p, now, b, short, pools=None, k=None):
+    """Use the long pool's pace when available. Short and model windows still show their even line."""
     p = b.fresh(p, now)
-    if p.reset is None:
-        return False
-    group = lambda x: x.name.split(" ")[0] if x.name.startswith(("Gemini ", "Claude/GPT ")) else ""  # agy's families
-    for q in pools:
-        q = b.fresh(q, now)
-        if p.model is None and q.model is None and group(q) != group(p):
-            continue  # another family's pool (agy draws on each separately)
-        if (q.model in (None, p.model) and q.window < p.window and b.is_short(q, pools)
-                and q.left <= min(b.FLOOR_5H, b.SURGE_KEEP_5H, b.SHARED_LAPSE_KEEP_5H)  # the lowest floor any policy uses
-                and (q.left <= 0 if q.reset is None else q.reset >= p.reset)):
-            return True
-    return False
-
-
-FAR_BEHIND = 25  # points under the target on a long window: the loudest thing on the page
-
-
-def judge(p, now, b, short, blocked=False):
-    """-> dict for one window: name, used, target, state and what lapses.
-    State: on (near the target: good), under (behind it: quota will lapse, act), idle (a short window with room:
-    nothing that matters lapses), ahead (spent faster than the target: neutral; `out_at` says when it would empty if
-    that is well before the reset), empty (spent; waiting for the reset), fresh (not started), unknown (no reset
-    time), capped (behind, but a short window is at its floor past the reset, so it cannot be spent). `delta` is used
-    minus target, in points. `blocked`: spend_blocked()."""
-    p = b.fresh(p, now)
-    used = 100 - p.left
+    used = 100 - p.left if p.left is not None else None
     out = {"name": window_name(p, b), "pool": p, "used": used, "target": None, "state": "unknown"}
-    if p.reset is None:
+    if p.reset is None or used is None:
         return out
+    pace = None if short else b.pacing(p, pools or [p], now, k)
     x = b.week_x(p, now)
-    out.update(target=b.total_line(x), state="on")
-    out["delta"] = round(used) - round(out["target"])  # as the row prints them
-    if b.unstarted(p, now):
-        out["state"] = "fresh"
-    elif used >= 99:
-        out["state"] = "empty"
-    elif used > out["target"] + b.PLAN_BAND:
-        out["state"] = "ahead"
-        if x >= MIN_ELAPSED and used > 0 and not short:  # a short window refills: nothing to note
-            gone = timedelta(seconds=(100 - used) / used * x * p.window.total_seconds())
-            if now + gone < p.reset - RUNOUT_MARGIN * p.window:  # a near miss is only a fast pace
-                out["out_at"] = now + gone
-    elif used < out["target"] - b.PLAN_BAND:
-        out["state"] = "idle" if short else "capped" if blocked else "under"
-        days = max((p.reset - now).total_seconds() / 86400, 1)
-        out["lapse"], out["per_day"] = round(p.left), round(p.left / days)
-        out["far"] = out["state"] == "under" and p.model is None and out["delta"] <= -FAR_BEHIND  # not a capped or per-model limit
+    if pace:
+        out.update(pacing=pace, target=pace["target_used"], state=pace["state"])
+    else:
+        out.update(target=b.total_line(x), state="on")
+    out["delta"] = round(used) - round(out["target"])
+    if not pace:
+        if b.unstarted(p, now):
+            out["state"] = "unstarted"
+        elif used >= 99:
+            out["state"] = "empty"
+        elif used > out["target"] + b.PLAN_BAND:
+            out["state"] = "ahead"
+        elif used < out["target"] - b.PLAN_BAND:
+            out["state"] = "idle" if short else "behind"
+    if out["state"] == "ahead" and x >= MIN_ELAPSED and used > 0 and not short:
+        gone = timedelta(seconds=(100 - used) / used * x * p.window.total_seconds())
+        if now + gone < p.reset - RUNOUT_MARGIN * p.window:
+            out["out_at"] = now + gone
     return out
 
 
-STATUS = {  # state -> (word, color) for states with no distance to show
-    "on": ("on target", GREEN), "capped": ("capped", DIM), "empty": ("used up", CYAN), "fresh": ("not started", DIM), "unknown": ("?", DIM)}
+PACE_COLORS = {"bad": RED + ";" + BOLD, "warn": YELLOW + ";" + BOLD, "good": GREEN, "low": CYAN, "blocked": DIM}
 
 
 def status_of(j):
-    """-> (word, color): the distance from the target in points of quota, ahead or behind. Only behind a long window,
-    where quota will lapse, is drawn to be noticed."""
-    d = j.get("delta") or 0
+    if "pacing" in j:
+        pace = j["pacing"]
+        return pace["word"], PACE_COLORS[pace["level"]]
     if j["state"] == "ahead":
-        return f"{min(d, 99):+.0f} ahead", CYAN
-    if j["state"] in ("under", "idle"):
-        if j.get("far"):
-            return f"{min(-d, 99):.0f} behind", RED + ";" + BOLD
-        return f"{min(-d, 99):.0f} behind", (YELLOW + ";" + BOLD) if j["state"] == "under" else DIM
-    return STATUS[j["state"]]
+        return f"{min(j['delta'], 99):+.0f} ahead", CYAN
+    if j["state"] in ("behind", "idle"):
+        return f"{min(-j['delta'], 99):.0f} behind", DIM
+    return {"on": ("on pace", GREEN), "empty": ("used up", CYAN),
+            "unstarted": ("not started", DIM), "unknown": ("?", DIM)}[j["state"]]
 
 
-def judge_account(x, b, now):
-    """The account's windows, shortest first, each judged; a window is short beside a longer one of its scope."""
+def judge_account(x, b, now, k=None):
     pools = x["pools"]
-    return [judge(p, now, b, b.is_short(p, [q for q in pools if q.model == p.model] or pools),
-                  spend_blocked(p, pools, now, b))
+    return [judge(p, now, b, b.is_short(p, [q for q in pools if q.model == p.model]), pools, k)
             for p in sorted(pools, key=lambda p: (p.window, p.model or ""))]
 
 
@@ -408,12 +372,6 @@ def five_hour_note(f, now):
             "(a plan with one shows it when open)")
 
 
-def unused(x, judged, b):
-    """A usable account whose long windows have all never been started: nothing is being spent on it at all."""
-    long_ = [j for j in judged[x["target"]] if j["pool"].window > b.H5]
-    return x["verdict"] in GOOD and bool(long_) and all(j["state"] == "fresh" for j in long_)
-
-
 def loud_idle(x, j, judged, live):
     """A short window with nothing used on an account delegate should be spending (usable, or holding banked resets),
     unless a longer window is not behind its target (nothing to catch up on)."""
@@ -421,8 +379,7 @@ def loud_idle(x, j, judged, live):
         return False
     if x["verdict"] not in GOOD and not live:
         return False
-    longer = [w for w in judged[x["target"]] if w["pool"].window > j["pool"].window]
-    return bool(longer) and any(w["state"] == "under" for w in longer)
+    return any(w.get("pacing") and w["state"] in ("behind", "lapsing") for w in judged[x["target"]])
 
 
 def attention(accounts, unauth, judged, now, b=None, banked=None, routes=None):
@@ -432,9 +389,6 @@ def attention(accounts, unauth, judged, now, b=None, banked=None, routes=None):
     for x in accounts:
         if x["verdict"].startswith("error") and not busy(x["verdict"]):
             out.append((x["target"], f"the usage reading failed: {x['verdict']}"))
-        if b is not None and unused(x, judged, b):
-            out.append((x["target"], "nothing used at all: its quota is not being spent, so all of it will lapse "
-                        "unless work is sent to it  << FAR BEHIND"))
         route = (routes or {}).get(x["target"])  # only the figure rests a hold or blocked row, and only a route that is held
         m = route and x["verdict"] in ("hold", "blocked") and (route["state"] in ("no", "busy") or route.get("held")) and re.search(
             r"\(read by ([^,)]+), (\d+)d old", x.get("why") or "")
@@ -456,14 +410,11 @@ def attention(accounts, unauth, judged, now, b=None, banked=None, routes=None):
             if loud_idle(x, j, judged, live):
                 out.append((x["target"], f"{j['name']}: nothing used in this window and it refills "
                             f"{local_reset(p.reset, now)} (in {span(p.reset - now)}); unused room is lost then  << ACT NOW"))
-            if j["state"] == "under":
-                soon = p.reset - now < timedelta(days=1)
-                route = (routes or {}).get(x["target"])
+            pace = j.get("pacing")
+            if pace and pace["level"] in ("bad", "warn"):
                 held = f"; delegate is not using it now: {route['why']}" if route and route["state"] != "ok" else ""
-                out.append((x["target"], f"{j['name']}: {j['lapse']}% of the quota will lapse at "
-                            f"{local_reset(p.reset, now)} unless used"
-                            + (f" (in {span(p.reset - now)})" if soon else f" (about {j['per_day']}% a day to catch up)") + held
-                            + ("  << FAR BEHIND" if j.get("far") else "")))
+                detail = pace["detail"] or "catch up"
+                out.append((x["target"], f"{j['name']}: {pace['word']}: {detail} ({local_reset(p.reset, now)})" + held))
     return sorted(out, key=lambda a: "<< " not in a[1])  # the worst first
 
 
@@ -471,7 +422,7 @@ FEEDBACK_LINE = 'Does this look wrong, or differ from what delegate does? Report
 
 
 def render(accounts, unauth, now, profile, caller, b, color=False, width=100, banked=None, facts=None, models=None,
-           decision=None):
+           decision=None, ratios=None):
     """-> the text of the default `delegate tokens` view. banked: {target: [text, ...]} of declared resets. decision: what
     delegate-cli's explain() says `run` would do now: each account's line and the closing summary come from it, not from here."""
     banked = banked or {}
@@ -482,25 +433,23 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ba
         return f"\033[{code}m{text}\033[0m" if color and code else text
 
     full = width >= 92
-    judged = {x["target"]: judge_account(x, b, now) for x in accounts}
+    judged = {x["target"]: judge_account(x, b, now, (ratios or {}).get(x["target"])) for x in accounts}
     decision = decision or {}
     routes = decision.get("accounts", {})
     has_decision = "summary" in decision
     local = now.astimezone()
     lines = [paint(ln, BOLD) for ln in wrap_words(
-        f"Token use against an even-spend target - {profile} machine, {local:%a %d %b %H:%M %Z}", width)]
+        f"Token use against target pace - {profile} machine, {local:%a %d %b %H:%M %Z}", width)]
     lines += [paint(ln, DIM) for ln in wrap_words(
-        "Goal: use the quota so none lapses unused. Each line is one window: how much of its quota is used, and where "
-        "an even spend would be by now (the target). What matters is the distance: behind it quota lapses, ahead of "
-        "it is fine.", width)]
+        "Target pace accounts for how much the remaining windows can spend. Red shows quota that can no longer be used.", width)]
     if full:
-        lines.append(paint("  Bar:  = used so far    | even-spend point for now ('target')    - not used yet", DIM))
+        lines.append(paint("  Bar:  = used so far    | target pace    - not used yet", DIM))
     warn = attention(accounts, unauth, judged, now, b=b, banked=banked, routes=routes)
     if warn:
-        lines += ["", paint("NEEDS ACTION", RED + ";" + BOLD)]
+        lines += ["", paint("NEEDS ACTION", BOLD)]
         for target, why in warn:
             wrapped = wrap_words(f"{target}: {why}", width - 4)
-            code = RED + ";" + BOLD if "<< " in why else YELLOW
+            code = PACE_COLORS["bad"] if ": will lapse:" in why else YELLOW
             lines += [paint(("  ! " if i == 0 else "    ") + ln, code) for i, ln in enumerate(wrapped)]
     lines.append("")
     nw = max([len(j["name"]) for js in judged.values() for j in js] + [6])
@@ -516,10 +465,10 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ba
         elif held == "ok" and text.startswith(("Could not be read", "Not used")):
             text = "No usable reading yet."  # a run reads it first, as the delegate line says
         head = wrap_words(f"{x['target']}{mark}  {text}", width, subsequent_indent="    ")
-        idle_all = unused(x, judged, b)
         live = [e for e in banked.get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
-        far = idle_all or any(j.get("far") or loud_idle(x, j, judged, live) for j in judged[x["target"]])
-        lines += [paint(ln, RED + ";" + BOLD if far else BOLD if verdict in GOOD else DIM) for ln in head]
+        pace = b.account_pacing((j["pool"], j.get("pacing")) for j in judged[x["target"]])
+        code = PACE_COLORS[pace["level"]] if pace else BOLD if verdict in GOOD else DIM
+        lines += [paint(ln, code) for ln in head]
         if route:
             lines += [paint(ln, GREEN if held == "ok" else YELLOW) for ln in wrap_words(
                 f"    delegate: {b.ROUTE_WORDS[held]}: {route['why']}", width, subsequent_indent="      ")]
@@ -534,14 +483,16 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ba
         for j in judged[x["target"]]:
             p = j["pool"]
             word, col = status_of(j)
-            if j["state"] == "fresh":  # the clock starts at the first use: there is no even-spend point yet
+            if j["state"] == "unstarted":  # the clock starts at the first use: there is no even-spend point yet
                 j = {**j, "target": None}
             reset = f"resets {local_reset(p.reset, now)} (in {span(p.reset - now)})" if p.reset else "reset unknown"
-            nums = f"{'used %.0f%%' % j['used']:<12}" + (f"{'target %.0f%%' % j['target']:<12}" if j["target"] is not None else " " * 12)
+            nums = f"{'used %.0f%%' % j['used']:<12}" if j["used"] is not None else " " * 12
+            nums += f"{'target %.0f%%' % j['target']:<12}" if j["target"] is not None else " " * 12
             drawing = (bar(j["used"], j["target"]) + "  ") if full and j["target"] is not None else " " * (BAR + 2) if full else ""
             plain = f"    {j['name']:<{nw}}  {drawing}{nums}"
-            if j.get("far") or (idle_all and p.window > b.H5) or loud_idle(x, j, judged, live):  # the whole row, so it cannot be missed
-                lines.append(paint((plain + f"{word:<13}{reset}")[:width], RED + ";" + BOLD))
+            if j["state"] == "lapsing" or loud_idle(x, j, judged, live):
+                code = col if j["state"] == "lapsing" else YELLOW + ";" + BOLD
+                lines.append(paint((plain + f"{word:<13}{reset}")[:width], code))
             elif len(plain) + 13 + len(reset) > width:
                 lines.append((plain + f"{word:<13}{reset}")[:width])
             else:
@@ -562,13 +513,12 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ba
             "is the same CLI and model family (the others ignore it). A model an account refuses, or a work account's budget cap, falls back to the next one down.", width)]
     if has_decision:
         lines += [""] + [paint(ln, BOLD) for ln in wrap_words(decision["summary"], width)]
-    key = {"on": "on target = within a few points of the target: good",
-           "under": f"N behind = N points under the target; the quota left will lapse unless used (red: {FAR_BEHIND}+ behind)",
-           "ahead": "+N ahead = N points over the target: fine, an account may run down early",
+    key = {"on": "on pace = near the target pace",
+           "behind": "behind = use more to catch up",
+           "ahead": "ahead = faster than an even spend, so the account may run down early",
            "idle": "N behind on a 5-hour or 1-day window = it refills on its own and room left unused is lost then; it matters when the week is also behind",
-           "capped": "capped = behind the target, but a short window is at its floor past the reset: it cannot be used",
-           "empty": "used up = empty until the reset",
-           "fresh": "not started = the window opens at its first use, so no target yet"}
+           "empty": "blocked = empty until the reset",
+           "unstarted": "not started = the window opens at its first use, so no target yet"}
     seen = {j["state"] for js in judged.values() for j in js}
     lines += [paint(ln, DIM) for ln in wrap_words("  ".join(v + "." for k, v in key.items() if k in seen), width)]
     if has_decision:

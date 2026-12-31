@@ -58,11 +58,9 @@ delegate: hand a self-contained task to agents on other models and accounts.
       even line as a read week, and a fresh figure showing it under-used makes it ok to spend. Beside the monthly
       figure, whichever holds that account back counts. No figure: show.
   delegate tokens [--json] [--fresh] [--probe-shared]
-      Every account this machine should use, each window drawn as use against its even-spend target (a bar, used %,
-      target %, the distance from it in points, the local reset time). Success is a small distance: "on target" is
-      good, "+N ahead" is neutral (running an account down early is often the plan), "N behind" on a long window is
-      quota that will lapse and, with logins and failed readings, is what the NEEDS ACTION block lists.
-      --json: unchanged (machine-readable).
+      Every account this machine should use, with use against target pace and the local reset time.
+      NEEDS ACTION lists logins, failed readings, accounts behind pace and quota that will lapse before the reset.
+      --json includes the pacing legend and pacing for each long window and account.
   delegate models [--json]                    (what each kind of run gets on each account: model and effort)
   delegate pick --kind K [--content personal|internal|open] [--json]   the account for the next scheduled run, or skip and why
       [--family F]  only a tool (claude, codex, agy) or an agent-start pair (claude/personal)   [--own-only] never another person's
@@ -2816,14 +2814,24 @@ def cmd_tokens(argv):
                                 and not b.work_expected(b.TARGETS[x["target"]].tool))]
     rs.sort(key=lambda x: b.harness_key(x["target"]))  # one stable order in every view: harness, then account
     targets = [x["target"] for x in rs]
+    cache = b.load_cache()
+    ratios = {}
     for x in rs:
         x["pools"] = [b.fresh(p, now) for p in x["pools"]]
+        ratios[x["target"]] = b.ratio_of((cache.get(x["target"]) or {}).get("ratio"), x["pools"])
     unauthenticated = [x for x in rs if x["verdict"].startswith(("logged out", "not set up"))]
     accounts = [x for x in rs if not x["verdict"].startswith(("logged out", "not set up"))]
     if a.json:
+        rows = b.rows_json(accounts)
+        for j, x in zip(rows, accounts):
+            j["plan"] = [pl for pl in (b.plan(p, now) for p in x["pools"] if p.left is not None) if pl]
+            for entry, pool in zip(j["pools"], x["pools"]):
+                pace = b.pacing(pool, x["pools"], now, ratios[x["target"]])
+                if pace:
+                    entry["pacing"] = pace
+            j["pacing"] = b.account_pacing((p, e.get("pacing")) for p, e in zip(x["pools"], j["pools"]))
         print(json.dumps({"now": now.isoformat(), "machine": f"{profile} machine",
-                          "accounts": [dict(j, plan=[pl for pl in (b.plan(p, now) for p in x["pools"]) if pl])
-                                       for j, x in zip(b.rows_json(accounts), accounts)],
+                          "accounts": rows, "legend": b.PACING_LEGEND,
                           "unauthenticated": [{"target": x["target"], "why": x["verdict"]}
                                               for x in unauthenticated],
                           "delegate": decision_for(now)}, indent=1))
@@ -2847,7 +2855,7 @@ def cmd_tokens(argv):
                               f"{b.HOME}/.cache/delegate/plans.json", plan_of, now.timestamp(), b=b)
     models = models_view([x["target"] for x in accounts], now)
     print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, facts=facts, models=models,
-                        decision=decision, color=render.want_color(sys.stdout), width=render.width_of(sys.stdout)))
+                        decision=decision, ratios=ratios, color=render.want_color(sys.stdout), width=render.width_of(sys.stdout)))
 
 
 IDLE_LAPSE_MIN = knob("IDLE_LAPSE_MIN", 30, 5, 1440,
@@ -3116,7 +3124,7 @@ def account_advice(row, now):
     weeks = [] if isinstance(pools, str) else [p for p in pools if p.model is None and p.window == b.WEEK and p.reset]
     plans = [x for x in (b.plan(p, now) for p in weeks) if x]
     behind = max((b.plan(p, now)["line"] - b.plan(p, now)["used"] for p in weeks
-                  if (b.plan(p, now) or {}).get("state") == "behind" and not render.spend_blocked(p, pools, now, b)), default=0)
+                  if (b.plan(p, now) or {}).get("state") == "behind" and not b.spend_blocked(p, pools, now)), default=0)
     days = max(0.0, min(((p.reset - now).total_seconds() / 86400 for p in weeks), default=7.0))
     r = row["r"]
     rec = None
