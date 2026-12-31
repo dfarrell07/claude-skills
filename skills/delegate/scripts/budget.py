@@ -248,7 +248,8 @@ def share_paced(target, pools, now):
     drops them, so then it is paced as your own."""
     if not another_persons(target):
         return False
-    week = next((fresh(p, now) for p in ([] if isinstance(pools, str) else pools) if p.model is None and p.window > H5), None)
+    pools = [] if isinstance(pools, str) else [fresh(p, now) for p in pools]
+    week = next((p for p in pools if p.model is None and p.window > H5 and not is_short(p, pools)), None)  # as shared_assess
     return not (week and reset_opens(week, reset_lapse(target, now), reset_extra(target, now)))
 
 
