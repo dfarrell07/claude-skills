@@ -121,6 +121,10 @@ class LocalSourcesTest(GitSandbox):
             data = self.capture(home)
         self.assertEqual(data['metadata']['repositories'], [])
         self.assertIn(str(alias), data['metadata']['scan_exclusions'])
+        spelled = home.parent / home.name.upper()
+        with patch.object(local_sources.Path, 'home', return_value=home):
+            data = self.capture(spelled)
+        self.assertEqual(data['metadata']['repositories'], [])
 
     def test_home_application_data_is_pruned_but_nested_library_projects_remain(self):
         home = self.home
