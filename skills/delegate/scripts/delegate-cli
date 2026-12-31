@@ -908,6 +908,8 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
 
     def ok(r):
         t = r["target"]
+        if t in metered and sum(x in metered for x in picked) >= METERED_MAX:
+            return False  # leave the slot for another family or a repeat in this tier
         if t not in checked and kind == "audit" and not b.TARGETS[t].shared and (held := audit_hold(t, r["pools"], now)[0]):
             checked[t] = (False, held)
             notes.append(f"skipped {t}: {held}")
@@ -940,6 +942,7 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
         else:
             holds.append(r)
     n = diverse or 1
+    metered = METERED_TARGETS
     picked = []
     if diverse:
         filled = set()
@@ -951,12 +954,10 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
                         picked.append(r["target"])
                         filled.add(fam)
                         break
-    metered = METERED_TARGETS
     held = None
     if diverse and allow_hold:  # a family missing from the panel is worth its one held run more than a repeat
         have = {b.TARGETS[x].family for x in picked}
         held = next((r for r in holds if len(picked) < n and b.TARGETS[r["target"]].family not in have
-                     and (r["target"] not in metered or sum(1 for x in picked if x in metered) < METERED_MAX)
                      and ok(r)), None)
         if held:
             picked.append(held["target"])
@@ -974,16 +975,10 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
             if not reuse:
                 break
         picked.append(reuse[len(picked) % len(reuse)])
-    if sum(1 for t in picked if t in metered) > METERED_MAX:  # org-billed runs: the first METERED_MAX only
-        kept = []
-        for t in picked:
-            if t not in metered or sum(1 for k in kept if k in metered) < METERED_MAX:
-                kept.append(t)
-        picked = kept
     if len(picked) < n and any(r["target"] in metered for r in good):
         notes.append(f"at most {METERED_MAX} org-billed (metered) runs per call")
     hold = next((h for h in holds if ok(h)), None) if allow_hold and not held and len(picked) < n else None
-    if hold and (hold["target"] not in metered or sum(1 for t in picked if t in metered) < METERED_MAX):
+    if hold:
         picked.append(hold["target"])
         notes.append(f"{hold['target']} is on hold ({hold['why']}): one run only")
     if diverse and len({b.TARGETS[t].family for t in picked}) < min(n, 3):
@@ -1350,12 +1345,13 @@ OWN_SCARCE_LEFT = knob("OWN_SCARCE_LEFT", 10, 0, 50,
     "percent of your own week left at or below which built-in subagents are refused (haiku excepted)")  # the own week is nearly used up
 
 
-def own_reading(now):
+def own_reading(now, *, for_limit=False):
     """-> (account, cache entry, pools) of the calling Claude session's own account from a recent cached reading (no
     request), or None: not a Claude session, another person's account, no reading, a stale one or one with no pools."""
     cli_name, own = b.caller()
     c = b.load_cache().get(own) if cli_name == "claude" and own in b.TARGETS and not b.TARGETS[own].other else None
-    if not c or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
+    # A quota failure voids an offer of spare capacity, but must not lift the low-week gate.
+    if not c or (c.get("invalid") and not for_limit) or now.timestamp() - c.get("at", 0) > NUDGE_MAX_AGE:
         return None
     pools = b.from_json(c["pools"])
     return None if isinstance(pools, str) else (own, c, pools)
@@ -1365,7 +1361,7 @@ def own_scarce(now):
     """-> why, when the calling Claude session's own weekly pool is nearly used up (a recent cached reading; no
     request), else None. Then built-in subagents are refused while delegate has room (subagent_steer), and nothing
     advises them (builtin_fallback, behind_note)."""
-    got = own_reading(now)
+    got = own_reading(now, for_limit=True)
     if not got:
         return None
     own, _, pools = got
@@ -1525,16 +1521,16 @@ def cmd_run(a):
         die("--allow-read and --allow-write need --confine")
     allow_read = allowed_dirs("--allow-read", getattr(a, "allow_read", None))
     allow_write = allowed_dirs("--allow-write", getattr(a, "allow_write", None))
-    try:  # and together: none may sit inside a writable one
-        confine.check_allowed(os.path.expanduser("~"), [("r", x) for x in allow_read] + [("w", x) for x in allow_write])
-    except confine.ConfineError as e:
-        die(f"--confine: {e}")
     if asked_guard is not None:
         try:
             guard = fence.guard_dir(asked_guard)
             fence.settings(guard)  # a guard that cannot be carried over refuses the run before anything starts
         except fence.FenceError as e:
             die(str(e))
+    try:  # and together: none may sit inside a writable one
+        confine.check_allowed(os.path.expanduser("~"), [("r", x) for x in allow_read] + [("w", x) for x in allow_write], guard=guard)
+    except confine.ConfineError as e:
+        die(f"--confine: {e}")
     global FENCED
     FENCED = bool(web_off or guard or confined)
     unfit = unfit_targets(web_off, guard, confined)
@@ -2582,13 +2578,32 @@ def cmd_supervise(rundir, *base):
         open(f"{rundir}/done", "w").close()
 
 
-def report(rundir):
-    """Print one line per target; -> (finished, any failed)."""
+def managed_run(rundir):
+    """Only the launcher's own direct children may trigger process and snapshot cleanup."""
+    return (not os.path.islink(rundir) and not os.path.islink(f"{rundir}/plan.json")
+            and os.path.dirname(os.path.realpath(rundir)) == os.path.realpath(RUNS)
+            and re.fullmatch(r"[0-9]{8}T[0-9]{6}-[0-9a-f]{6}", os.path.basename(rundir)) is not None)
+
+
+def wait_plan(rundir):
     try:
         with open(f"{rundir}/plan.json") as f:
             plan = json.load(f)
     except (OSError, ValueError):
         die(f"{rundir} is not a delegate run directory")
+    targets = plan.get("targets") if isinstance(plan, dict) else None
+    started = plan.get("started") if isinstance(plan, dict) else None
+    if (not isinstance(targets, list) or any(not isinstance(t, str) or t not in b.TARGETS for t in targets)
+            or (targets and (type(started) not in (int, float) or not 0 <= started < 2**63))
+            or any(k in plan and (type(plan[k]) is not int or not 0 < plan[k] < 2**31) for k in ("pid", "by"))
+            or ("group" in plan and (not isinstance(plan["group"], str) or plan["group"] not in b.CONTENTS))):
+        die(f"{rundir} is not a delegate run directory")
+    return plan
+
+
+def report(rundir):
+    """Print one line per target; -> (finished, any failed)."""
+    plan = wait_plan(rundir)
     finished = not alive(rundir)
     gone = finished and not os.path.exists(f"{rundir}/done")
     failed = False
@@ -2604,12 +2619,15 @@ def report(rundir):
             log = f" (see {rundir}/supervisor.log)" if finished and os.path.exists(f"{rundir}/supervisor.log") and os.path.getsize(f"{rundir}/supervisor.log") else ""
             print(f"{i} {t:<17} {f'FAIL: the run was killed{log}' if finished else f'running {mins}m'}")
             failed |= finished
-    if gone:  # the supervisor was killed outright: stop what it left running, then clean up, once
+    cleanup = gone and plan["targets"] and managed_run(rundir)
+    if cleanup:  # status accepts arbitrary directories for reading
         kill_sessions(child_pids(rundir))
-        ours = os.path.dirname(os.path.realpath(rundir)) == os.path.realpath(RUNS)  # status takes any directory
-        drop_snapshot(rundir, scratch=ours and never_started(rundir))
+        drop_snapshot(rundir, scratch=never_started(rundir))
         open(f"{rundir}/done", "w").close()
-    if finished and os.path.exists(f"{rundir}/patch-failed"):
+    if gone and not cleanup and os.path.lexists(f"{rundir}/src"):
+        print(f"FAIL: recover the snapshot's edits from {rundir}/src")
+        failed = True
+    elif finished and os.path.exists(f"{rundir}/patch-failed"):
         print(f"FAIL: snapshot capture failed; recover the edits from {rundir}/src before the run expires")
         failed = True
     elif finished and os.path.exists(f"{rundir}/changes.patch"):
@@ -2618,11 +2636,12 @@ def report(rundir):
 
 
 def cmd_wait(rundir, timeout):
-    rundir = os.path.realpath(rundir)
-    if not os.path.isdir(rundir):  # a mistyped folder never gets a pid: waiting would only sleep out the timeout
+    rundir = rundir.rstrip("/") or "/"
+    if not os.path.isdir(rundir):
         die(f"no run folder {rundir}")
-    if not os.path.exists(f"{rundir}/plan.json"):  # `run` writes it before it prints the folder: this is not a run
+    if os.path.islink(rundir) or os.path.islink(f"{rundir}/plan.json") or not wait_plan(rundir)["targets"]:
         die(f"{rundir} is not a delegate run directory")
+    rundir = os.path.realpath(rundir)
     end = time.time() + timeout
     while alive(rundir) and time.time() < end:
         time.sleep(min(5, max(end - time.time(), 0.1)))
@@ -3044,7 +3063,7 @@ def cmd_pick(argv):
     never hard-codes a pair or asks anyone. Prints `run PAIR ...` or `skip: reason (next reset ...)`; --json for scripts."""
     p = Parser(prog="delegate pick", add_help=False)
     p.add_argument("--group", default="auto", choices=["work", "personal", "auto"], help="accepted and ignored: every account here may serve any work")
-    p.add_argument("--content", choices=list(b.CONTENTS), help="personal: never a work account; internal: only a work account; open (default)")
+    p.add_argument("--content", choices=list(b.CONTENTS), action=Once, help="personal: never a work account; internal: only a work account; open (default)")
     p.add_argument("--kind", required=True, choices=list(KINDS), metavar="{lookup,review,audit}")
     p.add_argument("--dir", default=os.getcwd())
     p.add_argument("--json", action="store_true")
@@ -3143,7 +3162,7 @@ def account_advice(row, now):
             b.unstarted(p, now) for p in weeks if b.routed("agy", p, b.TARGETS[t].family)):  # another person's agy week that has never been used: nothing was ever sent
         behind = UNSTARTED_OTHER_BEHIND  # its clock runs from the first run, so each idle day is quota never used
     urgency = round(min(1.0, behind / 30) * (1 + (1 - min(days, 7) / 7)) / 2, 2) if behind else 0.0
-    lapse = bool(b.lapse_of(row["why"]))
+    lapse = b.TARGETS[t].shared and bool(b.lapse_of(row["why"]))
     if b.TARGETS[t].shared:
         free = max(0, slots_allowed(row["why"]) - holding(t)) if v in ("ok", "spare") or (v == "stale" and lapse) else 0
         mins = lapse_minutes(row["why"], pending_burn(t) + committed_burn(t, None, now.timestamp())) if lapse else None
@@ -3499,7 +3518,7 @@ def main():
     elif cmd == "run":
         p = Parser(prog="delegate run", add_help=False)
         p.add_argument("--group", default="auto", choices=["work", "personal", "auto"], help="accepted and ignored: every account here may serve any work")
-        p.add_argument("--content", choices=list(b.CONTENTS), help="personal: never a work account; internal: only a work account; open (default)")
+        p.add_argument("--content", choices=list(b.CONTENTS), action=Once, help="personal: never a work account; internal: only a work account; open (default)")
         p.add_argument("--diverse", type=int, default=0)
         p.add_argument("--web", choices=["on", "off"], action=Once)
         p.add_argument("--guard", metavar="DIR", action=Once)

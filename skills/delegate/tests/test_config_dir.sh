@@ -318,12 +318,24 @@ rm -f "$state"
 QUOTA="API Error: 403 the organization's monthly quota is exhausted"
 denied_has() { jq -e --arg m "$1" '.denied["claude:work"] | has($m)' "$state" >/dev/null 2>&1; }
 no_denied() { ! jq -e '.denied["claude:work"]' "$state" >/dev/null 2>&1; }
+# The stub needs the snapshot settings even on hosts without a usable bubblewrap.
+stub bwrap 'exit 0'
+stub socat 'exit 0'
 work_models() {  # <tier> <stub reply for sonnet and opus> -> the models tried, in order
   : >"$STUB_LOG.w"
-  stub claude 'for a in "$@"; do [ "$prev" = --model ] && m=$a; prev=$a; last=$a; done; echo "$m" >>"$STUB_LOG.w"
+  : >"$STUB_LOG.unsafe"
+  stub claude 'for a in "$@"; do
+  [ "$prev" = --model ] && m=$a
+  [ "$prev" = --setting-sources ] && [ -z "$a" ] && isolated=1
+  [ "$prev" = --tools ] && [ -z "$a" ] && no_tools=1
+  [ "$prev" = --settings ] && [ -n "$a" ] && settings=1
+  prev=$a; last=$a
+done
+[ "$isolated" = 1 ] && [ "$settings" = 1 ] && { [ "$last" != "Reply with exactly: ok" ] || [ "$no_tools" = 1 ]; } || echo "$m" >>"$STUB_LOG.unsafe"
+echo "$m" >>"$STUB_LOG.w"
 [ "$m" = haiku ] && { [ "$last" = "Reply with exactly: ok" ] && echo ok || echo "the answer"; exit 0; }; echo "'"$2"'"; exit 1'
   local wrc=0
-  DELEGATE_TIER=$1 timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>"$STUB_LOG.werr" || wrc=$?
+  (cd "$tmp/repo" && DELEGATE_WEB=off DELEGATE_SNAPSHOT="$tmp/repo" DELEGATE_TIER=$1 timeout 60 bash "$root/skills/delegate/scripts/delegate.sh" claude:work "$tmp/prompt" "$tmp/out-w" >/dev/null 2>"$STUB_LOG.werr") || wrc=$?
   echo $wrc >"$STUB_LOG.wrc"
   tr '\n' ' ' <"$STUB_LOG.w"
 }
@@ -334,6 +346,7 @@ got=$(work_models balanced "API Error: 429 rate limit exceeded, overloaded")
 rc=0; [[ $got == "sonnet haiku " ]] && no_denied || rc=1; check "claude:work: a rate limit is not probed and not remembered ($got)" $rc
 got=$(work_models balanced "$QUOTA")
 rc=0; [[ $got == "sonnet sonnet haiku " ]] && denied_has sonnet && ! denied_has haiku || rc=1; check "claude:work: a quota refusal is probed, remembered, and haiku answers ($got)" $rc
+rc=0; [[ -s $STUB_LOG.w && ! -s $STUB_LOG.unsafe ]] || rc=1; check "claude:work: fenced quota retries isolate settings and probes have no tools" $rc
 got=$(work_models balanced "$QUOTA")
 rc=0; [[ $got == "haiku " ]] || rc=1; check "claude:work: after the refusal, straight to haiku ($got)" $rc
 # A reply that merely reads like a refusal (text a prompt steered the model to write) is not remembered: the fixed

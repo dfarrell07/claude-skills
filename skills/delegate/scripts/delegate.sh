@@ -291,7 +291,7 @@ allowed_folders() {
   while IFS= read -r d; do [[ -z $d ]] || allowed+=("r=$d"); done <<<"$allow_read"
   while IFS= read -r d; do [[ -z $d ]] || allowed+=("w=$d"); done <<<"$allow_write"
   credential_denies
-  python3 -I "$here/confine.py" check "$HOME" ${allowed[@]+"${allowed[@]}"} -- "${deny[@]}" ||
+  python3 -I "$here/confine.py" check "$HOME" "$guard" ${allowed[@]+"${allowed[@]}"} -- "${deny[@]}" ||
     unsupported "--confine: an allowed folder is refused"
 }
 
@@ -439,7 +439,7 @@ $prompt"
     opts=(--no-session-persistence --strict-mcp-config --disable-slash-commands)
     webtools=(WebFetch WebSearch) webdeny=()
     [[ $web != off ]] || { webtools=(); webdeny=(WebFetch WebSearch); }
-    sandboxed=''
+    sandboxed='' settings=$fence
     [[ -n $write || -z $snap ]] || ! sandbox_usable || sandboxed=1
     if [[ -n $write ]]; then opts+=(--dangerously-skip-permissions)
     elif [[ -n $confine && -z $sandboxed ]]; then unsupported "a confined claude run needs its sandbox (bubblewrap, socat)"
@@ -576,9 +576,13 @@ transient_re="rate.?limit|overload|temporar|try again|timed? ?out|connection|per
 refused_models=()
 probe() {  # <model>: ask a fixed short question with no tools; sets probe_out (its answer) and probe_err (the CLI's error)
   local pout=$out.probe perr=$err.probe timeout_s=120  # bounded, and capped in money like the run
-  local -a cap=(); [[ -z $max_usd ]] || cap=(--max-budget-usd "$max_usd")
+  local -a extra=(); [[ -z $max_usd ]] || extra=(--max-budget-usd "$max_usd")
+  if [[ -n $fenced ]]; then
+    extra+=(--setting-sources "")
+    [[ -z $settings ]] || extra+=(--settings "$settings")
+  fi
   run claude -p --no-session-persistence --strict-mcp-config --disable-slash-commands --permission-mode dontAsk --tools "" \
-    ${cap[@]+"${cap[@]}"} --model "$1" --effort low -- "Reply with exactly: ok" </dev/null >"$pout" 2>"$perr" || true
+    ${extra[@]+"${extra[@]}"} --model "$1" --effort low -- "Reply with exactly: ok" </dev/null >"$pout" 2>"$perr" || true
   probe_out=$(head -n 1 "$pout" 2>/dev/null | head -c 400 || true)
   probe_err=$({ head -n 1 "$pout" 2>/dev/null; tail -n 2 "$perr" 2>/dev/null; } | grep -iE "^API Error|hit your" | head -c 400 || true)
   rm -f "$pout" "$perr"

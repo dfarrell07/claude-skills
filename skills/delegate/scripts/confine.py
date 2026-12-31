@@ -9,7 +9,7 @@ its shell. agy reads files inside its own process, so it cannot be kept from its
 
     confine.py hidden HOME                                   one hidden directory or file per line
     confine.py shared HOME                                   one place claude's shell must be denied writing, per line
-    confine.py check HOME ALLOW... -- DENIED...              exit 2 unless every ALLOW (r=DIR or w=DIR) is safe to open
+    confine.py check HOME GUARD ALLOW... -- DENIED...              exit 2 unless every ALLOW (r=DIR or w=DIR) is safe to open
     confine.py box HOME SNAP SCRATCH LOGIN HELPERS TOOL ALLOW...   NUL-separated: the bwrap command, ending `-- TOOL`
     confine.py profile SNAP SCRATCH LOGIN ANSWERS ALLOW...   codex's filesystem table"""
 
@@ -19,11 +19,11 @@ import os
 import platform
 import shutil
 import sys
+from pathlib import Path
 
 KEEP = ("usr", "etc", "bin", "sbin", "lib", "lib32", "lib64", "opt", "proc", "dev", "sys", "var")  # top-level system trees
 KEEP_VAR = ("tmp",)
-MAC_HIDDEN = ("/Users", "/Volumes", "/private/tmp", "/private/var/folders", "/private/var/log", "/private/var/mail",
-              "/private/var/root", "/private/var/spool")
+MAC_HIDDEN = ("Users", "Volumes", "private/tmp")
 
 
 class ConfineError(Exception):
@@ -37,12 +37,14 @@ def within(path, top):
 def hidden(home, system=None, top="/"):
     """-> the directories and files a confined child must not read, none inside another."""
     if (system or platform.system()) == "Darwin":
-        paths = list(MAC_HIDDEN)
+        paths = [os.path.join(top, n) for n in MAC_HIDDEN]
+        var = os.path.join(top, "private/var")
     else:
         var = os.path.join(top, "var")
         paths = [os.path.join(top, n) for n in os.listdir(top) if n not in KEEP]
-        paths += [os.path.join(var, n) for n in os.listdir(var) if n not in KEEP_VAR] if os.path.isdir(var) else []
         paths.append(os.path.join(top, "dev/shm"))  # other programs' shared memory
+    if os.path.isdir(var):
+        paths += [os.path.join(var, n) for n in os.listdir(var) if n not in KEEP_VAR]
     found = sorted({os.path.realpath(p) for p in [*paths, home]}, key=len)
     out = []
     for p in found:
@@ -77,12 +79,12 @@ def parse(allowed):
 
 
 def own_folders(home):
-    """delegate's code, run folders and state, the PATH folders under the home and where the CLIs are installed: a child
+    """delegate's code, run folders and state, the PATH folders and where the CLIs are installed: a child
     that could write one would change what a later run executes or reads."""
     out = [os.path.dirname(os.path.dirname(os.path.realpath(__file__)))]
     out += [os.path.realpath(os.path.join(home, p)) for p in (".cache/delegate", ".local/state/delegate", ".local/bin")]
     path = map(os.path.realpath, filter(os.path.isabs, os.environ.get("PATH", "").split(os.pathsep)))
-    out += [p for p in path if within(p, home) and p != home]
+    out += [p for p in path if p != home]  # the home itself would block every folder below it
     for tool in ("claude", "codex", "node"):
         try:
             out += install_paths(tool)[1]
@@ -91,24 +93,44 @@ def own_folders(home):
     return out
 
 
-def check_allowed(home, allowed, denied=()):
+def inside(path, top):
+    """Real paths can still spell the same folder differently on a case-insensitive volume."""
+    if within(path, top):
+        return True
+    try:
+        root = os.stat(top)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    p = Path(path)
+    for ancestor in (p, *p.parents):
+        try:
+            if os.path.samestat(root, ancestor.stat()):
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # a credential or PATH entry may not exist yet
+    return False
+
+
+def check_allowed(home, allowed, denied=(), guard=None):
     """Each allowed folder: a real directory, not one that holds the home, and clear of every credential path; a writable
     one also clear of delegate's own folders, and none inside a writable one."""
     home = os.path.realpath(home)
     for mode, path in allowed:
         if not path or "\n" in path or not os.path.isdir(path) or os.path.realpath(path) != path:
             raise ConfineError(f"allowed folder {path!r}: not a directory (give its real path)")
-        if within(home, path):
+        if inside(home, path):
             raise ConfineError(f"allowed folder {path}: it holds the home")
         for d in map(os.path.realpath, denied):
-            if within(path, d) or within(d, path):
+            if inside(path, d) or inside(d, path):
                 raise ConfineError(f"allowed folder {path}: it overlaps a credential path ({d})")
+        if mode == "w" and guard and (inside(path, guard) or inside(guard, path)):
+            raise ConfineError(f"writable folder {path}: it overlaps the guard project ({guard})")
         for d in own_folders(home) if mode == "w" else ():
-            if within(path, d) or within(d, path):
+            if inside(path, d) or inside(d, path):
                 raise ConfineError(f"writable folder {path}: it overlaps delegate's own folder ({d})")
     for i, (mode, path) in enumerate(allowed):  # a run could swap a folder inside a writable one for a link
         for j, (other, top) in enumerate(allowed):
-            if i != j and other == "w" and within(path, top) and (mode, path) != ("w", top):
+            if i != j and other == "w" and inside(path, top) and (mode, path) != ("w", top):
                 raise ConfineError(f"allowed folder {path}: it sits in the writable {top}")
 
 
@@ -175,7 +197,7 @@ def main(argv):
             print("\n".join(shared_places(args[0])))
         elif cmd == "check":
             split = args.index("--")
-            check_allowed(args[0], parse(args[1:split]), args[split + 1:])
+            check_allowed(args[0], parse(args[2:split]), args[split + 1:], os.path.realpath(args[1]) if args[1] else None)
         elif cmd == "box":
             sys.stdout.write("".join(a + "\0" for a in box(*args[:6], parse(args[6:]))))
         elif cmd == "profile":
