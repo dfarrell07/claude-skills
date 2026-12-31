@@ -32,7 +32,8 @@ protection of other people's accounts and of the caller's own scarce week, below
   90%: a run may start while the window's use is under that line plus 10 points (`SHARED_MARGIN`; at least 25%, at
   most 90%). Its 5h window must be at most 20% used, or 60% while every week is on the even line (`spare`), so no
   run starts on a nearly whole window. Its runs are Sonnet (Codex: the balanced model) at medium effort at most
-  (ignoring `DELEGATE_MODEL`), at most 15 minutes and $1. Each of another person's accounts runs read-only (never
+  (ignoring `DELEGATE_MODEL`), at most 15 minutes. Claude also gets at most $1, one model try and no
+  subagents (Codex has no spend cap). Each of another person's accounts runs read-only (never
   `--write`), one run at a time, re-read just before it starts (a reading a run took under 30 seconds earlier is
   used again, so a pick and its run make one request, not two). Any failed read blocks it. Usage on a shared account cannot be
   attributed, so these rules use totals and fixed numbers. Rejected: a polling watchdog (each poll is a request on the owner's

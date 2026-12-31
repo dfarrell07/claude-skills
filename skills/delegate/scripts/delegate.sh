@@ -118,6 +118,7 @@ timeout_s=${DELEGATE_TIMEOUT:-${dtimeout:-$LIMIT_TIMEOUT_DEFAULT}}
 [[ $timeout_s =~ ^[1-9][0-9]*$ ]] || { echo "bad DELEGATE_TIMEOUT: $timeout_s (whole seconds, at least 1)" >&2; exit 2; }
 kill_grace=${DELEGATE_KILL_GRACE:-$LIMIT_KILL_GRACE}
 [[ $kill_grace =~ ^[1-9][0-9]*$ ]] || kill_grace=$LIMIT_KILL_GRACE  # not whole seconds: the default
+[[ -z $shared ]] || ((kill_grace <= LIMIT_KILL_GRACE)) || kill_grace=$LIMIT_KILL_GRACE  # it runs past the time cap
 max_usd=''
 if [[ -n $shared || $target == claude:work ]]; then
   # DELEGATE_MAX_USD can only lower the cap: by default $1 on another person's account ($5 in a lapse), $3 on the org's.
@@ -466,6 +467,8 @@ $prompt"
         fi
         [[ -z $stmp ]] || more_read+=$'\n'$stmp more_write+=$'\n'$stmp
       fi
+      # A subagent picks its own model and effort and takes no run slot: none on another person's account.
+      lent=(); [[ -z $shared ]] || lent=(Agent Workflow)
       rdeny=(); for d in "${deny[@]}"; do rdeny+=("Read(/$d)" "Read(/$d/**)"); done  # the Read tool too, not only the shell
       # Package registries and download hosts only (not github.com: it takes pushes), so builds and tests can fetch their
       # dependencies. The child's web tools reach any page anyway, so this is no new way out for a read secret.
@@ -495,7 +498,7 @@ print(json.dumps({**(fence or {"disableAllHooks": True}), "sandbox": {"enabled":
       fi
       opts+=(--permission-mode dontAsk --settings "$settings" --setting-sources ""
              --allowedTools "$readtools${webtools[*]-} Bash"
-             --disallowedTools "Bash(git push:*)" ${webdeny[@]+"${webdeny[@]}"}
+             --disallowedTools "Bash(git push:*)" ${lent[@]+"${lent[@]}"} ${webdeny[@]+"${webdeny[@]}"}
              "${rdeny[@]}")
       # Package managers cache under $HOME, which is read-only here: point their caches at the run's scratch directory.
       cenv=(TMPDIR="$ctmp" XDG_CACHE_HOME="$ctmp/cache" GOCACHE="$ctmp/go-build" GOTMPDIR="$ctmp" GOPATH="$ctmp/go" GOFLAGS="-modcacherw ${GOFLAGS:-}"
@@ -591,6 +594,8 @@ confirm_refusal() {  # <model>: does the CLI refuse this model for a fixed promp
   probe "$1"
   grep -qiE "$quota_re" <<<"$probe_err" && ! grep -qiE "$transient_re" <<<"$probe_err"
 }
+# The spend cap is per CLI call, so another person's Claude account gets one call: a fallback would have a whole cap again.
+[[ -z $shared || $tool != claude ]] || models=("${models[0]}")
 for m in "${models[@]}"; do
   if launch "$m"; then ok=1; break; fi
   [[ -z $loggedout && -z $timedout ]] || break
