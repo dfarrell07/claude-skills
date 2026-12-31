@@ -381,7 +381,8 @@ $prompt"
     [[ $web != off ]] || opts+=(-c 'web_search="disabled"' -c sandbox_workspace_write.network_access=false)
     [[ -z $fenced ]] || opts+=(--ignore-user-config --ignore-rules)
     # A shared run starts no subagents: no run slot or cap of their own, and they may pick a costlier model.
-    [[ -z $shared ]] || opts+=(-c agents.enabled=false)
+    # (the account's own config can turn multi_agent_v2 on, which agents.enabled does not override)
+    [[ -z $shared ]] || opts+=(-c agents.enabled=false --disable multi_agent --disable multi_agent_v2)
     # Writes stay inside the working directory (Codex's own sandbox): a throwaway snapshot lets git, builds and tests
     # write there; an in-place run is read-only unless --write.
     # A confined run has a permission profile instead (below): `--sandbox` would replace it.
