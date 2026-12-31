@@ -74,7 +74,8 @@ never below 5%) until the expiry. The
 reason starts with "shared lapse", so run slots and caps work as they do for a lapsing week. Unlike a week that is about to
 reset, nothing lapses on its own: the extra room exists only once the owner clicks. So the lapse opens only while their week
 keeps more than `RESET_KEEP_WEEK` percent (default 40, never below 20) counting what its live resets would refill (about
-a window each, `reset_extra_pct`; an empty week never opens), and a model's own week that does not lapse keeps
+a window each, `reset_extra_pct`; `5h` resets refill no week and count
+for nothing here; an empty week never opens), and a model's own week that does not lapse keeps
 its caps. Reaching further than 36 hours before an expiry needs the owner's agreement and a change to that range.
 
 ## Knobs
