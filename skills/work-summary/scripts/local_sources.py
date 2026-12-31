@@ -274,6 +274,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
     # resolve() can preserve an alias's spelling on case-insensitive volumes.
     home_state = {directory_id(home_real / name) for name in HOME_STATE_DIRS} if home_real else set()
     home_state.discard(None)
+    home_id = directory_id(home_real) if home_real else None
 
     for root in dict.fromkeys(scan_roots):
         try:
@@ -340,7 +341,7 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
                     parts = target.parts
                 dependency_cache = any((target_text + os.sep).startswith(prefix) for prefix in dependency_prefixes)
                 hidden_state = (name in STATE_DIRS or any(part in STATE_DIRS for part in parts)
-                                or (name in HOME_STATE_DIRS and real == home_real)
+                                or (name in HOME_STATE_DIRS and home_id is not None and directory_id(real) == home_id)
                                 or (is_link and any(directory_id(parent) in home_state
                                                     for parent in (target, *target.parents))))
                 excluded_target = any(part in PRUNED or part.startswith('pytest-of-') for part in parts)
