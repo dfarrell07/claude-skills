@@ -110,6 +110,18 @@ class LocalSourcesTest(GitSandbox):
         self.assertEqual(data['commits'], {})
         self.assertIn(str(repo), data['metadata']['scan_exclusions'])
 
+    def test_mixed_case_alias_cannot_enter_home_library(self):
+        home = self.home
+        self.repo(home / 'Library' / 'private')
+        if not (home / 'library').exists():
+            self.skipTest('case-sensitive filesystem')
+        alias = home / 'alias'
+        alias.symlink_to(home / 'library' / 'private', target_is_directory=True)
+        with patch.object(local_sources.Path, 'home', return_value=home):
+            data = self.capture(home)
+        self.assertEqual(data['metadata']['repositories'], [])
+        self.assertIn(str(alias), data['metadata']['scan_exclusions'])
+
     def test_home_application_data_is_pruned_but_nested_library_projects_remain(self):
         home = self.home
         app_data = self.repo(home / 'Library' / 'Application Support' / 'tool')
