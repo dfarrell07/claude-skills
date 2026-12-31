@@ -621,8 +621,9 @@ def shared_assess(pools, now, reset_lapse=None, reset_extra=0.0):
     weeks = [p for p in pools if not is_short(p, pools) and p.window > H5]
     if not any(p.model is None for p in weeks) or any(p.reset is None for p in weeks):
         return "blocked", None, "shared: no complete weekly reading"
-    if any(w.reset - now < SURGE_RESET_MARGIN for w in weeks):  # a reading from before the reset: a run would spend the next week
-        return "blocked", None, "shared: a weekly window is about to reset"
+    soon = next((w for w in weeks if w.reset - now < SURGE_RESET_MARGIN), None)
+    if soon:  # a reading from before the reset: a run would spend the next week
+        return "blocked", None, f"shared: {soon.name} is about to reset"
     acct = next(w for w in weeks if w.model is None)
 
     def cap(w):  # each window against its own point in its own week
@@ -1865,7 +1866,8 @@ def reset_extra(target, now):
     try:
         import resets
         near = [e for e in resets.active(resets.load(), target, now)
-                if resets.CREDIT_LAST < e["expires"] - now <= timedelta(hours=resets.RESET_LAPSE_HOURS)]
+                if resets.CREDIT_LAST < e["expires"] - now <= timedelta(hours=resets.RESET_LAPSE_HOURS)
+                and e["kind"] != "5h"]  # it refills the 5h window only: nothing for the week that must stay open
         return resets.extra_pct(target, now, near) if near else 0.0
     except Exception:  # noqa: BLE001 - resets are optional
         return 0.0

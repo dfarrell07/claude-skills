@@ -297,7 +297,7 @@ class Tokens(unittest.TestCase):
             ("ok", "week", ["Available", "paced on its weekly window"]),
             ("surge", "surge: week 70% left, resets in 2d3h; its 5h windows can spend about 30% by then (1 window ~ 5% of the week): use each down to 20%", ["Use it hard", "weekly window has 70% left", "even run down to 20% left"]),
             ("blocked", "shared: no complete weekly reading", ["another person's account", "could not be read in full"]),
-            ("blocked", "shared: a weekly window is about to reset", ["about to reset", "next week's quota"]),
+            ("blocked", "shared: week is about to reset", ["about to reset", "next week's quota"]),
             ("blocked", "shared lapse: 5h 90% used, keeping 20% left", ["5-hour window is 90% used", "keeps 20% for the owner"]),
             ("blocked", "shared lapse: week does not lapse and is 60% used", ["does not run out soon", "left for the owner"]),
             ("spare", lapse_why("shared lapse: week 10% used, resets in 8h: use each 5h window down to 30% left", 80), ["Use it", "resets in 8h", "5-hour window down to 30% left"]),

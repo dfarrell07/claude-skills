@@ -376,6 +376,17 @@ class Lapse(unittest.TestCase):
         r.save([])
         self.assertEqual(b.judge(T, ps, NOW)[0], "blocked")
 
+    def test_a_5h_reset_adds_nothing_to_the_week_that_must_stay_open(self):
+        r.save([entry("5h", 5, NOW + timedelta(hours=6))])
+        ps = [b.Pool("session 5h", 100, b.H5, NOW + timedelta(hours=5)), b.Pool("week", 30, b.WEEK, NOW + timedelta(days=5))]
+        self.assertEqual(b.reset_extra(T, NOW), 0.0)
+        self.assertEqual(b.judge(T, ps, NOW)[0], "blocked")
+
+    def test_the_window_about_to_reset_is_named(self):
+        ps = [b.Pool("week", 80, b.WEEK, NOW + timedelta(days=4)),
+              b.Pool("week sonnet", 100, b.WEEK, NOW + timedelta(minutes=6), b.SHARED_MODEL)]
+        self.assertIn("week sonnet is about to reset", b.shared_assess(ps, NOW)[2])
+
     def test_the_credit_never_exceeds_what_the_week_lacks(self):
         week = NOW + timedelta(days=5)
         ps = [b.Pool("session 5h", 100, b.H5, NOW + timedelta(hours=5)), b.Pool("week", 90, b.WEEK, week)]

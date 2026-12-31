@@ -141,7 +141,7 @@ def summary(x, now, pools=None):
     if why == "shared: no complete weekly reading":
         return ("Not used: it is another person's account and its weekly usage could not be read in full, so delegate "
                 "stays off it until a reading succeeds.")
-    if why == "shared: a weekly window is about to reset":
+    if why.startswith("shared: ") and why.endswith(" is about to reset"):
         return ("Not used: it is another person's account and a weekly window is about to reset; a run now would "
                 "spend next week's quota, so delegate waits for the reset.")
     m = re.match(r"^shared lapse: (.+?) (\d+)% used, keeping (\d+)% left$", why)
