@@ -1035,6 +1035,18 @@ class Parsers(unittest.TestCase):
         self.assertIsInstance(out, str)
         self.assertTrue(out.startswith("error: no usage figures"))
 
+    def test_a_partial_or_changed_reading_is_not_room(self):
+        weekly = "Gemini Models\tWeekly Limit Remaining\t73%\t2026-12-01T15:55:09Z\n"
+        for line in ("Gemini Models\tFive Hour", "Gemini Models\tFive Hour Limit Remaining\t\t",
+                     "Gemini Models\tFive Hour Limit Remaining\t0\t", "Gemini Models\t5-Hour Limit Remaining\t3%\t",
+                     "Gemini Models\tFive Hour Limit Remaining\tnan%\t"):
+            with self.subTest(line):
+                self.assertIsInstance(b.parse_agy(weekly + line + "\n"), str)
+        own = {"limitName": "x", "primary": {"windowDurationMins": 300, "usedPercent": 1}}
+        for main in (None, {"primary": None, "secondary": None}):
+            with self.subTest(main=main):
+                self.assertIsInstance(b.parse_codex({"result": {"rateLimitsByLimitId": {"codex": main, "x": own}}}), str)
+
     def test_agy_a_pool_line_cut_to_three_fields_fails_the_reading(self):
         # even a "disabled" pool must keep its trailing tab; a line that lost it is a shape change, not a pool to skip
         out = "Gemini Models\tFive Hour Limit Remaining\tdisabled\nGemini Models\tWeekly Limit Remaining\t73%\t2026-12-01T15:55:09Z\n"

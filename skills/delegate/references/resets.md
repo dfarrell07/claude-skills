@@ -30,9 +30,10 @@ limit. That sets each kind's value:
   window has just run down (`RESET_5H_BELOW`) with hours still to go (`RESET_MIN_GAIN_H`).
 - **weekly** (an upper bound: windows are taken back to back from now): worth the week's used share only if the windows
   before the weekly reset or the expiry would spend more than the week holds. When the week resets soon anyway, its
-  leftover lapses by itself and a reset adds nothing. Extra weekly resets beyond what the windows can spend are marked skip.
+  leftover lapses by itself and a reset adds nothing, and a later week worth more is waited for. Extra weekly resets beyond
+  what the windows can spend are marked skip.
 - **Fable**: the refund (`RESET_FABLE_CAP` x share spent) plus a window. Click when the Fable share is nearly spent
-  (`RESET_FABLE_BELOW`).
+  (`RESET_FABLE_BELOW`), not when the week resets before a window could spend the refund.
 - Any kind: in its last `RESET_LAST_H` hours it is used when a click still adds something (not if the week resets anyway).
 
 ## Declaring and reading

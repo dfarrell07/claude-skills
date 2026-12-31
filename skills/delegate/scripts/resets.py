@@ -171,7 +171,7 @@ def week_deficits(week, until_exp, now):
     return first, after
 
 
-def one(e, pools, now):
+def one(e, pools, now, held=None):
     """Advice for one entry: {kind, expires, count, action: click|wait|skip, gain (percent of a week), text}."""
     s5, week, fable = pick(pools, now)
     left_h = hours(e["expires"] - now)
@@ -182,7 +182,7 @@ def one(e, pools, now):
         return {**base, "action": action, "gain": round(gain, 1), "text": text}
 
     if e["kind"] == "full":  # refills the window and the week: the better use of the two
-        both = [one({**e, "kind": k}, pools, now) for k in ("5h", "weekly")]
+        both = [one({**e, "kind": k}, pools, now, held) for k in ("5h", "weekly")]
         clicks = [x for x in both if x["action"] == "click"]
         best = max(clicks, key=lambda x: x["gain"]) if clicks else next((x for x in both if x["action"] == "wait"), both[0])
         return {**best, "kind": "full", "count": e["count"], "text": "full reset: " + best["text"]}
@@ -196,6 +196,10 @@ def one(e, pools, now):
         if e["kind"] == "fable":
             if fable is None:
                 return out("wait", "no Fable meter in the reading: use it when Fable answers with its limit")
+            if week and week.reset and week.reset < e["expires"] and left_h > RESET_LAST_H \
+                    and hours(week.reset - now) / 5 * w - week.left < w \
+                    and hours(e["expires"] - week.reset) / 5 * w >= RESET_FABLE_CAP:  # room to run Fable down again
+                return out("wait", "the week resets on its own before this expires: click after that")
             refund = min((100 - fable.left) / 100 * RESET_FABLE_CAP, 100 - week.left if week else 100.0)
             room += refund  # the refunded share is room for the refilled window too
         gain = min(w, room) * (100 - left5) / 100 + refund
@@ -234,6 +238,10 @@ def one(e, pools, now):
     if first <= 0:
         return out("skip", f"not needed now: the week's {week.left:.0f}% covers every window until it resets or this expires "
                    f"({RESET_WINDOW_WEEK:g}% of a week a window)")
+    worth = min(100 - week.left, first)  # a click now; after a weekly reset each full 100 of deficit, and the rest, takes one
+    better = sum((int(d // 100) if worth < 100 else 0) + (d % 100 > worth) for d in after)
+    if left_h > RESET_LAST_H and better >= (held or e["count"]):  # every reset held has a better use later
+        return out("wait", "wait: a click is worth more after the week resets on its own")
     if week.left <= RESET_WEEKLY_BELOW or left_h <= RESET_LAST_H:
         return out("click", f"click a weekly reset: the week has {week.left:.0f}% left and the windows before the weekly "
                    f"reset or expiry could spend {first + week.left:.0f}%", min(100 - week.left, first))
@@ -277,9 +285,11 @@ def advice(target, pools, now, entries=None):
     s5, week, fable = pick(pools, now)
     clicked = False
     used = 0  # later expiries include the same weeks as earlier ones
-    for e in active(load() if entries is None else entries, target, now):
+    es = active(load() if entries is None else entries, target, now)
+    held = sum(e["count"] for e in es if e["kind"] in ("weekly", "full"))
+    for e in es:
         for _ in range(e["count"] if e["kind"] == "weekly" else 1):
-            a = one(e, pools, now)
+            a = one(e, pools, now, held)
             if e["kind"] == "weekly" and week is not None:
                 first, after = week_deficits(week, e["expires"], now)
                 # A click now only tops up this week. Waiting resets can refill a spent week.
@@ -403,6 +413,7 @@ def main(argv):
         if cmd == "used":  # the owner's click lifts the limit a run was told of; a run that still fails records it again
             import budget
             budget.clear_limit_hits([rest[0]])
+            budget.forget_reading(rest[0])  # else advice from the old figures says to click the next one at once
         print("ok")
         return 0
     if cmd == "advice":

@@ -945,6 +945,8 @@ def parse_codex(reply):
                 label = f"{mins // 1440}d" if mins >= 1440 else f"{mins // 60}h"
                 reset = datetime.fromtimestamp(w["resetsAt"], timezone.utc) if w.get("resetsAt") else None  # 0 or null: no reset time
                 pools.append(Pool(f"{prefix}{label}", 100.0 - w["usedPercent"], timedelta(minutes=mins), reset, model))
+    if not any(p.model is None for p in pools):  # a model's own limit alone says nothing of the account's room
+        pools = []
     return pools or f"error: {short_error(err) or 'no rate limits in codex reply'}"
 
 
@@ -1024,13 +1026,16 @@ def parse_agy(out, account="personal", now=None):
     pools = []
     for line in out.splitlines():  # "<pool>\t<limit name>\t<N>%\t<ISO time>" with percent remaining
         f = line.split("\t")
-        if "Limit Remaining" in line and len(f) != 4:
-            return no_figures(out)  # a pool line in a shape we do not know: a dropped pool could read as room
-        if len(f) == 4 and f[2].endswith("%"):
-            group = {"Gemini Models": "Gemini", "Claude and GPT models": "Claude/GPT"}.get(f[0], f[0])
-            five = "Five Hour" in f[1]
-            label = "5h" if five else "week" if "Weekly" in f[1] else f[1]
-            left, window = float(f[2].rstrip("%")), H5 if five else WEEK
+        group = {"Gemini Models": "Gemini", "Claude and GPT models": "Claude/GPT"}.get(f[0])
+        if len(f) == 4 and f[2] == "disabled":  # agy's word for a limit that does not apply
+            continue
+        if group or "Limit Remaining" in line:  # a pool line: in a shape we do not know, a dropped pool could read as room
+            five = len(f) == 4 and "Five Hour" in f[1]
+            left = re.fullmatch(r"(\d+(?:\.\d+)?)%", f[2]) if len(f) == 4 else None
+            if not left or float(left[1]) > 100 or not (five or "Weekly" in f[1]):
+                return no_figures(out)
+            group, label = group or f[0], "5h" if five else "week"
+            left, window = float(left[1]), H5 if five else WEEK
             if f[3].strip():
                 reset = datetime.fromisoformat(f[3].strip().replace("Z", "+00:00"))
                 reset = (reset if reset.tzinfo else reset.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
@@ -1136,6 +1141,19 @@ def expired(c, stamp):
 
 def cache_path():
     return f"{HOME}/.cache/delegate/readings.json"
+
+
+def forget_reading(target):
+    """Drop a reading that no longer holds; a kept failure (and its sign-in hold) stays."""
+    with cache_locked():
+        cache = load_cache()
+        c = cache.get(target)
+        if c:
+            if isinstance(c["pools"], list):
+                del cache[target]
+            else:
+                c.pop("last", None)
+            save_cache(cache)
 
 
 def to_json(pools):

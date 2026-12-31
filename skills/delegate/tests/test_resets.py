@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Usage-limit resets: the declared file, the advice, and the lapse they cause on another person's account."""
+import contextlib
+import io
 import json
 import math
 import os
@@ -204,6 +206,35 @@ class Advice(unittest.TestCase):
     def go(self, kind, ps, count=1, exp=EXP, now=NOW):
         return r.advice(T, ps, now, [entry(kind, count, exp)])
 
+    def test_a_weekly_or_full_reset_waits_for_the_week_that_is_about_to_reset_anyway(self):
+        ps = pools(week=0, week_reset=NOW + timedelta(hours=1))
+        for kind in ("weekly", "full"):
+            with self.subTest(kind):
+                self.assertEqual(self.go(kind, ps, exp=NOW + timedelta(days=20))[0]["action"], "wait")
+
+    def test_a_fable_reset_is_not_spent_on_a_share_the_week_reset_returns(self):
+        ps = pools(week=50, week_reset=NOW + timedelta(minutes=10), fable=0)
+        self.assertEqual(self.go("fable", ps, exp=NOW + timedelta(days=20))[0]["action"], "wait")
+
+    def test_waiting_never_lets_a_reset_go_unused(self):
+        ps = pools(week=50, week_reset=NOW + timedelta(hours=10), fable=0)  # too little time after it to run Fable down
+        self.assertEqual(self.go("fable", ps, exp=NOW + timedelta(hours=12))[0]["action"], "click")
+        ps = pools(week=0, week_reset=NOW + timedelta(days=1))  # two later refills, three resets: one is for now
+        for count, first in ((3, "click"), (1, "wait")):
+            with self.subTest(count=count):
+                self.assertEqual(self.go("weekly", ps, count=count, exp=NOW + timedelta(days=10))[0]["action"], first)
+
+    def test_using_a_reset_forgets_the_reading_from_before_the_click(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        with unittest.mock.patch.object(b, "HOME", tmp), unittest.mock.patch.dict(os.environ, DELEGATE_RESETS_FILE=f"{tmp}/r.json"):
+            os.makedirs(os.path.dirname(b.cache_path()))
+            r.save([entry("weekly", 2, datetime.now(timezone.utc) + timedelta(days=9))])
+            b.save_cache({T: {"at": 1, "pools": b.to_json(pools(week=0))}, "codex:work": {"at": 1, "pools": "logged out"}})
+            with contextlib.redirect_stdout(io.StringIO()):
+                r.main(["used", T, "weekly"])
+            self.assertEqual(list(b.load_cache()), ["codex:work"])
+
     def test_a_5h_reset_is_clicked_when_the_window_is_nearly_spent_with_hours_to_go(self):
         a = self.go("5h", pools())[0]
         self.assertEqual(a["action"], "click")
@@ -300,14 +331,16 @@ class Advice(unittest.TestCase):
         self.assertEqual(wait[0]["action"], "wait")  # 40% left: wait until it is at RESET_WEEKLY_BELOW
 
     def test_a_fable_reset_needs_the_fable_meter_and_gives_back_what_was_spent(self):
+        far = NOW + timedelta(days=6)  # the week outlives the reset credit
         self.assertEqual(self.go("fable", pools())[0]["action"], "wait")  # no Fable meter in the reading
-        a = self.go("fable", pools(fable=5, left5=30))[0]
+        a = self.go("fable", pools(fable=5, left5=30, week_reset=far))[0]
         self.assertEqual(a["action"], "click")
         self.assertGreater(a["gain"], 35)  # the refund, bounded by the 35% of the week spent, plus part of a window
-        self.assertEqual(self.go("fable", pools(fable=70))[0]["action"], "wait")
+        self.assertEqual(self.go("fable", pools(fable=70, week_reset=far))[0]["action"], "wait")
 
     def test_a_fable_reset_is_worth_its_refund_with_no_5h_window_open(self):
-        idle = [p for p in pools(fable=5) if p.window > b.H5]  # Claude reports no 5h pool while none is open
+        far = NOW + timedelta(days=6)
+        idle = [p for p in pools(fable=5, week_reset=far) if p.window > b.H5]  # Claude reports no 5h pool while none is open
         a = self.go("fable", idle)[0]
         self.assertEqual(a["action"], "click", a["text"])
         self.assertGreater(a["gain"], 30)
