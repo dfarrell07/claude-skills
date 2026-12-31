@@ -237,10 +237,19 @@ def another_persons(target):
     return bool(t and (t.shared or t.other))
 
 
-def share_paced(target, now):
-    """Whether the share line and its caps pace this account now. An open declared usage reset lifts the caps, so
-    then it is paced as your own: counting them would call quota lost that delegate is told to spend."""
-    return another_persons(target) and not reset_lapse(target, now)
+def reset_opens(week, lapse, extra):
+    """Whether a declared usage reset that expires at `lapse` opens the lapse for this account week now. Its `extra` room
+    exists only once the owner clicks, so until then the week must keep some."""
+    return bool(lapse) and week.left > 0 and week.left + min(extra, 100 - week.left) > RESET_KEEP_WEEK
+
+
+def share_paced(target, pools, now):
+    """Whether the share line and its caps pace this account now. While a declared reset opens the lapse the routing
+    drops them, so then it is paced as your own."""
+    if not another_persons(target):
+        return False
+    week = next((fresh(p, now) for p in ([] if isinstance(pools, str) else pools) if p.model is None and p.window > H5), None)
+    return not (week and reset_opens(week, reset_lapse(target, now), reset_extra(target, now)))
 
 
 def total_line(x, top=100.0):
@@ -549,6 +558,7 @@ def summary(pools, paces, verdict, why, age, now):
     the shortest window's, the longest's and the one that holds the account up (or will first), marked as binding.
     blocked: held while the week still has room; a spent week is only 0 left."""
     pairs = [(fresh(p, now), e) for p, e in zip([] if isinstance(pools, str) else pools, paces) if p.model is None]
+    # fresh() returns the pool itself unless it rolled over
     rolled = {id(q) for q, _ in pairs} - {id(p) for p in ([] if isinstance(pools, str) else pools)}
     live = sorted(((p, e) for p, e in pairs if p.left is not None and p.reset and p.reset > now),
                   key=lambda pe: pe[0].window)
@@ -564,7 +574,7 @@ def summary(pools, paces, verdict, why, age, now):
     found = [(m.start(), -len(p.name), i, p) for i, p in enumerate(pools) if p.name and p.reset and p.reset > now
              for m in [re.search(rf"(?<!\w){re.escape(p.name)}(?!\w)", why)] if m]
     binds = (max(empty, key=lambda p: p.reset) if empty else min(found)[3] if found
-             else min((p for p, _ in live), key=lambda p: p.left))
+             else min((p for p, _ in live), key=lambda p: (id(p) in rolled, p.left)))
     account = account_pacing(pairs)
     level = (account or pace or {}).get("level")
     marker = (pace or {}).get("marker_left")
@@ -618,8 +628,7 @@ def shared_assess(pools, now, reset_lapse=None, reset_extra=0.0):
         return min(max(total_line(week_x(w, now), SHARED_TOP) + SHARED_MARGIN, SHARED_BASE), SHARED_TOP)
 
     week_lapses = acct.reset - now <= timedelta(hours=SHARED_LAPSE_HOURS)
-    # A reset's extra room only exists once the owner clicks, so until then it opens the lapse only while the week keeps room.
-    reset_open = bool(reset_lapse) and acct.left > 0 and acct.left + min(reset_extra, 100 - acct.left) > RESET_KEEP_WEEK
+    reset_open = reset_opens(acct, reset_lapse, reset_extra)
     if (week_lapses or reset_open) and acct.left > 0:  # this week lapses (or a reset expires): use it, keep a margin
         for p in pools:
             if is_short(p, pools) and (p.reset is None or p.left < SHARED_LAPSE_KEEP_5H):
@@ -634,6 +643,9 @@ def shared_assess(pools, now, reset_lapse=None, reset_extra=0.0):
         what = (f"resets in {until(acct.reset, now)}" if week_lapses else f"a usage reset expires in {until(reset_lapse, now)}")
         return "spare", pace(acct, now), Why(f"shared lapse: {acct.name} {100 - acct.left:.0f}% used, {what}: use each 5h window "
                                              f"down to {SHARED_LAPSE_KEEP_5H}% left", Lapse(round(left_5h), not week_lapses, reset_lapse))
+    for w in weeks:
+        if 100 - w.left > cap(w):
+            return "blocked", None, f"shared: {w.name} {100 - w.left:.0f}% used > {cap(w):.0f}% share so far"
     on_plan = all(100 - x.left < total_line(week_x(x, now), SHARED_TOP) for x in weeks)  # the model's own week too
     limit = SHARED_5H_SPARE_USED if on_plan else SHARED_5H_MAX_USED
     for p in pools:
@@ -641,9 +653,6 @@ def shared_assess(pools, now, reset_lapse=None, reset_extra=0.0):
             when = f", rolls over in {until(p.reset, now)}" if p.reset else ""
             return "blocked", None, f"shared: owner active ({p.name} {100 - p.left:.0f}% used){when}"
 
-    for w in weeks:
-        if 100 - w.left > cap(w):
-            return "blocked", None, f"shared: {w.name} {100 - w.left:.0f}% used > {cap(w):.0f}% share so far"
     w = max(weeks, key=lambda w: (100 - w.left) / cap(w))  # the closest to its cap
     return ("spare" if on_plan else "ok"), pace(w, now), f"shared: {w.name} {100 - w.left:.0f}% used of a {cap(w):.0f}% share so far"
 
