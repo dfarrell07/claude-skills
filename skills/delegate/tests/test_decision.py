@@ -176,7 +176,7 @@ class World(unittest.TestCase):
     @staticmethod
     def no_snapshot(cwd, rundir):
         os.makedirs(f"{rundir}/empty")
-        return f"{rundir}/empty", "an empty directory", None
+        return f"{rundir}/empty", "an empty directory", None, ()
 
     @contextlib.contextmanager
     def machine(self):
@@ -810,7 +810,7 @@ class Scenes(World):
         with self.machine():
             code, _, text, _ = self.run_it(write=True, in_place=True)
         self.assertEqual(code, 3)
-        self.assertEqual(text.count("another person's account: not for --write"), 3)
+        self.assertEqual(text.count("another person's account: not for --write"), 4)
 
     def test_the_content_rule_is_told_the_right_way_round(self):
         for content, said in (("personal", "codex:work (personal content never runs on a work account)"),
@@ -1751,18 +1751,20 @@ class Random(World):
         tight = r.random() < 0.6
         for t in b.TARGETS:
             self.read(t, self.random_pools(r, t, tight), age=r.choice((5, 60, 110)) if r.random() < 0.8 else r.choice((400, 700, 5000)))
-        a, c = self.cache["agy:personal"], self.cache["agy-claude:personal"]
-        c["at"] = a["at"]  # one login, read together
-        if isinstance(a["pools"], str) or isinstance(c["pools"], str):
-            a["pools"] = c["pools"] = next(x["pools"] for x in (a, c) if isinstance(x["pools"], str))
-        for t in b.TARGETS:
-            if b.TARGETS[t].other and r.random() < 0.3:
+        for account in ("personal", "personal2"):
+            a, c = self.cache[f"agy:{account}"], self.cache[f"agy-claude:{account}"]
+            c["at"] = a["at"]  # one login, read together
+            if isinstance(a["pools"], str) or isinstance(c["pools"], str):
+                a["pools"] = c["pools"] = next(x["pools"] for x in (a, c) if isinstance(x["pools"], str))
+        theirs = dict.fromkeys(b.login_of(t) for t in b.TARGETS if b.TARGETS[t].other)  # slots and leases are per login
+        for t in theirs:
+            if r.random() < 0.3:
                 for k in range(r.choice((1, 1, 2, 3))):
                     self.hold(t, r.choice((-60, 120, 600, 1800)), k)
         if r.random() < 0.2:
             with open(cli.LEASES, "w") as f:
                 json.dump({t: [{"id": "a", "until": time.time() + r.choice((-5, 300, 3600))}]
-                           for t in b.TARGETS if b.TARGETS[t].other and r.random() < 0.4}, f)
+                           for t in theirs if r.random() < 0.4}, f)
         if r.random() < 0.6:
             self.work_budget(r.choice((20, 60, 90, 99, 100)), r.choice((None, 60, 4000, 20000)))
         if r.random() < 0.2:
@@ -1797,7 +1799,7 @@ class Random(World):
                     info = f"\n{kw}: exit {code} {targets} {text}"
                     others = [t for t in targets if b.TARGETS[t].other]
                     self.assertFalse(kw.get("write") and others, info)
-                    self.assertEqual(len(others), len(set(others)), info)
+                    self.assertEqual(len(others), len({b.login_of(t) for t in others}), info)
                     self.assertLessEqual(sum(t in METERED for t in targets), cli.METERED_MAX, info)
                     self.assertFalse(self.env.get("DELEGATE_SCHEDULED") and others, info)
                     self.assertFalse({"personal": "work", "internal": "personal"}.get(self.env.get("DELEGATE_CONTENT"))

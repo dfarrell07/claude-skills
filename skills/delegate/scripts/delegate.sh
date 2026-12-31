@@ -100,12 +100,14 @@ eval "$(python3 "$(dirname -- "${BASH_SOURCE[0]}")/limits.py" shell 2>/dev/null)
 # Defaults per target (see references/models.md for what each account can use).
 case $kind:$account in
 # These lists are fallbacks: models.py picks the newest models each account lists (Claude: aliases that track releases).
+  agy-claude:personal2) dmodels="claude-sonnet-5-5" deffort=medium; dtimeout=$LIMIT_TIMEOUT_AGY ;;
   agy-claude:*) dmodels="claude-opus-5-5 claude-sonnet-5-5" deffort=medium; dtimeout=$LIMIT_TIMEOUT_AGY ;;  # agy's Claude/GPT pools
   agy:*)       dmodels="gemini-4-neon gemini-4-hydrogen" deffort=medium; dtimeout=$LIMIT_TIMEOUT_AGY ;;  # both draw on the Gemini pools
   codex:work)  dmodels="gpt-6.2-astra gpt-5.6-luna" deffort=medium ;;  # org-billed
   codex:personal2) dmodels="gpt-6.2-sol gpt-6-luna" deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED  # shared: short and capped
                [[ $tier != cheap ]] || dmodels="gpt-6-luna gpt-6.2-sol" ;;  # (its list is not read: a lookup's order is fixed here)
-  codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # personal quota is scarce
+  codex:personal) dmodels="gpt-6.2-sol gpt-6-luna"    deffort=medium ;;
+  codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # quota unknown: the cheapest
   claude:work) dmodels="sonnet haiku"             deffort=medium ;;  # monthly quota: haiku alone once it is spent
   claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED ;;  # shared: short and capped
   claude:*)    dmodels="sonnet opus"              deffort=medium ;;
@@ -200,10 +202,19 @@ if [[ -z $model && ( -z $shared || ( $tool == claude && -n $tier ) ) && ( $tool 
   # shellcheck disable=SC2086  # the static list is space-separated words
   if [[ -n $tier ]]; then found=$(python3 -I "$here/models.py" --tier "$tier" "$target" $dmodels 2>/dev/null) || found=''
   else found=$(python3 -I "$here/models.py" "$target" $dmodels 2>/dev/null) || found=''; fi
+  if [[ -z $found && $target == codex:personal && $tier == balanced ]]; then
+    echo "FAIL $target: no lower model available for a review on hold" >&2
+    exit 1
+  fi
   [[ -z $found ]] || dmodels=$found
 fi
 unset DELEGATE_SHARED_LAPSE  # (taken into $lapse above; the model CLI is not told)
 if [[ -n $model ]]; then models=("$model"); else read -ra models <<<"$dmodels"; effort=${effort:-${deffort:-}}; fi
+# Another person's Claude pool in agy takes no Opus, whatever chose the models (a list, the static one, DELEGATE_MODEL).
+if [[ $target == agy-claude:personal2 ]]; then
+  capped=(); for m in "${models[@]}"; do [[ $m == *opus* ]] || capped+=("$m"); done
+  models=("${capped[@]:-claude-sonnet-5-5}")
+fi
 # The shared work budget's phase may limit a work account's model tier (budget.work_tier_cap). Whatever chose the models
 # (the tier chain, the static list, DELEGATE_MODEL), any above the limit are dropped: nothing left fails the run, and a
 # dearer model is never tried. When the phase cannot be read the run fails too.

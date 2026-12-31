@@ -43,13 +43,15 @@ Per tool, a tier is:
 
 - **claude**: `opus` (top), `sonnet` (balanced), `haiku` (cheap): aliases, so a new release is picked up unedited.
 - **codex**: top is the provider's flagship (the "most capable" label, see above); balanced the newest `sol`; cheap the
-  newest `luna`. A free account (`codex:personal`) never takes top.
+  newest `luna`.
 - **agy**: `neon` (top), `hydrogen` (balanced), `carbon` (cheap): the newest generation that has the name.
 - **agy-claude**: the newest Opus (top), the newest Sonnet (balanced and cheap, until agy lists a Haiku).
 
 A tier a target lacks takes the nearest lower tier's model (else the nearest higher). A model the account refuses falls
 through to the tiers below it (an audit that cannot have the top model runs the balanced one, and says which in the run's
-status). The shared `claude:personal2` and `codex:personal2` are capped at balanced and medium. A work account behind pace on its
+status). The other person's `claude:personal2`, `codex:personal2` and `agy-claude:personal2` are capped
+at balanced (the first two at medium effort too). `codex:personal` runs reviews, not only audits, on its flagship while its
+week is not ahead of even spend. A work account behind pace on its
 budget runs at medium effort at most, whatever `--effort` says. Otherwise `--effort` overrides the effort (undocumented); the
 caller's environment does not.
 
@@ -73,9 +75,11 @@ A failed model falls through to the next candidate; the last error is what `FAIL
   `claude-opus-5-5-{low,medium,high}`, `claude-sonnet-5-5-{low,medium,high}`, and `gemini-pro-orchestrator*` agents.
 - Pass either a suffixed id alone, or the base name plus `--effort` (the default does the latter). A suffixed id plus
   `--effort` errors.
-- `claude-*` through agy (the `agy-claude:personal` target) spends agy's Claude/GPT pools, not your Claude
+- `claude-*` through agy (the `agy-claude:personal` and `agy-claude:personal2` targets) spends agy's Claude/GPT pools, not your Claude
   subscription: it is a panel's Claude slot. It is still the same family as a Claude orchestrator, so its errors
-  correlate with yours; panels fill Gemini and GPT slots first for a Claude caller.
+  correlate with yours; panels fill Gemini and GPT slots first for a Claude caller. Both rank after native accounts
+  (your own surging one aside). `agy-claude:personal2` is capped at balanced and takes one run at a time together with
+  `agy:personal2`, which has the same login.
 - `personal2` keeps its login in `~/.gemini-per2` (the null DBUS address disables the shared keyring; on macOS, where the
   keyring is one Keychain item for every dir, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps the token in that dir); `delegate
   budget` says when either account is logged out.
@@ -89,7 +93,9 @@ A failed model falls through to the next candidate; the last error is what `FAIL
 
 ## codex
 
-- Personal (`~/.codex-personal`, free account) offers `gpt-6-luna`, `gpt-5.6-terra`, `gpt-5.6-luna`. All cheap tier.
+- Personal (`~/.codex-personal`) was a free account offering only cheap-tier models; since 2026-12-30 it is ChatGPT
+  Pro, which has a weekly limit and no 5h or 1d window.
+  Its model list is read like any other, so a kind gets what the plan offers.
 - Work (`~/.codex`) lists eleven: Codex puts `gpt-6.2-sol` ("fast, go-to") first and describes `gpt-6.2-astra` as its
   most capable, which delegate runs first (2026-12-04). On 2026-10-27 the project refused all but `gpt-5.6-luna`; on
   2026-12-02 `gpt-6.2-sol` answered, so access changes: models.py retries refused models weekly.
