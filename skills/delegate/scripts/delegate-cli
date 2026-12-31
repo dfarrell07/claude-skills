@@ -460,8 +460,8 @@ def proc_start(pid):
 def pending(target):
     """Start times of the runs just announced on another person's account whose supervisor has not taken a slot yet (a second
     or so, or as long as the snapshot takes): without them a second `run` in that moment names the account too, and fails. One
-    pick lock holds from a choice to its plan.json, so every later choice sees it. Counted only while the process that will
-    take the slot is alive: `run` itself (`by`), then its supervisor, for a minute at most."""
+    pick lock holds from a choice to its plan.json or attempt file, so every later choice sees it. Counted only while
+    the process that will take the slot is alive: `run` itself (`by`), then its supervisor, for a minute at most."""
     stamp, found = time.time(), []
     try:
         names = [n for n in os.listdir(RUNS) if n >= f"{datetime.fromtimestamp(stamp - PENDING_MAX, timezone.utc):%Y%m%dT%H%M%S}"]
@@ -475,14 +475,23 @@ def pending(target):
             with open(f"{d}/plan.json") as f:
                 plan, written = json.load(f), os.fstat(f.fileno()).st_mtime
             first = plan["targets"][:1] if plan.get("chain") else plan["targets"]  # a later step takes its slot in its turn
-            if not any(t in b.TARGETS and b.login_of(t) == b.login_of(target) and not any(os.path.exists(f"{d}/{i}.{x}") for x in ("slot", "status"))
-                       for i, t in enumerate(first, 1)):
-                continue
-            if (plan.get("pid") or not plan.get("by")) and stamp - written >= 60:
-                continue
-            if not alive(d):
-                continue
-            found.append(float(plan["started"]))
+            for i, t in enumerate(first, 1):
+                if any(os.path.exists(f"{d}/{i}.{x}") for x in ("slot", "status")):
+                    continue
+                try:
+                    with open(f"{d}/attempt-{i}.json") as f:
+                        attempt = json.load(f)
+                    t, started = attempt["target"], float(attempt["started"])
+                    announced = started
+                except FileNotFoundError:
+                    started, announced = float(plan["started"]), written
+                if t not in b.TARGETS or b.login_of(t) != b.login_of(target):
+                    continue
+                if (plan.get("pid") or not plan.get("by")) and stamp - announced >= 60:
+                    continue
+                if alive(d):
+                    found.append(started)
+                break
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
             continue
     return found
@@ -2476,6 +2485,8 @@ def run_retrying(rundir, i, target, plan):
                **({"lapse_only": False} if spill else {})}  # the lapse rule was for the named account
         # The plan names only the first account. Reserve the retry before releasing the pick lock.
         try:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(f"{rundir}/{i}.slot")
             write_json(f"{rundir}/attempt-{i}.json", {"target": more[0], "started": time.time()})
         except OSError:
             if plan.get("kind") == "audit" or more[0] in b.WORK_TARGETS:

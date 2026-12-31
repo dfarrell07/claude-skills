@@ -3268,6 +3268,36 @@ class Leases(unittest.TestCase):
         self.assertEqual(cli.slot_file(c, 0), cli.slot_file(a, 0))
         self.assertNotEqual(cli.slot_file("agy:personal", 0), cli.slot_file(a, 0))
 
+    def test_a_retry_holds_both_names_of_a_shared_login_until_release(self):
+        first, retry, alias = "claude:personal2", "agy:personal2", "agy-claude:personal2"
+        d = f"{cli.RUNS}/retry"
+        os.makedirs(d)
+        plan = {"targets": [first], "started": time.time() - 120, "pid": os.getpid(),
+                "group": "open", "keep_model": False, "repick": {"exclude_agy": False}}
+        cli.write_json(f"{d}/plan.json", plan)
+        os.utime(f"{d}/plan.json", (plan["started"], plan["started"]))
+
+        def run(rundir, i, target, prompt, plan):
+            if target == first:
+                open(f"{d}/1.slot", "w").close()
+                return {"target": first, "ok": False, "line": f"FAIL {first}: busy with another delegated run"}
+            for t in (retry, alias):
+                self.assertEqual(self.lease("acquire", t, "--ttl", "5")[0], 1)
+            with open(f"{d}/attempt-1.json") as f:
+                self.assertEqual(cli.pending(alias), [json.load(f)["started"]])
+            self.assertEqual(cli.holding(first), 0)
+            with unittest.mock.patch.object(cli, "slot_held", lambda t, k=0: k == 0):
+                open(f"{d}/1.slot", "w").close()
+                self.assertEqual(cli.holding(alias), 1)
+            self.assertEqual(cli.holding(retry), 0)
+            return {"target": retry, "ok": True}
+
+        with unittest.mock.patch.object(cli, "alive", return_value=True), \
+                unittest.mock.patch.object(cli, "pick_for_run", return_value=([retry], [])), \
+                unittest.mock.patch.object(cli, "own_instead", return_value=None), \
+                unittest.mock.patch.object(cli, "run_one", run):
+            self.assertTrue(cli.run_retrying(d, 1, first, plan)["ok"])
+
     def test_a_run_that_takes_its_slot_after_the_check_wins_and_the_lease_gives_way(self):
         t = "claude:personal2"
         with unittest.mock.patch.object(cli, "held_slots", return_value=0), \
