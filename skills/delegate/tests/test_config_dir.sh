@@ -172,7 +172,7 @@ mkdir -p "$tmp/repo" && git -C "$tmp/repo" init -q && echo x >"$tmp/repo/f" && g
 printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "$*" >"$STUB_LOG.args"\n' >"$tmp/bin/codex"
 : >"$STUB_LOG.args"; mkdir -p "$tmp/home/.codex-personal2"
 DELEGATE_SHARED_OK=1 bash "$root/skills/delegate/scripts/delegate.sh" codex:personal2 "$tmp/prompt" "$tmp/out-shared" >/dev/null 2>"$tmp/err-shared" || true
-if [[ $(cat "$STUB_LOG.args") == *"-c agents.enabled=false --disable multi_agent --disable multi_agent_v2"* ]]; then echo "ok   a shared Codex run starts no subagents"
+if [[ $(cat "$STUB_LOG.args") == *"-c agents.enabled=false --disable multi_agent --disable multi_agent_v2"* && $(cat "$STUB_LOG.args") == *"--ignore-user-config --ignore-rules"* ]]; then echo "ok   a shared Codex run starts no subagents"
 else echo "FAIL shared codex agents: $(head -c 600 "$STUB_LOG.args" "$tmp/err-shared")"; fail=1; fi
 # Another person's account gets one model try (each would get the whole spend cap), no subagents and the set kill grace.
 printf '#!/usr/bin/env bash\necho x >>"$STUB_LOG.calls"\nexit 1\n' >"$tmp/bin/claude"
