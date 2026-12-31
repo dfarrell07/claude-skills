@@ -2101,5 +2101,66 @@ class LimitHit(unittest.TestCase):
         self.assertEqual(list(b.load_hits()), ["agy-claude:personal"])
 
 
+class SharedTarget(unittest.TestCase):
+    """Another person's account: the tick follows the line delegate routes by, the last 36 hours included."""
+
+    def line(self, hours_left):
+        return b.aim_line(week(50, hours_left * H), NOW, True)
+
+    def test_the_share_line_then_straight_to_all_of_it_in_the_lapse(self):
+        lapse = b.SHARED_LAPSE_HOURS
+        start = 90 * (1 - lapse / 168)
+        self.assertAlmostEqual(self.line(95), 90 * (73 / 168))  # not the even spend, 43
+        self.assertAlmostEqual(self.line(lapse), start)
+        self.assertAlmostEqual(self.line(lapse - 0.001), start, places=1)  # no jump where the caps lift
+        self.assertAlmostEqual(self.line(lapse / 2), (start + 100) / 2)
+        self.assertAlmostEqual(self.line(0), 100)
+        self.assertAlmostEqual(b.aim_line(week(50, 95 * H), NOW), 100 * 73 / 168)  # your own stays even
+
+    def test_no_lapse_leaves_the_share_line(self):
+        with unittest.mock.patch.object(b, "SHARED_LAPSE_HOURS", 0):
+            self.assertAlmostEqual(self.line(1), 90 * 167 / 168)
+
+    def test_pacing_and_plan_use_it(self):
+        w = week(60, 95 * H)  # 40 used: on the share line's 39, under the even 43
+        pace = b.pacing(w, [w], NOW, 8, other=True)
+        self.assertEqual((pace["word"], round(pace["target_used"])), ("on pace", 39))
+        self.assertEqual(b.plan(w, NOW, True)["line"], 39)
+        w.left = 84
+        self.assertEqual(b.pacing(w, [w], NOW, 8, other=True)["word"], "underused")
+
+    def test_capacity_is_what_the_caps_let_delegate_spend(self):
+        w = week(90, 60 * H)
+        pools = [five(100, 5 * H), w]
+        self.assertEqual(b.pacing(w, pools, NOW, 8)["lost"], 0)  # your own windows could still take it all
+        pace = b.pacing(w, pools, NOW, 8, other=True)
+        self.assertEqual(pace["word"], "will lapse")
+        self.assertAlmostEqual(pace["lost"], 90 - (5 * 8 * .6 + 8 * 8 * .95))
+
+    def test_a_widget_summary_per_account_and_together(self):
+        pools = [five(87, 2 * H), week(84, 95 * H)]
+        paces = [b.pacing(p, pools, NOW, 8, other=True) for p in pools]
+        got = b.summary(pools, paces, "spare", "", 0, NOW)
+        self.assertEqual((got["state"], got["left"], got["level"], got["blocked"], got["stale"]),
+                         ("ok", 0.84, "warn", False, False))
+        self.assertAlmostEqual(got["target"], paces[1]["marker_left"] / 100)
+        self.assertEqual([r["binds"] for r in got["resets"]], [False, True])
+        spent = [week(0, 24 * H)]
+        epaces = [b.pacing(spent[0], spent, NOW, 8)]
+        total = b.total_of([(pools, paces), (spent, epaces), ("unread: x", []), ([five(50, H)], [None])])
+        self.assertAlmostEqual(total["left"], 0.42)  # a spent one counts, one with no long window does not
+        self.assertAlmostEqual(total["target"], (got["target"] + 24 / 168) / 2)
+        self.assertIsNone(b.total_of([]))
+        self.assertEqual(b.summary("unread: x", [], "stale", "", None, NOW)["state"], "unknown")
+
+    def test_a_spent_window_or_the_named_limit_binds(self):
+        pools = [five(0, 4 * H), week(58, 95 * H)]
+        got = b.summary(pools, [None, b.pacing(pools[1], pools, NOW, 8)], "blocked", "", 7201, NOW)
+        self.assertEqual((got["blocked"], got["stale"], [r["binds"] for r in got["resets"]]), (True, True, [True, False]))
+        pools = [five(30, 2 * H), week(39, 95 * H)]
+        got = b.summary(pools, [None, None], "blocked", "shared: week 61% used", 0, NOW)
+        self.assertEqual([r["binds"] for r in got["resets"]], [False, True])
+
+
 if __name__ == "__main__":
     unittest.main()

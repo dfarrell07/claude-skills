@@ -231,9 +231,42 @@ def week_x(w, now):
     return min(max(1 - (w.reset - now) / w.window, 0), 1)
 
 
+def another_persons(target):
+    """An account that is another person's: owner first, and paced on their share line."""
+    t = TARGETS.get(target)
+    return bool(t and (t.shared or t.other))
+
+
 def total_line(x, top=100.0):
     """Percent of a window's quota to have used by fraction x of it: even, whatever the window."""
     return top * x
+
+
+def aim_line(p, now, other=False):
+    """Percent of a long window to have used by now. Your own account: an even spend. Another person's: the share line
+    delegate routes by, then, from SHARED_LAPSE_HOURS before the reset (when its caps lift), straight on to all of it."""
+    x = week_x(p, now)
+    if not other:
+        return total_line(x)
+    lapse = min(timedelta(hours=SHARED_LAPSE_HOURS), p.window)
+    left = max(p.reset - now, timedelta(0))
+    if left >= lapse:  # also when there is no lapse (0 hours)
+        return total_line(x, SHARED_TOP)
+    start = total_line(1 - lapse / p.window, SHARED_TOP)
+    return start + (100 - start) * (1 - left / lapse)
+
+
+def shared_capacity(p, short, now, k):
+    """The most another person's week can still take under shared_assess's caps, rounded up (so a loss stays certain):
+    each short window up to SHARED_5H_SPARE_USED, and no higher than the week's own cap, then nearly all of each in the
+    lapse. A declared usage reset opens the lapse early; this does not count it."""
+    size = short.window if short else H5
+    left = p.reset - now
+    lapse = min(timedelta(hours=SHARED_LAPSE_HOURS), p.window, left)
+    cap = min(max(total_line(1 - min(timedelta(hours=SHARED_LAPSE_HOURS), p.window) / p.window, SHARED_TOP) + SHARED_MARGIN,
+                  SHARED_BASE), SHARED_TOP)
+    before = min(k * SHARED_5H_SPARE_USED / 100 * math.ceil((left - lapse) / size), max(cap - (100 - p.left), 0))
+    return before + k * (100 - SHARED_LAPSE_KEEP_5H) / 100 * math.ceil(lapse / size)
 
 
 def pace(p, now):
@@ -248,14 +281,14 @@ PLAN_BAND = knob("PLAN_BAND", 5, 0, 50,
     "points either side of the pacing line that still count as on it")  # points either side of the line still count as on it
 
 
-def plan(p, now):
-    """Where a weekly window stands against the even line, or None for any other pool: {state, used, line,
+def plan(p, now, other=False):
+    """Where a weekly window stands against its target line (aim_line), or None for any other pool: {state, used, line,
     per_day}. State: "unstarted", "on" (within PLAN_BAND points of the line), "ahead" (spent more than the line) or
     "behind" (spare that lapses unless used); per_day is the percent of the week to use daily to finish it at the reset."""
     if p.window != WEEK or p.model or p.reset is None:
         return None
     p = fresh(p, now)
-    used, line = 100 - p.left, total_line(week_x(p, now))
+    used, line = 100 - p.left, aim_line(p, now, other)
     days = max((p.reset - now).total_seconds() / 86400, 1)  # in the last day: all that is left, today
     state = ("unstarted" if unstarted(p, now) else "ahead" if used > line + PLAN_BAND
              else "behind" if used < line - PLAN_BAND else "on")
@@ -375,16 +408,16 @@ def spending_limit(p, pools, now, certain=False):
 
 PACING_LEGEND = {
     "marker": "target pace",
-    "levels": [["good", "on pace"], ["warn", "behind"], ["low", "ahead"], ["bad", "will lapse"], ["blocked", "blocked"]],
+    "levels": [["good", "on pace"], ["warn", "underused"], ["low", "overused"], ["bad", "will lapse"], ["blocked", "blocked"]],
 }
 
 
-def pacing(pool, pools, now, k, weekly_only=False):
+def pacing(pool, pools, now, k, weekly_only=False, other=False):
     """Display pace for a long account limit. Only learned capacity or an exhausted limit can prove small losses."""
     if pool.model or pool.reset is None or pool.left is None or is_short(pool, pools):
         return None
     p = fresh(pool, now)
-    used, even = 100 - p.left, total_line(week_x(p, now))
+    used, even = 100 - p.left, aim_line(p, now, other)
     must = 2 * even - 100
     lost, estimated = 0, False
     short = next((fresh(q, now) for q in pools if not q.model and same_scope(p, q) and is_short(q, pools)), None)
@@ -394,8 +427,10 @@ def pacing(pool, pools, now, k, weekly_only=False):
             k, estimated = resets.RESET_WINDOW_WEEK, True
         if k is not None:
             most, comfortable = capacity(short, p, now, k)
+            if other:  # the share line is the plan: only what the caps cannot make up later raises it
+                most = min(most, shared_capacity(p, short, now, k))
             lost = max(0, p.left - most)
-            must = 100 - SURGE_AT * comfortable
+            must = 100 - most if other else 100 - SURGE_AT * comfortable
     if spend_blocked(p, pools, now, certain=True):
         lost, estimated = p.left, False
     aim = min(max(even, must, 0), 100)
@@ -409,11 +444,11 @@ def pacing(pool, pools, now, k, weekly_only=False):
         state, level, word = "lapsing", "bad", "will lapse"
         detail = f"{lost:.0f}% can no longer be used before the reset"
     elif used < aim - PLAN_BAND or used < must:
-        state, level, word = "behind", "warn", "behind"
+        state, level, word = "behind", "warn", "underused"
         if used < must:
             detail = "catch up"
     elif used > even + PLAN_BAND:
-        state, level, word = "ahead", "low", "ahead"
+        state, level, word = "ahead", "low", "overused"
     else:
         state, level, word = "on", "good", "on pace"
     return dict(state=state, level=level, word=word, detail=detail, used=used, target_used=aim,
@@ -512,6 +547,51 @@ class Why(str):
         self = super().__new__(cls, text)
         self.lapse = lapse
         return self
+
+
+STALE_AFTER = 7200  # seconds: an older reading is marked old
+
+
+def summary(pools, paces, verdict, why, age, now):
+    """What a widget draws for one account. left and target are the longest window's, level the account's; resets are
+    the shortest window's, the longest's and the one that holds the account up (or will first), marked as binding."""
+    pairs = [(p, e) for p, e in zip([] if isinstance(pools, str) else pools, paces) if p.model is None]
+    live = sorted(((p, e) for p, e in pairs if p.left is not None and p.reset and p.reset > now),
+                  key=lambda pe: pe[0].window)
+    out = dict(state="unknown", left=None, target=None, level=None, blocked=False,
+               stale=(age or 0) > STALE_AFTER, resets=[])
+    if not live:
+        return out
+    long, pace = live[-1]
+    empty = [p for p, _ in live if p.left <= 0]
+    # every spent window holds it up until the last of them is back; else the one the reason names, or the lowest
+    why = str(why) if verdict == "blocked" else ""
+    named = [p for p, _ in live if p.name and p.name in why]
+    binds = (max(empty, key=lambda p: p.reset) if empty else min(named, key=lambda p: why.index(p.name)) if named
+             else min((p for p, _ in live), key=lambda p: p.left))
+    account = account_pacing(pairs)
+    level = (account or pace or {}).get("level")
+    marker = (pace or {}).get("marker_left")
+    out.update(state="ok", left=long.left / 100, target=None if marker is None else marker / 100, level=level,
+               blocked=long.left > 0 and (level == "blocked" or bool(empty) or verdict == "blocked"),
+               resets=[{"at": p.reset.timestamp(), "binds": p is binds}
+                       for p, _ in live if p is live[0][0] or p is long or p is binds])
+    return out
+
+
+def total_of(pools_and_paces):
+    """All subscriptions together: the mean of the longest windows that have a target, each counting the same, for their
+    sizes are not known. A spent one still has its target: what its line would leave."""
+    found = []
+    for pools, paces in pools_and_paces:
+        long = [(p, e) for p, e in zip([] if isinstance(pools, str) else pools, paces) if p.model is None and e]
+        if long:
+            p, e = max(long, key=lambda pe: pe[0].window)
+            found.append((p.left / 100, (100 - e["target_used"]) / 100))
+    if not found:
+        return None
+    left, target = (sum(part) / len(found) for part in zip(*found))
+    return {"left": left, "target": target}
 
 
 def lapse_of(why):

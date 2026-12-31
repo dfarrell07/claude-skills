@@ -225,14 +225,14 @@ def bar(used, target, n=BAR):
     return "".join(cells)
 
 
-def judge(p, now, b, short, pools=None, k=None, weekly_only=False):
+def judge(p, now, b, short, pools=None, k=None, weekly_only=False, other=False):
     """Use the long pool's pace when available. Short and model windows still show their even line."""
     p = b.fresh(p, now)
     used = 100 - p.left if p.left is not None else None
     out = {"name": window_name(p, b), "pool": p, "used": used, "target": None, "state": "unknown"}
     if p.reset is None or used is None:
         return out
-    pace = None if short else b.pacing(p, pools or [p], now, k, weekly_only)
+    pace = None if short else b.pacing(p, pools or [p], now, k, weekly_only, other)
     x = b.week_x(p, now)
     if pace:
         out.update(pacing=pace, target=pace["target_used"], state=pace["state"])
@@ -263,9 +263,9 @@ def status_of(j):
         pace = j["pacing"]
         return pace["word"], PACE_COLORS[pace["level"]]
     if j["state"] == "ahead":
-        return f"{min(j['delta'], 99):+.0f} ahead", CYAN
+        return f"{min(j['delta'], 99):+.0f} over", CYAN
     if j["state"] in ("behind", "idle"):
-        return f"{min(-j['delta'], 99):.0f} behind", DIM
+        return f"{min(-j['delta'], 99):.0f} under", DIM
     return {"on": ("on pace", GREEN), "empty": ("used up", CYAN),
             "unstarted": ("not started", DIM), "unknown": ("?", DIM)}[j["state"]]
 
@@ -273,7 +273,8 @@ def status_of(j):
 def judge_account(x, b, now, k=None, facts=None):
     pools = x["pools"]
     weekly = weekly_only(facts, now)
-    return [judge(p, now, b, b.is_short(p, [q for q in pools if q.model == p.model]), pools, k, weekly)
+    return [judge(p, now, b, b.is_short(p, [q for q in pools if q.model == p.model]), pools, k, weekly,
+                  b.another_persons(x["target"]))
             for p in sorted(pools, key=lambda p: (p.window, p.model or ""))]
 
 
@@ -546,9 +547,9 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ba
            "unknown": "? = usage or reset time unknown",
            "used up": "used up = empty until the reset",
            "on": "on pace = near the target pace",
-           "behind": "behind = below the target pace",
-           "ahead": "ahead = faster than an even spend, so the account may run down early",
-           "idle": "N behind on a 5-hour or 1-day window = it refills on its own and room left unused is lost then; it matters when the week is also behind",
+           "behind": "underused = less used than the target pace asks",
+           "ahead": "overused = more used than the target pace, so the account may run down early",
+           "idle": "N under on a 5-hour or 1-day window = it refills on its own and room left unused is lost then; it matters when the week is also underused",
            "empty": "blocked = empty until the reset",
            "unstarted": "not started = the window opens at its first use, so no target yet"}
     seen = {"used up" if j["state"] == "empty" and "pacing" not in j else j["state"]
