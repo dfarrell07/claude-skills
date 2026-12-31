@@ -1314,9 +1314,9 @@ class Scenes(World):
                     with open(f"{cli.RUNS}/{name}/plan.json") as f:
                         plans.append((f"{cli.RUNS}/{name}", json.load(f)))
 
-                def ok(t, now):  # both read the account at the same time
+                def ok(t, now, **kwargs):  # both read the account at the same time
                     met.wait(10)
-                    got = real(t, now)
+                    got = real(t, now, **kwargs)
                     met.wait(10)
                     return got
                 self.collected = []
@@ -1327,6 +1327,7 @@ class Scenes(World):
                     for th in ths:
                         th.join()
                 self.collected = None
+                self.assertEqual(len(res), 2)
                 self.assertEqual([x["line"] for x in res.values() if not x["ok"]], [], left)
         self.assertTrue(both)
 

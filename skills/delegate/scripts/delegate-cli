@@ -464,7 +464,7 @@ def pending(target):
     the process that will take the slot is alive: `run` itself (`by`), then its supervisor, for a minute at most."""
     stamp, found = time.time(), []
     try:
-        names = [n for n in os.listdir(RUNS) if n >= f"{datetime.fromtimestamp(stamp - PENDING_MAX, timezone.utc):%Y%m%dT%H%M%S}"]
+        names = os.listdir(RUNS)  # a long first attempt can have a freshly announced retry
     except OSError:
         return found
     for name in names:
@@ -485,7 +485,7 @@ def pending(target):
                     announced = started
                 except FileNotFoundError:
                     started, announced = float(plan["started"]), written
-                if t not in b.TARGETS or b.login_of(t) != b.login_of(target):
+                if stamp - started >= PENDING_MAX or t not in b.TARGETS or b.login_of(t) != b.login_of(target):
                     continue
                 if (plan.get("pid") or not plan.get("by")) and stamp - announced >= 60:
                     continue
@@ -2479,17 +2479,18 @@ def run_retrying(rundir, i, target, plan):
             stand_in = NO_STAND_IN if any(plan.get(k) for k in ("web_off", "guard", "confine")) else builtin_fallback()
             return {**res, "hint": "no other usable target" + (f": {stand_in}" if plan["group"] == "open"
                                                               else f" for {plan['group']} content")}
-        if STOPPING.is_set():
+        other = b.TARGETS[more[0]].other
+        if STOPPING.is_set() or (lock is None and other):
             return res
         nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind,
                **({"lapse_only": False} if spill else {})}  # the lapse rule was for the named account
         # The plan names only the first account. Reserve the retry before releasing the pick lock.
         try:
+            write_json(f"{rundir}/attempt-{i}.json", {"target": more[0], "started": time.time()})
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(f"{rundir}/{i}.slot")
-            write_json(f"{rundir}/attempt-{i}.json", {"target": more[0], "started": time.time()})
         except OSError:
-            if plan.get("kind") == "audit" or more[0] in b.WORK_TARGETS:
+            if plan.get("kind") == "audit" or more[0] in b.WORK_TARGETS or other:
                 return res
     finally:
         if lock:
