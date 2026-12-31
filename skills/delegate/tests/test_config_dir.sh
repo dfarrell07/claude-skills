@@ -169,6 +169,11 @@ rc=0; err=$(DELEGATE_TIMEOUT=0 bash "$root/skills/delegate/scripts/delegate.sh" 
 if [[ $rc == 2 && $err == *"bad DELEGATE_TIMEOUT"* ]]; then echo "ok   timeout 0 refused"; else echo "FAIL timeout 0: rc=$rc $err"; fail=1; fi
 mkdir -p "$tmp/repo" && git -C "$tmp/repo" init -q && echo x >"$tmp/repo/f" && git -C "$tmp/repo" add f &&
   git -C "$tmp/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm i
+printf '#!/bin/sh\n[ "$1" = debug ] && exit 1\necho "$*" >"$STUB_LOG.args"\n' >"$tmp/bin/codex"
+: >"$STUB_LOG.args"; mkdir -p "$tmp/home/.codex-personal2"
+DELEGATE_SHARED_OK=1 bash "$root/skills/delegate/scripts/delegate.sh" codex:personal2 "$tmp/prompt" "$tmp/out-shared" >/dev/null 2>"$tmp/err-shared" || true
+if [[ $(cat "$STUB_LOG.args") == *"-c agents.enabled=false"* ]]; then echo "ok   a shared Codex run starts no subagents"
+else echo "FAIL shared codex agents: $(head -c 600 "$STUB_LOG.args" "$tmp/err-shared")"; fail=1; fi
 # Another person's account gets one model try (each would get the whole spend cap), no subagents and the set kill grace.
 printf '#!/usr/bin/env bash\necho x >>"$STUB_LOG.calls"\nexit 1\n' >"$tmp/bin/claude"
 : >"$STUB_LOG.calls"
@@ -182,7 +187,10 @@ printf '#!/usr/bin/env bash\necho "$*" >"$STUB_LOG.args"\necho ok\n' >"$tmp/bin/
 # (without a sandbox the run gets the read-only --tools list, which has none either)
 args=$(cat "$STUB_LOG.args")
 if [[ $args == *"--disallowedTools Bash(git push:*) Agent Workflow"* || $args == *"--tools Read,Grep,Glob,Bash,WebFetch,WebSearch "* ]]
-then echo "ok   a shared snapshot run starts no subagents"; else echo "FAIL shared agents: $(head -c 600 "$STUB_LOG.args")"; fail=1; fi
+then
+  if [[ $args == *--disallowedTools* ]]; then echo "ok   a shared snapshot run starts no subagents"
+  else echo "skip a shared snapshot run starts no subagents (no Claude sandbox here)"; fi
+else echo "FAIL shared agents: $(head -c 600 "$STUB_LOG.args")"; fail=1; fi
 printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 20 & wait\nsleep 20\n' >"$tmp/bin/claude"
 t0=$SECONDS
 DELEGATE_SHARED_OK=1 DELEGATE_TIMEOUT=1 DELEGATE_KILL_GRACE=15 DELEGATE_LIMIT_KILL_GRACE=1 \

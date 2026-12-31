@@ -380,6 +380,8 @@ $prompt"
     # rules (an allow rule runs its command outside the sandbox).
     [[ $web != off ]] || opts+=(-c 'web_search="disabled"' -c sandbox_workspace_write.network_access=false)
     [[ -z $fenced ]] || opts+=(--ignore-user-config --ignore-rules)
+    # A shared run starts no subagents: no run slot or cap of their own, and they may pick a costlier model.
+    [[ -z $shared ]] || opts+=(-c agents.enabled=false)
     # Writes stay inside the working directory (Codex's own sandbox): a throwaway snapshot lets git, builds and tests
     # write there; an in-place run is read-only unless --write.
     # A confined run has a permission profile instead (below): `--sandbox` would replace it.
