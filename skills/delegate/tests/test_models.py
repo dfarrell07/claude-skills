@@ -203,7 +203,8 @@ class Memory(Base):
 
 TODAY_CODEX_WORK = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra",
                     "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"]
-TODAY_CODEX_PERSONAL = ["gpt-6-luna", "gpt-5.6-luna"]
+TODAY_CODEX_PERSONAL = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra",
+                        "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"]  # ChatGPT Pro
 AGY_CLAUDE_TEXT = "claude-opus-5-5-low\tx\nclaude-opus-5-5-high\tx\nclaude-sonnet-5-5-low\tx\n"
 
 
@@ -217,13 +218,50 @@ class Kinds(Base):
         m.codex_list = lambda account: list(self.lists[account])
         self.saved_claude_list = m.agy_claude_list
         m.agy_claude_list = lambda: m.agy_claude_ids(AGY_CLAUDE_TEXT)
+        self.saved_held = m.budget.own_long_pool  # the real one reads this machine's quota cache
+        m.budget.own_long_pool = lambda target, now: None
 
     def tearDown(self):
+        m.budget.own_long_pool = self.saved_held
         m.agy_claude_list = self.saved_claude_list
         super().tearDown()
 
     def models(self, target, kind, now=T):
         return m.tier_chain(target, m.KINDS[kind][0], (), now)
+
+    def test_a_strong_account_ahead_of_its_week_keeps_reviews_off_the_flagship(self):
+        m.budget.own_long_pool = lambda target, now: object()
+        self.assertEqual(self.models("codex:personal", "review")[0], "gpt-6.2-sol")
+        self.assertEqual(self.models("codex:personal", "audit")[0], "gpt-6.3-astra", "an audit still gets it")
+
+    def test_a_held_review_with_only_the_flagship_has_no_model(self):
+        m.budget.own_long_pool = lambda target, now: object()
+        self.lists["personal"] = ["gpt-6.3-astra"]
+        self.assertEqual(m.tier_chain("codex:personal", "balanced", ["gpt-6.2-sol"], T), [])
+        self.assertIsNone(dict(m.matrix(["codex:personal"], T))["codex:personal"]["review"][0])
+
+    def test_a_held_review_filters_the_static_list_too(self):
+        m.budget.own_long_pool = lambda target, now: object()
+        self.lists["personal"] = []
+        self.assertEqual(m.tier_chain("codex:personal", "balanced", ["gpt-6.3-astra", "gpt-6.2-sol"], T), ["gpt-6.2-sol"])
+
+    @unittest.skipUnless(shutil.which("timeout") or shutil.which("gtimeout"), "delegate.sh needs timeout")
+    def test_an_empty_held_review_chain_does_not_restart_with_static_models(self):
+        cache = f"{self.tmp}/.cache/delegate"
+        os.makedirs(cache)
+        now = time.time()
+        with open(f"{cache}/models.json", "w") as f:
+            json.dump({"lists": {"codex:personal": {"rank": m.RANK, "at": now, "models": ["gpt-6.3-astra"]}}}, f)
+        with open(f"{cache}/readings.json", "w") as f:
+            pool = {"name": "week", "left": 1, "window": 7 * DAY, "reset": now + 6 * DAY, "model": None}
+            json.dump({"codex:personal": {"at": now, "pools": [pool]}}, f)
+        with open(f"{self.tmp}/codex", "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(f"{self.tmp}/codex", 0o700)
+        run = subprocess.run(["bash", f"{SCRIPTS}/delegate.sh", "codex:personal", __file__, f"{self.tmp}/out"],
+                             env={"HOME": self.tmp, "PATH": f"{self.tmp}:{os.environ['PATH']}", "DELEGATE_TIER": "balanced"},
+                             capture_output=True, text=True, timeout=10)
+        self.assertIn("no lower model", run.stderr)
 
     def test_the_kinds_name_a_tier_and_an_effort(self):
         self.assertEqual({k: v[:2] for k, v in m.KINDS.items()},
@@ -234,9 +272,10 @@ class Kinds(Base):
             "claude:personal": ("haiku", "sonnet", "opus"),
             "claude:work": ("haiku", "sonnet", "opus"),
             "codex:work": ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"),
-            "codex:personal": ("gpt-6-luna", "gpt-6-luna", "gpt-6-luna"),  # a free account never takes the top
+            "codex:personal": ("gpt-6-luna", "gpt-6.3-astra", "gpt-6.3-astra"),  # reviews on the flagship too
             "agy:personal": ("gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"),
             "agy-claude:personal": ("claude-sonnet-5-5", "claude-sonnet-5-5", "claude-opus-5-5"),
+            "agy-claude:personal2": ("claude-sonnet-5-5",) * 3,  # another person's: balanced at most
             "claude:personal2": ("haiku", "sonnet", "sonnet"),  # shared: balanced at most
             "codex:personal2": ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-sol"),  # shared: balanced at most
         }
@@ -246,11 +285,14 @@ class Kinds(Base):
                          {"lookup": ("gpt-6-luna", "low"), "review": ("gpt-6.2-sol", "medium"),
                           "audit": ("gpt-6.3-astra", "high")})
 
+    def test_a_refused_flagship_leaves_the_balanced_model_next_for_a_strong_review(self):
+        self.assertEqual(self.models("codex:personal", "review")[:2], ["gpt-6.3-astra", "gpt-6.2-sol"])
+
     def test_a_lapsing_shared_week_lifts_the_cap_only_with_the_flag(self):
         self.assertEqual(self.models("claude:personal2", "audit")[0], "sonnet")
         with mock.patch.dict(os.environ, {"DELEGATE_SHARED_LAPSE": "1"}):
             self.assertEqual(self.models("claude:personal2", "audit")[0], "opus")
-            self.assertEqual(self.models("codex:personal", "audit")[0], "gpt-6-luna")  # nothing else is lifted
+            self.assertEqual(self.models("agy-claude:personal2", "audit")[0], "claude-sonnet-5-5")  # nothing else is lifted
         with mock.patch.dict(os.environ, {"DELEGATE_SHARED_LAPSE": "0"}):
             self.assertEqual(self.models("claude:personal2", "audit")[0], "sonnet")
 

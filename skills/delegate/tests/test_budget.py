@@ -886,6 +886,79 @@ class Probes(unittest.TestCase):
         self.assertEqual([(p.name, p.left) for p in got], [("30d", 0.0)])
         self.assertTrue(b.codex("personal2", NOW).startswith("not set up"))
 
+    def test_an_error_keeps_status_and_code_and_nothing_of_a_response_body(self):
+        for text in ("fetch failed: 401 Unauthorized; body={\"message\": \"SECRET\", \"code\": \"token_expired\"}",
+                     "fetch failed: GET https://x/" + "u" * 90 + " 599: SECRET",
+                     "fetch failed: 401 Unauthorized at https://x/cb?code=SECRET; body={}"):
+            got = b.short_error(text)
+            self.assertNotIn("SECRET", got)
+            self.assertRegex(got, "^fetch failed: [45][0-9][0-9]")
+
+    def test_the_error_code_is_read_only_after_the_status(self):
+        got = b.short_error("GET https://x/cb?code=oauth_secret failed: 401 Unauthorized; body={}")
+        self.assertNotIn("oauth_secret", got)
+        got = b.short_error('failed: 403 Forbidden; body={"message":"bad code from upstream","code":"account_suspended"}')
+        self.assertTrue(got.endswith("(account_suspended)"), got)
+        self.assertIsInstance(b.parse_codex({"error": {"message": None}}), str)
+
+    def test_authorization_codes_are_never_error_codes(self):
+        for text in ("GET /callback?code=oauth_secret 401 Unauthorized",
+                     "GET https://x/cb?code=oauth_secret failed: 401 Unauthorized",
+                     "fetch failed: 401 Unauthorized at https://x/cb?code=oauth_secret",
+                     'fetch failed: 401 Unauthorized; body={"message":"wrong code=oauth_secret"}',
+                     'fetch failed: 401 Unauthorized; body={"message":"https://x/cb?code=oauth_secret"}'):
+            self.assertNotIn("oauth_secret", b.short_error(text))
+
+    def test_an_expired_codex_token_is_renewed_by_codex_and_the_limits_read_again(self):
+        os.makedirs(f"{self.tmp}/.codex-personal")
+        fake = f"{self.tmp}/bin"
+        os.makedirs(fake, exist_ok=True)
+        with open(f"{fake}/codex", "w") as f:  # an app-server: expired until account/read asks it to renew
+            f.write("""#!/usr/bin/env python3
+import json, os, sys
+renewed = False
+for line in sys.stdin:
+    msg = json.loads(line)
+    out = {"id": msg.get("id")}
+    if msg.get("method") == "account/read":
+        renewed = msg["params"] == {"refreshToken": True} and not os.environ.get("NEVER_RENEWS")
+        out["result"] = {"account": None}
+    elif msg.get("method") == "account/rateLimits/read" and not renewed:
+        out["error"] = {"message": "failed to fetch codex rate limits: 401 Unauthorized; code token_expired"}
+    elif msg.get("method") == "account/rateLimits/read":
+        out["result"] = {"rateLimits": {"primary": {"usedPercent": 25, "windowDurationMins": 10080}}}
+    elif msg.get("method") != "initialize":
+        continue
+    print(json.dumps(out), flush=True)
+""")
+        os.chmod(f"{fake}/codex", 0o755)
+        saved = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", saved)
+        os.environ["PATH"] = f"{fake}:{saved}"
+        self.assertEqual([(p.name, p.left) for p in b.codex("personal", NOW)], [("7d", 75.0)])
+        stuck = b.child_env
+        self.addCleanup(setattr, b, "child_env", stuck)
+        b.child_env = lambda extra: {**stuck(extra), "NEVER_RENEWS": "1"}
+        got = b.codex("personal", NOW)
+        self.assertEqual(got, "error: codex 401 token_expired, not renewed: run "
+                              "`CODEX_HOME=~/.codex-personal codex login`")
+
+    def test_a_long_codex_error_keeps_its_status_and_code_and_drops_the_body(self):
+        err = ("failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 403 Forbidden; "
+               'content-type=application/json; body={"error": {"message": "secret words", "code": "account_suspended"}}')
+        self.assertEqual(b.parse_codex({"error": {"message": err}}),
+                         "error: failed to fetch codex rate limits: 403 Forbidden (account_suspended)")
+        self.assertEqual(b.parse_codex({"error": {"message": "x" * 100}}), "error: " + "x" * 80)
+
+    def test_a_weekly_only_codex_plan_is_paced_without_a_short_window(self):
+        week_only = b.parse_codex({"result": {"rateLimits": {"primary": {
+            "usedPercent": 10, "windowDurationMins": 10080, "resetsAt": int((NOW + timedelta(days=1)).timestamp())}}}})
+        old = {"d5": 100, "dw": 15, "w": 86400}  # learned on a plan that had a 1d window
+        self.assertIsNone(b.window_week(week_only))
+        self.assertIsNone(b.surge(week_only, NOW, b.ratio_of(old, week_only)))
+        self.assertEqual(b.learn_ratio(week_only, week_only, old), old)
+        self.assertEqual(b.judge("codex:personal", week_only, NOW)[0], "ok")
+
     def test_a_codex_that_never_answers_reads_as_a_timeout_not_as_no_limits(self):
         os.makedirs(f"{self.tmp}/.codex-personal")
         fake = f"{self.tmp}/bin"
@@ -1110,6 +1183,14 @@ class AgyClaude(unittest.TestCase):
         cl = b.Pool("Claude/GPT week", 100.0, timedelta(days=7), None)
         self.assertEqual([p.name for p in (gem, cl) if b.routed("agy", p, "claude")], ["Claude/GPT week"])
         self.assertEqual([p.name for p in (gem, cl) if b.routed("agy", p)], ["Gemini week"])
+
+    def test_the_other_persons_claude_pool_is_read_only_and_shares_their_login(self):
+        t = b.TARGETS["agy-claude:personal2"]
+        self.assertEqual((t.tool, t.account, t.family, t.group, t.other, t.shared),
+                         ("agy", "personal2", "claude", "personal", True, False))
+        self.assertEqual(b.login_of(t.id), "agy:personal2")
+        self.assertEqual(b.login_of("agy-claude:personal"), "agy:personal")
+        self.assertEqual([b.borrowed(x) for x in (t.id, "agy:personal2", "claude:personal2")], [True, False, False])
 
     def test_a_row_holds_only_the_pools_its_target_draws_on(self):
         """agy and agy-claude share a login and its reading, not pools; a single-model limit stays."""
@@ -1471,7 +1552,7 @@ class WorkPool(unittest.TestCase):
         import models
         self.assertEqual(models.tier_chain("claude:work", "top", (), self.now.timestamp()), ["haiku"], "Haiku only on work Claude")
         self.assertEqual(models.cap_of("claude:work"), "cheap")
-        self.assertEqual(models.cap_of("codex:personal"), "balanced", "a free account keeps its own cap")
+        self.assertEqual(models.cap_of("codex:personal2"), "balanced", "a shared account keeps its own cap")
         for target in ("claude:work", "codex:work"):  # both on hold or blocked together would be wrong: it is unlimited now
             verdict, r, why = b.recorded(target, self.now)
             self.assertEqual((verdict, r), ("metered", None))
@@ -1634,6 +1715,20 @@ class HeldSpacing(unittest.TestCase):
         self.assertNotEqual(b.recorded("codex:work", self.now)[0], "hold")
         self.assertEqual(b.hold_gap("codex:work", self.now), 0)
 
+    def test_an_own_account_ahead_of_its_week_is_spaced(self):
+        week = b.Pool("week", 50, b.WEEK, self.now + timedelta(days=6, hours=20), None)
+        cache = {"codex:personal": {"pools": b.to_json([week])}}
+        with mock.patch.object(b, "load_cache", lambda: cache):
+            self.assertEqual(b.hold_gap("codex:personal", self.now), 0, "no run yet: one may go")
+            self.run_started(timedelta(minutes=10), ("codex:personal",))
+            span = timedelta(days=6, hours=20).total_seconds()
+            self.assertAlmostEqual(b.hold_gap("codex:personal", self.now), span * b.RUN_COST_PCT / 50 - 600, delta=5)
+            self.assertEqual(b.hold_gap("codex:personal2", self.now), 0, "another person's account has its own rules")
+            cache["codex:personal"]["pools"][0]["left"] = 1
+            self.assertEqual(b.hold_gap("codex:personal", self.now), span)
+            cache["codex:personal"]["pools"][0]["left"] = 100
+            self.assertEqual(b.hold_gap("codex:personal", self.now), 0, "not ahead of an even spend")
+
     def test_no_figure_unreadable_runs_or_a_weekly_entry_make_no_gap_and_no_error(self):
         self.assertEqual(b.hold_gap("codex:work", self.now), 0)
         self.assertEqual(b.work_run_starts(0), [])
@@ -1712,6 +1807,12 @@ class HeldSpacing(unittest.TestCase):
             json.dump({"targets": ["codex:work"], "started": self.now.timestamp()}, f)
         self.assertEqual(len(b.work_run_starts(self.at.timestamp())), 1)
         self.assertGreater(b.hold_gap("codex:work", self.now + timedelta(seconds=1)), 3600)
+
+
+class ErrorReading(unittest.TestCase):
+    def test_an_account_whose_reading_is_an_error_has_no_holding_pool(self):
+        with mock.patch.object(b, "load_cache", return_value={"codex:personal": {"pools": "error: no reply"}}):
+            self.assertIsNone(b.own_long_pool("codex:personal", NOW))
 
 
 class Feed(unittest.TestCase):

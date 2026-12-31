@@ -67,6 +67,7 @@ This table is the output of `limits.py markdown`; a test keeps it complete.
 | `RESET_RAMP_DAYS` | 14 | 2..60 | your own account: a banked reset is mild urgency until this many days before it expires |
 | `RESET_WEEKLY_BELOW` | 10 | 1..50 | weekly reset: worth a click when the week has this percent left or less |
 | `RESET_WINDOW_WEEK` | 8.0 | 1.0..30.0 | percent of a week one full 5h window spends (measured 7 to 11 on Opus; plan figure 15) |
+| `RUN_COST_PCT` | 2.0 | 0.1..50.0 | percent of a week one delegated run counts when spacing runs of an own account that is ahead of pace |
 | `RUN_COST_USD` | 0.75 | 0.01..50.0 | dollars a delegated work run counts against the shared budget until a new figure includes it |
 | `SHARED_5H_MAX_USED` | 20 | 0..95 | percent of a 5h window used above which the owner of a shared account is taken to be working |
 | `SHARED_5H_SPARE_USED` | 60 | 0..95 | percent of a 5h window up to which a spare run on a shared account may start |

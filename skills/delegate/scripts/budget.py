@@ -63,6 +63,7 @@ TARGETS = {t.id: t for t in [
     Target("agy:personal", "personal", "gemini"),
     Target("agy:personal2", "personal", "gemini", other=True),
     Target("agy-claude:personal", "personal", "claude"),  # agy's Claude models, on its own Claude/GPT pools
+    Target("agy-claude:personal2", "personal", "claude", other=True),  # the same login as agy:personal2
     Target("codex:personal", "personal", "gpt"),
     Target("codex:personal2", "personal", "gpt", shared=True, other=True),
     Target("claude:personal", "personal", "claude"),
@@ -70,6 +71,19 @@ TARGETS = {t.id: t for t in [
     Target("codex:work", "work", "gpt"),
     Target("claude:work", "work", "claude"),
 ]}
+
+
+def login_of(target):
+    """The first target on the same CLI login (`agy:x` for `agy-claude:x`): one login takes one set of run slots."""
+    t = TARGETS[target]
+    return next(x.id for x in TARGETS.values() if (x.tool, x.account) == (t.tool, t.account))
+
+
+def borrowed(target):
+    """Another vendor's models through agy (Claude): for quota that would lapse, so ranked after the native accounts."""
+    return target.startswith("agy-claude:")
+
+
 GROUPS = {g: [t.id for t in TARGETS.values() if t.group == g] for g in ("personal", "work")}
 HARNESS_ORDER = {"claude": 0, "agy": 1, "codex": 2}  # the usage views list every Claude account, then agy, then Codex
 ACCOUNT_ORDER = {"personal": 0, "personal2": 1, "work": 2}
@@ -697,10 +711,37 @@ def claude(account, now):
     return got
 
 
+def codex_expired(reply):
+    return "token_expired" in str((reply.get("error") or {}).get("message", ""))
+
+
+def short_error(err):
+    """An error with an HTTP status: the server's first words, the status and the error code, never the rest, which may
+    hold a response body with anything in it. Else the message cut short."""
+    status = re.search(r"\b[45]\d\d\b(?: [A-Z][a-z]+)*", err)
+    prefix = re.split(r"\bcode\s*[=:]", err, maxsplit=1)[0]
+    if not status:
+        return prefix[:80]
+    prefix = prefix[:status.start()].split(":")[0][:60]
+    code = None
+    body = err[status.end():].partition("; body=")[2]
+    if body:
+        try:
+            data = json.loads(body)
+            error = data.get("error", data)
+            code = error.get("code")
+        except (ValueError, AttributeError, RecursionError):
+            pass
+    label = f" ({code})" if isinstance(code, str) and re.fullmatch("[a-z][a-z0-9_]{2,40}", code) else ""
+    return f"{prefix}: {status[0]}{label}"
+
+
 def parse_codex(reply):
-    err = (reply.get("error") or {}).get("message", "")
+    err = str((reply.get("error") or {}).get("message") or "")
     if "authentication required" in err.lower():  # no ChatGPT login: an API key, or no login at all (codex_login)
         return "no usage source: API-key auth, billed to the org budget"
+    if codex_expired(reply):  # still so after codex() asked Codex to renew it
+        return "error: codex 401 token_expired, not renewed"
     result = reply.get("result") or {}
     limits = result.get("rateLimitsByLimitId") or {"codex": result.get("rateLimits")}
     pools = []
@@ -714,7 +755,7 @@ def parse_codex(reply):
                 label = f"{mins // 1440}d" if mins >= 1440 else f"{mins // 60}h"
                 reset = datetime.fromtimestamp(w["resetsAt"], timezone.utc) if w.get("resetsAt") else None  # 0 or null: no reset time
                 pools.append(Pool(f"{prefix}{label}", 100.0 - w["usedPercent"], timedelta(minutes=mins), reset, model))
-    return pools or f"error: {err[:80] or 'no rate limits in codex reply'}"
+    return pools or f"error: {short_error(err) or 'no rate limits in codex reply'}"
 
 
 def codex(account, now):
@@ -728,24 +769,42 @@ def codex(account, now):
     expired = threading.Event()
     watchdog = threading.Timer(PROBE_TIMEOUT, lambda: (expired.set(), kill_group(proc)))  # a wedged server must not stall every other target
     watchdog.start()
-    try:
-        hello = {"clientInfo": {"name": "delegate-budget", "version": "1"}}
-        for msg in ({"id": 1, "method": "initialize", "params": hello}, {"method": "initialized"},
-                    {"id": 2, "method": "account/rateLimits/read"}):
+    def send(*msgs):
+        for msg in msgs:
             proc.stdin.write(json.dumps(msg) + "\n")
         proc.stdin.flush()
+
+    def answer(i):
         for line in proc.stdout:  # skip notifications until our reply
             msg = json.loads(line)
-            if msg.get("id") == 2:
-                reply = msg
-                break
+            if msg.get("id") == i:
+                return msg
+        return {}
+
+    try:
+        hello = {"clientInfo": {"name": "delegate-budget", "version": "1"}}
+        send({"id": 1, "method": "initialize", "params": hello}, {"method": "initialized"},
+             {"id": 2, "method": "account/rateLimits/read"})
+        reply = answer(2)
+        if codex_expired(reply):
+            # Only a run renews the token by itself, and an unread account gets none: have Codex renew it (its own
+            # refresh flow; delegate never sees the credentials, and the account/read reply is discarded).
+            send({"id": 3, "method": "account/read", "params": {"refreshToken": True}})
+            answer(3)
+            send({"id": 4, "method": "account/rateLimits/read"})
+            reply = answer(4) or reply
+    except BrokenPipeError:
+        if not reply:
+            raise
     finally:
         watchdog.cancel()
         kill_group(proc)
         proc.wait()
-    if expired.is_set() and not reply:  # killed by the watchdog (a busy machine): not a reply without limits
+    if expired.is_set() and (not reply or codex_expired(reply)):  # killed by the watchdog (a busy machine): not a reply without limits
         raise subprocess.TimeoutExpired("codex app-server", PROBE_TIMEOUT)
     got = parse_codex(reply)
+    if codex_expired(reply):
+        got += f": run `CODEX_HOME=~/{home} codex login`"
     return codex_login(home) if isinstance(got, str) and got.startswith(METERED) else got
 
 
@@ -1127,14 +1186,13 @@ USED_FILE = ".local/state/delegate/used.json"
 RUNS_DIR = ".cache/delegate/runs"  # delegate-cli's RUNS: one folder per run, named by its UTC start, holding a plan.json
 
 
-_RUN_PLANS = {}  # (runs folder, run name) -> (folder mtime, [start of each work attempt]): looked at again when the folder changes
+_RUN_PLANS = {}  # (runs folder, run name) -> (folder mtime, [(target, start) of each attempt]): looked at again when the folder changes
 
 
-def work_run_starts(since):
-    """Start times (epoch seconds, sorted) of the runs delegate began on a work account after `since`: one per work account
-    a run's plan names, and one per `attempt-*.json` (a retry that moved to a work account), read from the run folders. The
-    work accounts bill one budget that is read only now and then, so these runs are the spending a recorded figure cannot
-    show yet. Never fails: what cannot be read counts nothing."""
+def work_run_starts(since, targets=None):
+    """Start times (epoch seconds, sorted) after `since` for the given targets (default: work), from each run's
+    plan and its `attempt-*.json` retries. The work accounts bill one budget that is read only now and then, so these
+    runs are the spending a recorded figure cannot show yet. Never fails: what cannot be read counts nothing."""
     root = os.path.join(HOME, RUNS_DIR)
     try:
         floor = (datetime.fromtimestamp(since, timezone.utc) - timedelta(days=1)).strftime("%Y%m%dT%H%M%S")
@@ -1153,20 +1211,20 @@ def work_run_starts(since):
                 started = float(plan["started"])
                 if not math.isfinite(started):
                     raise ValueError("started")
-                starts += [started] * sum(1 for t in plan["targets"] if t in WORK_TARGETS)
+                starts += [(t, started) for t in plan["targets"]]
                 for extra in sorted(x for x in os.listdir(folder) if x.startswith("attempt-") and x.endswith(".json")):
                     try:
                         with open(os.path.join(folder, extra)) as f:
                             got = json.load(f)
                         when = float(got["started"])
-                        if got["target"] in WORK_TARGETS and math.isfinite(when):
-                            starts.append(when)
+                        if math.isfinite(when):
+                            starts.append((got["target"], when))
                     except (OSError, ValueError, KeyError, TypeError):
                         continue
                 _RUN_PLANS[(root, name)] = (mtime, starts)
         except (OSError, ValueError, KeyError, TypeError):
             continue  # not written yet, or not a run folder: looked at again next time
-        found += [t for t in _RUN_PLANS[(root, name)][1] if t > since]
+        found += [at for t, at in _RUN_PLANS[(root, name)][1] if at > since and t in (targets or WORK_TARGETS)]
     return sorted(found)
 
 
@@ -1412,14 +1470,44 @@ def pool_budget(e):
     return float(got) if isinstance(got, (int, float)) and math.isfinite(got) and got > 0 else float(work_config()["budget_usd"])
 
 
+RUN_COST_PCT = knob("RUN_COST_PCT", 2.0, 0.1, 50.0,
+    "percent of a week one delegated run counts when spacing runs of an own account that is ahead of pace")
+
+
+def own_long_pool(target, now):
+    """The long window that holds an own account behind pace (ahead of its even spend), else None."""
+    t = TARGETS.get(target)
+    if not t or t.shared or t.other or target in WORK_TARGETS:
+        return None
+    c = load_cache().get(target)
+    if not c or isinstance(c.get("pools"), str):  # an error reading holds nothing
+        return None
+    try:
+        pools = [fresh(p, now) for p in from_json(c["pools"]) if routed(t.tool, p, t.family)]
+    except (KeyError, TypeError, ValueError):
+        return None
+    held = [p for p in pools if p.reset and p.left > 0 and not is_short(p, pools) and pace(p, now) < HOLD_BELOW]
+    return min(held, key=lambda p: pace(p, now), default=None)
+
+
+def own_gap(target, now):
+    """hold_gap() for an own account: what is left of the week, at RUN_COST_PCT a run, spread over the time to its reset."""
+    p = own_long_pool(target, now)
+    if not p:
+        return 0
+    gap = (p.reset - now).total_seconds() * RUN_COST_PCT / p.left
+    runs = work_run_starts(now.timestamp() - gap, (target,))
+    return max(0, int(min(runs[-1] + gap, p.reset.timestamp()) - now.timestamp())) if runs else 0
+
+
 def hold_gap(target, now):
-    """Seconds before a work account on hold may take another run, 0 when it may now (or is not on hold). A hold sends one
+    """Seconds before an account on hold may take another run, 0 when it may now (or is not on hold). A hold sends one
     run per call, which over many calls spends the budget as fast as ever; this spaces them so what is left lasts to the
     reset: the room still left (dollars) over the time to the reset, at RUN_COST_USD a run. Only the shared monthly
     budget is spaced (even when a weekly allowance is what holds the account back), and only from the runs delegate itself
     started."""
     if target not in WORK_TARGETS:
-        return 0
+        return own_gap(target, now)
     try:
         e = pool_entry(now)
         got = e and recorded(target, now, e)

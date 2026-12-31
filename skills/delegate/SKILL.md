@@ -129,10 +129,12 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   `lookup` (find or summarize; cheap model, low effort), `review` (a second opinion or diff review, the usual case;
   balanced, medium), `audit` (security review, hard debugging, release gating; best model, high effort, org-billed accounts
   first). A target resolves the tier from its live list (a new flagship becomes the top tier unedited); a refused model
-  falls through to the tier below. `claude:personal2`, `codex:personal2` and `codex:personal` never take the top tier.
+  falls through to the tier below. Another person's `claude:personal2`, `codex:personal2` and `agy-claude:personal2` never take the top tier.
 - **claude:work has a monthly quota**: Opus and Sonnet work until it is used up, then only Haiku. A refusal is remembered
   until the 1st of next month and the run falls back to Haiku. In that state it takes lookups first, reviews last, and
   no audit.
+- **Your own account ahead of an even spend of its week** (`codex:personal`) is on hold: runs are spaced so what is left
+  lasts to the reset (`RUN_COST_PCT` a run), at medium effort at most, and `review` stays off the flagship.
 - **A work account behind pace** runs at medium effort at most, whatever the kind says (`low` stays). A run on it
   alone (named or picked; other org-billed accounts are not steered) exits 3 while your own Claude pool is not behind pace, for open
   content only: spawn a built-in subagent (opus for review, sonnet for implementation) instead. Personal and internal
@@ -156,8 +158,10 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   gains a limit for one model only, a model whose limit is tight is tried last. A single run uses the account's best
   measured model.
 - **`agy-claude:personal`** runs Claude models (the newest Opus first) through agy, on agy's own Claude/GPT pools,
-  not your Claude subscription: a panel's Claude slot from quota that would otherwise lapse. Same account and data
-  rules as `agy:personal`.
+  not your Claude subscription: a panel's Claude slot from quota that would otherwise lapse. It is picked only when
+  no native account serves (your own surging `agy-claude` aside). Same account and data rules as `agy:personal`.
+  `agy-claude:personal2` is the same on the other person's login: it shares `agy:personal2`'s one run at a time and
+  never takes the top tier.
 - **Another person's accounts** (`*:personal2`): wherever their home exists, read-only, and within caps that leave
   their owner room; their owner has given standing consent, so don't ask.
   **Concurrency is delegate's call, never yours or the user's:** parallelize
@@ -190,8 +194,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   `blocked`, except another person's account.
 
 Children run in a snapshot of the git repository (tracked and untracked files, no ignored ones; `git diff` shows your
-uncommitted changes), so their edits land there, not in your tree; outside a repository they start in an empty
-directory. A child in a snapshot may work freely there: Claude runs any shell command inside Claude Code's own OS sandbox
+uncommitted changes), so their edits land there, not in your tree (and are saved as `changes.patch` in the run folder); outside a repository
+they start in an empty directory. A child in a snapshot may work freely there: Claude runs any shell command inside Claude Code's own OS sandbox
 (bubblewrap on Linux, Seatbelt on macOS; without one it keeps a narrow read-only allowlist; no settings or hooks file is
 loaded, neither yours nor the repository's), Codex writes the snapshot, and both can read files anywhere (sibling
 checkouts) except credential directories (Claude, shell and Read tool: `~/.ssh`, `~/.config/gh`, the Claude, Codex and

@@ -118,12 +118,12 @@ class Tokens(unittest.TestCase):
     def test_accounts_are_grouped_by_harness_then_account_in_every_view(self):
         now = datetime.now(timezone.utc)
         ids = ["codex:work", "agy:personal2", "claude:work", "codex:personal", "agy-claude:personal", "claude:personal2",
-               "codex:personal2", "agy:personal", "claude:personal"]
+               "codex:personal2", "agy:personal", "claude:personal", "agy-claude:personal2"]
         left = {t: 10 + 8 * i for i, t in enumerate(ids)}  # each account its own figure: a plan must stay with its account
-        name = lambda t: "Claude/GPT week" if t == "agy-claude:personal" else "Gemini week" if t.startswith("agy") else "week"
+        name = lambda t: "Claude/GPT week" if t.startswith("agy-claude") else "Gemini week" if t.startswith("agy") else "week"
         self.rs = [dict(row(t), pools=[b.Pool(name(t), left[t], b.WEEK, now + timedelta(days=3))]) for t in ids]
         want = ["claude:personal", "claude:personal2", "claude:work", "agy:personal", "agy-claude:personal", "agy:personal2",
-                "codex:personal", "codex:personal2", "codex:work"]
+                "agy-claude:personal2", "codex:personal", "codex:personal2", "codex:work"]
         got = json.loads(self.output("--json"))["accounts"]
         self.assertEqual([x["target"] for x in got], want)
         self.assertEqual([round(x["pools"][0]["left"]) for x in got], [left[t] for t in want])
@@ -724,7 +724,7 @@ class Tokens(unittest.TestCase):
         pools = [b.Pool("Gemini week", 40, timedelta(days=7), now + timedelta(days=3)),
                  b.Pool("Claude/GPT week", 20, timedelta(days=7), now + timedelta(days=4))]
         b.rows = self.saved[0]
-        reads = lambda targets, *a: {t: (pools, 5) if "agy" in t and t != "agy:personal2" else ("logged out: x", 5) for t in targets}
+        reads = lambda targets, *a: {t: (pools, 5) if "agy" in t and not t.endswith(":personal2") else ("logged out: x", 5) for t in targets}
         patch = unittest.mock.patch.object(b, "readings", reads)
         patch.start()
         self.addCleanup(patch.stop)
@@ -992,8 +992,9 @@ class Pick(unittest.TestCase):
                 row("claude:personal2", "unread: x"), row("agy:personal2", "unread: x")]
         b.rows = lambda targets, now, *a, **k: asked.extend(targets) or [r for r in rows if r["target"] in targets]
         self.assertEqual(cli.pick("open", 0, NOW, skip={"codex:personal"})[0], ["agy:personal"])
-        self.assertEqual(sorted(set(asked)), ["agy-claude:personal", "agy:personal", "agy:personal2", "claude:personal2",
-                                              "claude:work", "codex:work"])
+        self.assertEqual(sorted(set(asked)), ["agy-claude:personal", "agy-claude:personal2",
+                                              "agy:personal", "agy:personal2", "claude:personal2", "claude:work",
+                                              "codex:work"])
         del asked[:]
         self.assertEqual(cli.pick("open", 0, NOW, exclude_agy=True, exclude_shared=True)[0], ["codex:personal"])
         self.assertEqual(sorted(set(asked)), ["claude:work", "codex:personal", "codex:work"])  # never agy or a shared one
@@ -1631,6 +1632,25 @@ class Pick(unittest.TestCase):
         self.assertEqual(cli.pick("open", 3, NOW)[0], ["agy:personal", "codex:personal", "claude:personal2"],
                          "it takes its family's slot over agy-claude")
 
+    def test_the_borrowed_claude_pool_ranks_behind_the_native_accounts(self):
+        borrowed = "agy-claude:personal2"
+        self.readings_all([row(borrowed, r=3.0), row("claude:personal2", r=1.0)])
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["claude:personal2"], "native Claude first, even a shared one")
+        self.readings_all([row(borrowed, r=3.0), row("agy:personal", r=1.0)])
+        self.assertEqual(cli.pick("open", 0, NOW)[0], ["agy:personal"])
+        self.readings_all([row(borrowed)])
+        self.assertEqual(cli.pick("open", 0, NOW)[0], [borrowed], "used when nothing native serves")
+        adv = lambda t, urgency, v="ok": {"target": t, "runs_now": 1, "urgency": urgency, "next_reset": None, "verdict": v}
+        self.assertEqual(cli.pick_from([adv(borrowed, 0.9), adv("claude:personal2", 0.1)])["target"], "claude:personal2")
+        self.assertEqual(cli.pick_from([adv("agy-claude:personal", 0.9, "surge"), adv("claude:personal2", 0.1)])["target"],
+                         "agy-claude:personal", "your own lapsing pool still counts")
+
+    def test_a_panel_takes_one_run_of_another_persons_login(self):
+        self.readings_all([row("agy:personal2"), row("agy-claude:personal2")])
+        self.assertEqual(cli.pick("open", 3, NOW)[0], ["agy:personal2"])
+        self.readings_all([row("agy-claude:personal2"), row("codex:personal")])
+        self.assertEqual(cli.pick("open", 3, NOW)[0].count("agy-claude:personal2"), 1)
+
     def test_your_own_surging_account_goes_before_a_spare_one(self):
         self.early = True
         self.readings([row("claude:personal2"), row("codex:personal", "surge")])
@@ -1872,7 +1892,7 @@ class Snapshot(unittest.TestCase):
     def test_untracked_and_changed_files_but_no_ignored_ones(self):
         rundir = f"{self.tmp}/run"
         os.makedirs(rundir)
-        workdir, where, top = cli.snapshot(f"{self.repo}/sub", rundir)
+        workdir, where, top, base = cli.snapshot(f"{self.repo}/sub", rundir)
         src = f"{rundir}/src"
         self.assertEqual(workdir, f"{src}/sub")
         self.assertEqual(os.path.realpath(top), os.path.realpath(self.repo))
@@ -1899,7 +1919,7 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(c("config", "--get", "core.evil"), "")
         self.assertEqual(len(c("worktree", "list").splitlines()), 1)
         self.assertIn("master", g("branch", "--list").stdout + g("branch", "--list", "main").stdout + "master")
-        cli.drop_snapshot(rundir)
+        cli.drop_snapshot(rundir, base)
         self.assertFalse(os.path.exists(src))
 
     def test_shallow_clone_keeps_a_readable_history(self):
@@ -1910,7 +1930,7 @@ class Snapshot(unittest.TestCase):
         g("clone", "-q", "--depth", "1", f"file://{self.repo}", shallow)
         rundir = f"{self.tmp}/run4"
         os.makedirs(rundir)
-        workdir, _, _ = cli.snapshot(shallow, rundir)
+        workdir, *_ = cli.snapshot(shallow, rundir)
         log = subprocess.run(["git", "-C", workdir, "log", "--oneline"], capture_output=True, text=True)
         self.assertEqual(log.returncode, 0, log.stderr)
         self.assertEqual(len(log.stdout.splitlines()), 1)
@@ -1918,23 +1938,162 @@ class Snapshot(unittest.TestCase):
     def test_commits_in_the_snapshot_are_unsigned(self):
         rundir = f"{self.tmp}/run5"
         os.makedirs(rundir)
-        workdir, _, _ = cli.snapshot(self.repo, rundir)
+        workdir, *_ = cli.snapshot(self.repo, rundir)
         for key in ("commit.gpgsign", "tag.gpgsign"):
             got = subprocess.run(["git", "-C", workdir, "config", "--local", "--get", key], capture_output=True, text=True)
             self.assertEqual(got.stdout.strip(), "false", key)
+
+    def capture_dir(self, name="run"):
+        d = f"{self.tmp}/{name}"
+        os.mkdir(d)
+        *_, base = cli.snapshot(self.repo, d)
+        return d, base
+
+    def test_edits_in_a_snapshot_are_kept_as_a_patch(self):
+        rundir, base = self.capture_dir()
+        with open(f"{rundir}/src/new.txt", "w") as f:
+            f.write("made by the child\n")
+        with open(f"{rundir}/src/.git/config", "a") as f:
+            f.write(f"[core]\n\tfsmonitor = touch {rundir}/ran\n")
+        cli.drop_snapshot(rundir, base)
+        self.assertFalse(os.path.exists(f"{rundir}/src"))
+        with open(f"{rundir}/changes.patch") as f:
+            self.assertIn("+made by the child", f.read())
+        self.assertFalse(os.path.exists(f"{rundir}/ran"), "the child's git config is never read")
+
+    def test_patch_ignores_inherited_filters_and_hooks(self):
+        d, base = self.capture_dir()
+        with open(f"{self.tmp}/.gitconfig", "w") as f:
+            f.write(f"[filter \"sample\"]\n clean = touch {d}/ran && cat\n[core]\n hooksPath = {d}\n")
+        with open(f"{d}/post-index-change", "w") as f:
+            f.write(f"#!/bin/sh\ntouch {d}/hook\n")
+        os.chmod(f"{d}/post-index-change", 0o700)
+        with open(f"{d}/src/.gitattributes", "w") as f:
+            f.write("kept.txt filter=sample\n")
+        with open(f"{d}/src/kept.txt", "w") as f:
+            f.write("edited\n")
+        with unittest.mock.patch.dict(os.environ, HOME=self.tmp, GIT_CONFIG_GLOBAL=f"{self.tmp}/.gitconfig"):
+            cli.drop_snapshot(d, base)
+        self.assertFalse(os.path.exists(f"{d}/ran"))
+        self.assertFalse(os.path.exists(f"{d}/hook"))
+        with open(f"{d}/changes.patch") as f:
+            self.assertIn("+edited", f.read())
+
+    def test_patch_refuses_a_replaced_root(self):
+        d, base = self.capture_dir()
+        os.rename(f"{d}/src", f"{d}/original")
+        os.symlink(self.repo, f"{d}/src")
+        self.assertFalse(cli.drop_snapshot(d, base))
+        self.assertFalse(os.path.exists(f"{d}/changes.patch"))
+        self.assertTrue(os.path.exists(f"{d}/patch-failed"))
+
+    def test_patch_ignores_metadata_written_by_the_child(self):
+        d, base = self.capture_dir()
+        root = os.stat(f"{d}/src")
+        cli.write_json(f"{d}/base", [cli.git("rev-parse", "HEAD^{tree}", cwd=self.repo), d, root.st_dev, root.st_ino])
+        with open(f"{d}/src/kept.txt", "w") as f:
+            f.write("child edit\n")
+        self.assertTrue(cli.drop_snapshot(d, base))
+        with open(f"{d}/changes.patch") as f:
+            self.assertIn("-new\n+child edit", f.read())
+
+    def test_dead_supervisor_leaves_the_snapshot_even_with_a_valid_base(self):
+        d, base = self.capture_dir()
+        self.assertFalse(os.path.lexists(f"{d}/base"))
+        cli.write_json(f"{d}/base", [*base[:2], *map(int, base[2:])])
+        cli.write_json(f"{d}/plan.json", {"targets": [], "confine": True, "pid": 2 ** 22 + 1})
+        with unittest.mock.patch.object(cli, "alive", return_value=False), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.report(d), (True, True))
+        self.assertIn(f"{d}/src", out.getvalue())
+        self.assertTrue(os.path.exists(f"{d}/src/kept.txt"))
+
+    def test_patch_keeps_a_symlink_as_a_link_and_rejects_hard_links(self):
+        d, base = self.capture_dir()
+        outside = f"{self.tmp}/outside"
+        with open(outside, "w") as f:
+            f.write("outside content")
+        os.symlink(outside, f"{d}/src/link")
+        self.assertTrue(cli.drop_snapshot(d, base))
+        with open(f"{d}/changes.patch") as f:
+            patch = f.read()
+        self.assertIn("120000", patch)
+        self.assertNotIn("outside content", patch)
+        other, base = self.capture_dir("other")
+        os.link(outside, f"{other}/src/hard")
+        self.assertFalse(cli.drop_snapshot(other, base))
+        self.assertFalse(os.path.exists(f"{other}/changes.patch"))
+
+    def test_patch_refuses_a_different_directory_too(self):
+        d, base = self.capture_dir()
+        os.rename(f"{d}/src", f"{d}/original")
+        os.mkdir(f"{d}/src")
+        self.assertFalse(cli.drop_snapshot(d, base))
+        self.assertTrue(os.path.isdir(f"{d}/src"))
+
+    def test_patch_refuses_a_nested_gitfile(self):
+        d, base = self.capture_dir()
+        os.mkdir(f"{d}/src/nested")
+        with open(f"{d}/src/nested/.git", "w") as f:
+            f.write(f"gitdir: {self.repo}/.git\n")
+        cli.drop_snapshot(d, base)
+        self.assertFalse(os.path.exists(f"{d}/changes.patch"))
+        self.assertTrue(os.path.isfile(f"{d}/src/nested/.git"))
+
+    def test_patch_size_is_bounded_and_no_partial_patch_is_published(self):
+        d, base = self.capture_dir()
+        with open(f"{d}/src/large", "wb") as f:
+            f.write(b"x" * 2_000_000)
+        cli.drop_snapshot(d, base)
+        self.assertFalse(os.path.exists(f"{d}/changes.patch"))
+        self.assertTrue(os.path.exists(f"{d}/src/large"))
+
+    def test_patch_timeout_kills_git_and_keeps_the_snapshot(self):
+        d, base = self.capture_dir()
+        with open(f"{d}/git", "w") as f:
+            f.write("#!/bin/sh\nexec sleep 4\n")
+        os.chmod(f"{d}/git", 0o700)
+        start = time.monotonic()
+        with unittest.mock.patch.dict(os.environ, PATH=f"{d}:{os.environ['PATH']}"), \
+                unittest.mock.patch.object(cli, "PATCH_SECONDS", 1, create=True):
+            cli.drop_snapshot(d, base)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertTrue(os.path.exists(f"{d}/src/kept.txt"))
+
+    def test_failed_capture_survives_sweeps_and_reports_the_recovery_path(self):
+        d, base = self.capture_dir()
+        with open(f"{d}/src/valid", "w") as f:
+            f.write("only copy")
+        with open(f"{d}/src/.gitattributes", "w") as f:
+            f.write("kept.txt working-tree-encoding=UTF-16\n")
+        cli.write_json(f"{d}/plan.json", {"targets": []})
+        open(f"{d}/done", "w").close()
+        cli.drop_snapshot(d, base)
+        with open(f"{d}/src/valid") as f:
+            self.assertEqual(f.read(), "only copy")
+        with unittest.mock.patch.object(cli, "RUNS", self.tmp), \
+                unittest.mock.patch.object(cli, "drop_snapshot") as drop:
+            cli.sweep()
+            drop.assert_not_called()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.report(d), (True, True))
+        self.assertIn(f"{d}/src", out.getvalue())
+        os.utime(d, (1, 1))
+        with unittest.mock.patch.object(cli, "RUNS", self.tmp):
+            cli.sweep()
+        self.assertFalse(os.path.exists(d))
 
     def test_cwd_missing_from_the_snapshot(self):
         os.makedirs(f"{self.repo}/build")  # empty: not in the snapshot
         rundir = f"{self.tmp}/run3"
         os.makedirs(rundir)
-        workdir, _, _ = cli.snapshot(f"{self.repo}/build", rundir)
+        workdir, *_ = cli.snapshot(f"{self.repo}/build", rundir)
         self.assertTrue(os.path.isdir(workdir))
 
     def test_outside_a_repository_an_empty_directory(self):
         os.makedirs(f"{self.tmp}/plain")
         rundir = f"{self.tmp}/run2"
         os.makedirs(rundir)
-        workdir, where, top = cli.snapshot(f"{self.tmp}/plain", rundir)
+        workdir, where, top, _ = cli.snapshot(f"{self.tmp}/plain", rundir)
         self.assertIsNone(top)
         self.assertEqual(os.listdir(workdir), [])
 
@@ -2253,10 +2412,19 @@ class Retry(unittest.TestCase):
         self.assertEqual(res["target"], "agy:personal")
         with open(f"{d}/attempt-1.json") as f:
             self.assertEqual(json.load(f)["target"], "agy:personal")
-        e = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, e)
-        cli.run_retrying(e, 1, "codex:personal", self.plan)
-        self.assertFalse(os.path.exists(f"{e}/attempt-1.json"), "a review lane is not tracked")
+
+    def test_a_retry_to_personal_is_counted_before_unlock(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.results["codex:work"] = dict(self.results["codex:personal"], target="codex:work")
+            self.results["codex:personal"] = dict(self.results["agy:personal"], target="codex:personal")
+            self.next = ["codex:personal"]
+            lock = unittest.mock.Mock()
+            lock.close.side_effect = lambda: self.assertTrue(os.path.isfile(f"{d}/attempt-1.json"))
+            with unittest.mock.patch.object(cli, "take_pool_lock", return_value=lock), \
+                    unittest.mock.patch.object(cli, "own_instead", return_value=None):
+                cli.run_retrying(d, 1, "codex:work", self.plan)
+            with open(f"{d}/attempt-1.json") as f:
+                self.assertEqual(json.load(f)["target"], "codex:personal")
 
     def test_quota_moves_to_the_next_candidate_once(self):
         res = cli.run_retrying("/r", 1, "codex:personal", self.plan)
@@ -3087,6 +3255,19 @@ class Leases(unittest.TestCase):
         self.assertEqual(len(cli.leases_active(t, time.time() + 120)), 0, "lapsed on its own")
         self.assertGreater(cli.committed_burn(t, None, time.time()), 0, "its time counts against the window")
 
+    def test_two_pools_of_one_login_share_the_one_slot(self):
+        a, c = "agy:personal2", "agy-claude:personal2"
+        with unittest.mock.patch.object(b, "available", return_value=True):
+            code, lid = self.lease("acquire", c, "--ttl", "30")
+            self.assertEqual(code, 0)
+            self.assertEqual([cli.held_slots(a), cli.held_slots(c)], [1, 1])
+            self.assertEqual(self.lease("acquire", a, "--ttl", "30")[0], 1)
+            self.assertEqual(len(self.lease("list")[1].splitlines()), 1)
+            self.assertEqual(self.lease("release", a, lid)[0], 0)
+        self.assertEqual(cli.held_slots(c), 0)
+        self.assertEqual(cli.slot_file(c, 0), cli.slot_file(a, 0))
+        self.assertNotEqual(cli.slot_file("agy:personal", 0), cli.slot_file(a, 0))
+
     def test_a_run_that_takes_its_slot_after_the_check_wins_and_the_lease_gives_way(self):
         t = "claude:personal2"
         with unittest.mock.patch.object(cli, "held_slots", return_value=0), \
@@ -3863,6 +4044,27 @@ class Used(NudgeFixture, unittest.TestCase):
         with open(f"{rundir}/prompt.md") as f:
             self.assertTrue(f.read().startswith("the prompt"))
 
+    def test_an_interrupt_during_the_spawn_leaves_the_run_directory_to_sweep(self):
+        self.idle_others()
+        runs = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, runs)
+        a = argparse.Namespace(group="open", content="open", target=["codex:work"], diverse=None, chain=False, write=False,
+                               in_place=True, prompt="the prompt", prompt_file=None, effort=None, kind="review",
+                               lapse_only=False, spill=False)
+        self.addCleanup(setattr, b, "rows", b.rows)
+        b.rows = lambda ts, now, *x, **k: [row(t) for t in ts]
+
+        def popen(cmd, **kwargs):  # the child exists, the handle never comes back
+            raise KeyboardInterrupt
+
+        with unittest.mock.patch.dict(os.environ), unittest.mock.patch.object(cli, "RUNS", runs), \
+                unittest.mock.patch.object(cli, "sweep", lambda: None), \
+                unittest.mock.patch.object(cli.subprocess, "Popen", popen), self.assertRaises(KeyboardInterrupt):
+            for k in ("DELEGATE_DEPTH", "DELEGATE_CONTENT"):
+                os.environ.pop(k, None)
+            cli.cmd_run(a)
+        self.assertEqual(len(os.listdir(runs)), 1)
+
     def test_a_lone_run_on_a_held_work_account_goes_to_the_callers_own_subagent(self):
         self.idle_others()
         self.assertEqual(self.start("codex:work")[0], "started", "no figure: nothing is held")
@@ -4616,16 +4818,15 @@ class Sweep(unittest.TestCase):
         os.makedirs(f"{d}/src" if src else d)
         with open(f"{d}/result.md", "w") as f:
             f.write("VERDICT: ok\n")
-        if plan is not None:
-            with open(f"{d}/plan.json", "w") as f:
-                json.dump(plan, f)
+        if plan is not None or done:
+            cli.write_json(f"{d}/plan.json", plan or {})
         if done:
             open(f"{d}/done", "w").close()
         old = time.time() - age_days * 86400
         os.utime(d, (old, old))
         return d
 
-    def test_a_week_old_run_goes_whole_a_finished_one_loses_only_its_snapshot(self):
+    def test_a_week_old_run_goes_whole_a_finished_one_keeps_uncaptured_edits(self):
         live = self.run_dir("live", age_days=8, plan={"kind": "audit", "by": os.getpid()})
         old = self.run_dir("old", age_days=8, done=True)
         finished = self.run_dir("finished", age_days=1, done=True)
@@ -4633,7 +4834,7 @@ class Sweep(unittest.TestCase):
         self.assertTrue(os.path.exists(f"{live}/plan.json"))
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.exists(f"{finished}/result.md"))  # the answer stays for its week
-        self.assertFalse(os.path.exists(f"{finished}/src"))
+        self.assertTrue(os.path.exists(f"{finished}/src"))
 
     def test_without_proc_a_reused_pid_keeps_an_old_audit_only_while_a_lock_is_held(self):
         target = "claude:personal"
@@ -4654,13 +4855,14 @@ class Sweep(unittest.TestCase):
             cli.sweep()
             self.assertFalse(os.path.exists(d))
 
-    def test_a_killed_runs_snapshot_goes_but_a_live_or_starting_runs_stays(self):
+    def test_only_a_killed_runs_snapshot_is_marked_for_recovery(self):
         killed = self.run_dir("killed", plan={"pid": self.dead_pid})
         starting = self.run_dir("starting")  # no plan yet
         live = self.run_dir("live", plan={"pid": os.getpid()})
         with unittest.mock.patch.object(cli, "is_supervisor", lambda pid, rundir, *a: pid == os.getpid()):
             cli.sweep()
-        self.assertFalse(os.path.exists(f"{killed}/src"))
+        self.assertTrue(os.path.exists(f"{killed}/src"))
+        self.assertTrue(os.path.exists(f"{killed}/patch-failed"))
         self.assertTrue(os.path.exists(f"{starting}/src"))
         self.assertTrue(os.path.exists(f"{live}/src"))
         self.assertEqual(self.killed, [[]], "children of the dead run only, none left here")
@@ -4700,6 +4902,26 @@ class Sweep(unittest.TestCase):
             cli.sweep()
         self.assertFalse(os.path.exists(f"{killed}/src"), "the snapshot of a run that never started is dropped")
         self.assertTrue(os.path.exists(f"{starting}/src"))
+
+    def test_status_before_sweep_drops_only_a_never_started_runs_snapshot(self):
+        base = {"by": self.dead_pid, "started": time.time(), "targets": ["claude:personal2"]}
+        never = self.run_dir("never", plan=base)
+        published = self.run_dir("published", plan={**base, "pid": self.dead_pid})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            cli.report(never)
+            cli.report(published)
+        self.assertFalse(os.path.exists(f"{never}/src"))
+        self.assertFalse(os.path.exists(f"{never}/patch-failed"))
+        self.assertTrue(os.path.exists(f"{published}/src"), "a started run's edits are never dropped unsaved")
+
+    def test_status_of_a_directory_outside_the_runs_never_deletes_its_sources(self):
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside)
+        os.makedirs(f"{outside}/src")
+        cli.write_json(f"{outside}/plan.json", {"by": self.dead_pid, "started": time.time(), "targets": []})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            cli.report(outside)
+        self.assertTrue(os.path.isdir(f"{outside}/src"))
 
     def test_a_run_with_no_snapshot_is_left_and_stray_files_do_not_stop_the_sweep(self):
         plain = self.run_dir("plain", src=False, plan={"pid": self.dead_pid})

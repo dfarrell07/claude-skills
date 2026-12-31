@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 sys.dont_write_bytecode = True  # no __pycache__ in the skill's directory
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -59,6 +60,7 @@ CLAUDE_TIER = {"top": "opus", "balanced": "sonnet", "cheap": "haiku"}  # aliases
 AGY_TIER = {"top": "neon", "balanced": "hydrogen", "cheap": "carbon"}  # PREFER's order
 AGY_CLAUDE_TIER = {"top": "opus", "balanced": "sonnet", "cheap": "haiku"}
 CODEX_NAME = {"balanced": "sol", "cheap": "luna"}  # tier names; the top is the provider's own flagship
+STRONG_REVIEWS = ("codex:personal",)  # a large plan of the owner's own (ChatGPT Pro): reviews get the flagship too
 def lapsing(target):
     """delegate-cli sets this only for a shared account whose week lapses (budget.shared_assess): no cap on its tier."""
     return os.environ.get("DELEGATE_SHARED_LAPSE") == "1" and budget.TARGETS[target].shared
@@ -71,8 +73,8 @@ def cap_of(target):
     return min(caps, key=TIERS.index) if caps else None
 
 
-CAP = {"codex:personal": "balanced", "claude:personal2": "balanced",
-       "codex:personal2": "balanced"}  # a free or shared account never takes top
+CAP = {"claude:personal2": "balanced", "codex:personal2": "balanced",
+       "agy-claude:personal2": "balanced"}  # another person's account never takes top
 MONTHLY = ("claude:work",)  # a refused model stays refused until the 1st of next month (its quota is monthly)
 # Gemini variants, best first, from measurement (references/models.md). One not listed here is never put first: a
 # new generation's cheap tier must not displace the measured best.
@@ -280,7 +282,8 @@ def tier_models(target, now=None):
         if tool == "codex":
             def named(n):
                 return next((m for m in got if (CODEX_TIER.match(m) or [0, 0, ""])[2] == n), None)
-            found = {"top": got[0], "balanced": named(CODEX_NAME["balanced"]), "cheap": named(CODEX_NAME["cheap"])}
+            found = {"top": got[0], "cheap": named(CODEX_NAME["cheap"]),
+                     "balanced": named(CODEX_NAME["balanced"])}
         elif tool == "agy":
             found = {t: next((m for m in got if GEMINI.match(m) and GEMINI.match(m).group(2) == n), None)
                      for t, n in AGY_TIER.items()}
@@ -309,17 +312,20 @@ def refused(target, model, now):
 
 def tier_chain(target, tier, fallbacks=(), now=None):
     """The models a run of `tier` tries on `target`, best first: the tier's model, then the tiers below it, each only
-    once and not while refused. No list known: the static fallbacks. Not empty unless the account is not usable here
-    (another person's, in a scheduled call); a list with no recognised model names gives [], and delegate.sh then uses
-    its static list."""
+    once and not while refused. No list known: the static fallbacks. A held review with only the flagship has no candidate."""
     now = now or time.time()
     if not budget.available(target):
         return []  # another person's account: never for a timer's call
     if tier not in TIERS:
         raise ValueError(f"unknown tier {tier}")
     by = tier_models(target, now)
+    review = tier == "balanced" and target in STRONG_REVIEWS
+    held = review and budget.own_long_pool(target, datetime.now(timezone.utc))
     if not by:
-        return candidates(target, fallbacks, now)
+        models = candidates(target, fallbacks, now)
+        return [m for m in models if not held or model_tier(target, m) != "top"]
+    if review and not held:
+        tier = "top"
     top = TIERS.index(tier)
     cap = cap_of(target)
     if cap:
@@ -328,8 +334,10 @@ def tier_chain(target, tier, fallbacks=(), now=None):
     for t in reversed(TIERS[:top + 1]):
         if by.get(t) and by[t] not in chain:
             chain.append(by[t])
+    if held:  # fill() may have promoted the flagship into either lower tier
+        chain = [m for m in chain if m != by["top"]]
     live = [m for m in chain if not refused(target, m, now)]
-    return live or chain[-1:]  # never nothing to try: the lowest tier is tried even when refused
+    return live or chain[-1:]  # try the lowest eligible tier even when refused
 
 
 def model_tier(target, model):

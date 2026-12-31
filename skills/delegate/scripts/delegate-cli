@@ -11,6 +11,8 @@ import os
 import re
 import secrets
 import shutil
+import stat
+import tempfile
 import signal
 import subprocess
 import sys
@@ -119,10 +121,10 @@ Exit 4 from run: a named --target breaks the --content rule: nothing runs and no
   audit   a security review, hard debugging, release gating (best model, high effort)
   An org-billed account behind pace on its budget runs at medium effort at most, and for open content a run on it alone exits
   3 while the calling Claude session's own pool is not behind pace: use a built-in subagent (only that held account; personal or internal
-  content has no such exit and is never steered to your own account). claude:personal2 and codex:personal
-  never take the best tier. claude:work's monthly quota: once Sonnet and Opus are refused it runs Haiku until the
+  content has no such exit and is never steered to your own account). claude:personal2, codex:personal2 and
+  agy-claude:personal2 never take the best tier. claude:work's monthly quota: once Sonnet and Opus are refused it runs Haiku until the
   month resets, so it takes lookups first and no audits. Accounts are picked best pace first, so they drain evenly.
-Targets: agy:personal agy:personal2 agy-claude:personal codex:personal codex:personal2 claude:personal claude:personal2 codex:work
+Targets: agy:personal agy:personal2 agy-claude:personal agy-claude:personal2 codex:personal codex:personal2 claude:personal claude:personal2 codex:work
   claude:work. A Claude Code session's own personal account is never picked; a Codex or agy
   caller gets another family first. The personal2 accounts are another person's: each runs only while its owner is
   idle and within its share of the week, and never writes. Org-billed (metered)
@@ -131,7 +133,7 @@ Surge: one of your own accounts whose week would lapse unused at normal pace is 
   (--write and high effort still try the org-billed accounts first) and used hard.
 
 Children start in a snapshot of the current git repository (tracked and untracked files, not
-ignored ones), so their edits land in the snapshot, not your tree; outside a repository they
+ignored ones), so their edits land in the snapshot, not your tree (saved as `changes.patch` in the run folder); outside a repository they
 start in an empty directory. This is not a sandbox: agy and --write children can still reach
 other paths. They get no SSH agent, GitHub token or gh config in their environment, so pushing
 or commenting is not ordinary, but a child with a shell could still reach your keyring.
@@ -207,7 +209,7 @@ LAPSE_SLOT_STEP = knob("LAPSE_SLOT_STEP", 15, 10, 90,
 
 
 def slot_file(target, k):
-    return f"{b.HOME}/.cache/delegate/{target.replace(':', '-')}{'' if k == 0 else f'.{k}'}.lock"
+    return f"{b.HOME}/.cache/delegate/{b.login_of(target).replace(':', '-')}{'' if k == 0 else f'.{k}'}.lock"
 
 
 def slots_allowed(why):
@@ -402,7 +404,7 @@ def leases_active(target, now=None):
             if lock:
                 fcntl.flock(lock, fcntl.LOCK_SH)  # waits for a lease being taken: its check and write are one step under the lock
             with open(LEASES) as f:
-                return [x for x in json.load(f).get(target, []) if isinstance(x.get("until"), (int, float)) and x["until"] > now]
+                return [x for x in json.load(f).get(b.login_of(target), []) if isinstance(x.get("until"), (int, float)) and x["until"] > now]
         finally:
             if lock:
                 lock.close()
@@ -434,7 +436,7 @@ def lease_update(fn):
 
 def held_slots_in(target, leases):
     """held_slots with the leases given (inside lease_update, which holds the lock)."""
-    return sum(slot_held(target, k) for k in range(LAPSE_SLOTS_MAX)) + len(leases.get(target, []))
+    return sum(slot_held(target, k) for k in range(LAPSE_SLOTS_MAX)) + len(leases.get(b.login_of(target), []))
 
 
 def held_slots(target):
@@ -473,7 +475,7 @@ def pending(target):
             with open(f"{d}/plan.json") as f:
                 plan, written = json.load(f), os.fstat(f.fileno()).st_mtime
             first = plan["targets"][:1] if plan.get("chain") else plan["targets"]  # a later step takes its slot in its turn
-            if not any(t == target and not any(os.path.exists(f"{d}/{i}.{x}") for x in ("slot", "status"))
+            if not any(t in b.TARGETS and b.login_of(t) == b.login_of(target) and not any(os.path.exists(f"{d}/{i}.{x}") for x in ("slot", "status"))
                        for i, t in enumerate(first, 1)):
                 continue
             if (plan.get("pid") or not plan.get("by")) and stamp - written >= 60:
@@ -833,8 +835,10 @@ def pick(group, diverse, now, exclude_agy=False, exclude_shared=False, careful=F
             n = 1
         if diverse and tier == [b.ANCHOR] and b.TARGETS[b.ANCHOR].family in {b.TARGETS[t].family for t in picked}:
             continue  # its family is already there: not even read
+        taken = {b.login_of(t) for t in picked if b.TARGETS[t].other}  # another person's login: one run
         got, more = pick_tier(tier, n, now, exclude_agy, exclude_shared,
-                              avoid={b.TARGETS[t].family for t in picked}, skip=skip,
+                              avoid={b.TARGETS[t].family for t in picked},
+                              skip=set(skip) | {t for t in b.TARGETS if b.login_of(t) in taken},
                               allow_hold=not any(n.endswith(": one run only") for n in notes),  # one hold per call
                               first=hot, group=group, kind=kind)
         if diverse and tiers[-1] == [b.ANCHOR] and i < len(tiers) - 1:  # the anchor still to come: it joins a panel only for a
@@ -902,6 +906,8 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
             notes.append(f"skipped {t}: {held}")
         if not b.TARGETS[t].other:
             return checked.get(t, (True,))[0]
+        if any(b.login_of(x) == b.login_of(t) for x in picked):
+            return False
         if t not in checked:  # a held account is skipped, not failed later
             checked[t] = ((False, busy_text(t, now)) if slots_busy(t, now)
                           else shared_ok(t, now, audit=kind == "audit") if b.TARGETS[t].shared else (True, ""))
@@ -913,7 +919,8 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
 
     good = [r for r in cands if r["verdict"] != "hold"]
     # A Codex or agy caller can't tell which of its accounts it runs on: another family first spreads the load.
-    good.sort(key=lambda r: (b.TARGETS[r["target"]].family in avoid, r["verdict"] != "surge", r["target"] not in first,
+    good.sort(key=lambda r: (b.TARGETS[r["target"]].family in avoid, r["verdict"] != "surge", b.borrowed(r["target"]),
+                             r["target"] not in first,
                              b.TARGETS[r["target"]].family == CLI_FAMILY.get(cli)
                              or b.TARGETS[r["target"]].tool == cli))  # an agy caller may itself run a Claude model
     holds = []
@@ -928,11 +935,15 @@ def pick_tier(targets, diverse, now, exclude_agy=False, exclude_shared=False, av
     n = diverse or 1
     picked = []
     if diverse:
-        for fam in sorted(FAMILY_ORDER[cli], key=lambda f: f in avoid):  # families an earlier tier lacks first
-            for r in good:
-                if len(picked) < n and b.TARGETS[r["target"]].family == fam and ok(r):
-                    picked.append(r["target"])
-                    break
+        filled = set()
+        for lend in (False, True):  # every native model first: a borrowed one must not take its login's one run
+            for fam in sorted(FAMILY_ORDER[cli], key=lambda f: f in avoid):  # families an earlier tier lacks first
+                for r in good:
+                    if (fam not in filled and len(picked) < n and b.TARGETS[r["target"]].family == fam
+                            and (lend or not b.borrowed(r["target"]) or r["verdict"] == "surge") and ok(r)):
+                        picked.append(r["target"])
+                        filled.add(fam)
+                        break
     metered = METERED_TARGETS
     held = None
     if diverse and allow_hold:  # a family missing from the panel is worth its one held run more than a repeat
@@ -981,7 +992,7 @@ def git(*args, cwd, env=None, check=True):
 
 
 def snapshot(cwd, rundir):
-    """-> (workdir, description, repo top or None). A standalone repository whose files are the caller's tracked and
+    """-> (workdir, description, repo top or None, patch base). A standalone repo with the caller's tracked and
     untracked files (ignored ones left out), at the caller's HEAD with the changes unstaged, so `git diff` and `git
     status` read as in the caller's tree. It borrows the caller's objects read-only and has copies of its branches
     and tags but shares no refs, stash, config or hooks, so nothing a child does there reaches the caller's
@@ -993,7 +1004,7 @@ def snapshot(cwd, rundir):
     if not top:
         d = f"{rundir}/empty"
         os.makedirs(d)
-        return d, "an empty directory (not in a git repository)", None
+        return d, "an empty directory (not in a git repository)", None, ()
     head = git("rev-parse", "--verify", "-q", "HEAD", cwd=top, check=False)
     if not head:
         die("this repository has no commit yet; commit once or use --in-place")
@@ -1005,6 +1016,8 @@ def snapshot(cwd, rundir):
     tree = git("write-tree", cwd=top, env=env)
     os.unlink(env["GIT_INDEX_FILE"])
     wt = f"{rundir}/src"
+    os.mkdir(wt)
+    root = os.lstat(wt)
     git("init", "-q", "--template=", wt, cwd=rundir)  # no template: no hooks
     for key in ("commit.gpgsign", "tag.gpgsign"):  # no one is there to touch a signing key: commits just work
         git("config", key, "false", cwd=wt)
@@ -1020,11 +1033,141 @@ def snapshot(cwd, rundir):
     rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(top))
     workdir = os.path.normpath(os.path.join(wt, rel))
     os.makedirs(workdir, exist_ok=True)  # an empty or ignored-only directory is not in the snapshot
-    return workdir, f"a snapshot of {top}", top
+    return workdir, f"a snapshot of {top}", top, (tree, objects, str(root.st_dev), str(root.st_ino))
 
 
-def drop_snapshot(rundir):
-    shutil.rmtree(f"{rundir}/src", ignore_errors=True)
+PATCH_SECONDS = 15
+PATCH_BYTES = 1024 * 1024
+
+
+def copy_edits(src, dest):
+    """Copy through pinned directory descriptors. Git only sees this private tree, even during a rename."""
+    entries, room = 100_000, 128 * 1024 * 1024
+
+    def copy(fd, out):
+        nonlocal entries, room
+        with os.scandir(fd) as files:
+            for entry in files:
+                name = entry.name
+                if name.lower() == ".git":
+                    if out == dest and name == ".git":
+                        continue  # the child's own repository
+                    raise ValueError("nested repository")
+                entries -= 1
+                if entries < 0:
+                    raise ValueError("too many files")
+                path = os.path.join(out, name)
+                mode = entry.stat(follow_symlinks=False).st_mode
+                if stat.S_ISDIR(mode):
+                    os.mkdir(path)
+                    child = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    try:
+                        copy(child, path)
+                    finally:
+                        os.close(child)
+                elif stat.S_ISLNK(mode):
+                    if name.lower() in (".gitattributes", ".gitignore", ".gitmodules"):
+                        raise ValueError("linked Git metadata")
+                    os.symlink(os.readlink(name, dir_fd=fd), path)
+                elif stat.S_ISREG(mode):
+                    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
+                        info = os.fstat(f.fileno())
+                        room -= info.st_size
+                        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or room < 0:
+                            raise ValueError("unsafe or oversized file")
+                        with open(path, "xb") as dst:
+                            while chunk := f.read(65536):
+                                dst.write(chunk)
+                                if dst.tell() > info.st_size:
+                                    raise ValueError("file grew during capture")
+                        os.chmod(path, 0o755 if info.st_mode & stat.S_IXUSR else 0o644)
+                else:
+                    raise ValueError("special file")
+
+    copy(src, dest)
+
+
+def capture_patch(tree, objects, dev, ino):
+    """One disposable process group for the walk and all Git commands."""
+    import resource
+
+    os.mkdir("tree")
+
+    def run(*args, stdout=subprocess.DEVNULL):
+        subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd="tree", check=True, stdout=stdout)
+
+    run("init", "-q", "--template=", ".")
+    src = os.open("../src", os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(src)
+        if (st.st_dev, st.st_ino) != (int(dev), int(ino)):
+            raise ValueError("snapshot replaced")
+        copy_edits(src, "tree")
+    finally:
+        os.close(src)
+
+    with open("tree/.git/objects/info/alternates", "w") as f:
+        f.write(objects + "\n")
+    run("read-tree", tree)
+    run("add", "-f", "-A")
+    resource.setrlimit(resource.RLIMIT_FSIZE, (PATCH_BYTES, PATCH_BYTES))
+    run("diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", tree, stdout=None)
+
+
+def save_patch(rundir, base):
+    """Bound the whole capture, including Git's children, and publish only a complete diff."""
+    env = {"PATH": os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)),
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1", "HOME": os.devnull}
+    try:
+        with tempfile.TemporaryDirectory(dir=rundir) as work, open(f"{work}/patch", "wb") as patch:
+            proc = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_patch", *base], cwd=work,
+                                    env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                                    stdout=patch, stderr=subprocess.DEVNULL)
+            try:
+                if proc.wait(timeout=PATCH_SECONDS):
+                    return False
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                return False
+            if patch.tell() > PATCH_BYTES:
+                return False
+            if patch.tell():
+                os.replace(patch.name, f"{rundir}/changes.patch")
+            return True
+    except OSError:
+        return False
+
+
+def drop_snapshot(rundir, base=(), *, scratch=False):
+    src = f"{rundir}/src"
+    if not os.path.lexists(src):
+        return True
+    marker = f"{rundir}/patch-failed"
+    try:
+        open(marker, "x").close()  # claim it once, even if killed during capture
+        # Only the live supervisor knows the base or that this was confined scratch space.
+        saved = save_patch(rundir, base) if base else scratch
+        if not saved:
+            print(f"delegate: could not save the snapshot's edits; recover them from {src}", file=sys.stderr)
+            return False
+        shutil.rmtree(src)
+        os.unlink(marker)
+        return True
+    except OSError:
+        return False
+
+
+def never_started(rundir):
+    """Whether no supervisor published a pid: it starts no worker before it has."""
+    if os.path.exists(f"{rundir}/done"):
+        return False
+    try:
+        with open(f"{rundir}/plan.json") as f:
+            return not json.load(f).get("pid")
+    except ValueError:
+        return False
 
 
 def sweep():
@@ -1038,9 +1181,9 @@ def sweep():
                         lock_held(f"{d}/{n}") for n in os.listdir(d) if n.endswith(".audit"))):
                     continue
                 shutil.rmtree(d, ignore_errors=True)
-            elif os.path.isdir(f"{d}/src") and not alive(d):
+            elif os.path.lexists(f"{d}/src") and not os.path.exists(f"{d}/patch-failed") and not alive(d):
                 kill_sessions(child_pids(d))
-                drop_snapshot(d)
+                drop_snapshot(d, scratch=never_started(d))  # no supervisor ever ran: there are no edits to save
         except OSError:
             pass
 
@@ -1111,7 +1254,7 @@ def exec_pending(pid, started):
 
 def is_supervisor(pid, rundir, started=None):
     """A live pid is this run's supervisor, not a stranger that got the number after a reboot: where /proc exists, its
-    command line must be `_supervise <rundir>`; elsewhere (macOS) it inherits the launcher's log lock."""
+    command line must include `_supervise <rundir>`; elsewhere (macOS) it inherits the launcher's log lock."""
     if not os.path.isdir("/proc/self"):
         return lock_held(f"{rundir}/supervisor.log")
     try:
@@ -1145,7 +1288,10 @@ def personal_paces(own, now):
 
 
 def budget_held(target, now):
-    """True for an org-billed account behind pace on, or past, its recorded budget (`delegate used`)."""
+    """True for an org-billed account behind pace on, or past, its recorded budget (`delegate used`), and for an own
+    account that has used more of its week than an even spend would by now."""
+    if b.own_long_pool(target, now):
+        return True
     got = target in METERED_TARGETS and b.recorded(target, now)
     return bool(got) and got[0] in ("hold", "blocked")
 
@@ -1434,7 +1580,7 @@ def cmd_run(a):
                 die(f"{t} is this session's own account: {builtin_fallback()}")
             if b.TARGETS[t].other and a.write:
                 die(f"{t} is another person's account: its runs are read-only")
-            if b.TARGETS[t].other and a.target.count(t) > 1:
+            if b.TARGETS[t].other and sum(x in b.TARGETS and b.login_of(x) == b.login_of(t) for x in a.target) > 1:
                 die(f"{t} is another person's account: one run at a time")
         if len(a.target) > 6:
             die("at most 6 targets per run")
@@ -1502,7 +1648,7 @@ def cmd_run(a):
         notes.append(spare)
     capped = [t for t in dict.fromkeys(targets) if budget_held(t, now)]
     if capped and a.effort not in ("low", "medium"):
-        notes.append(f"{', '.join(capped)}: behind pace on its budget, so medium effort at most")
+        notes.append(f"{', '.join(capped)}: ahead of an even spend, so medium effort at most")
     os.makedirs(RUNS, mode=0o700, exist_ok=True)
     now = datetime.now(timezone.utc)  # the run starts here, however long reading the accounts took
     rundir = f"{RUNS}/{now:%Y%m%dT%H%M%S}-{secrets.token_hex(3)}"
@@ -1515,13 +1661,14 @@ def cmd_run(a):
         if pick_lock:
             pick_lock.close()
         sweep()  # after the lock: it may wait 15 s for each killed run's children
+        base = ()
         if a.in_place:
             workdir, where, top = os.getcwd(), "your directory (in place)", None
         elif confined:  # nothing of the caller's directory: what the run may read is named with --allow-read
             workdir, where, top = f"{rundir}/src", "an empty folder (confined)", None
             os.mkdir(workdir, 0o700)
         else:
-            workdir, where, top = snapshot(os.getcwd(), rundir)
+            workdir, where, top, base = snapshot(os.getcwd(), rundir)
             if top:  # paths the caller cites into its tree point into the snapshot instead
                 prompt = prompt.replace(top.rstrip("/") + "/", f"{rundir}/src/")
         if "verdict" not in prompt.lower() and not a.write:
@@ -1545,10 +1692,10 @@ def cmd_run(a):
         write_json(f"{rundir}/plan.json", plan)
         with open(f"{rundir}/supervisor.log", "w") as log:
             fcntl.flock(log, fcntl.LOCK_EX)
-            proc = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_supervise", rundir],
+            started = True  # an interrupt inside or after the spawn may leave a live child; sweep decides
+            proc = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_supervise", rundir, *base],
                                     cwd=rundir, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                     start_new_session=True)
-            started = True
         plan["pid"] = proc.pid
         write_json(f"{rundir}/plan.json", plan)
     except BaseException:
@@ -2203,11 +2350,12 @@ def run_one(rundir, i, target, prompt_file, plan):
             lock.close()
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: not started: not in a lapse ({why})"}
+        allowed = slots_allowed(why) if b.TARGETS[target].shared else 1
         for _ in range(20):  # two that came together each count the other: the one in the first slot waits for the other to leave
-            if lock.name != slot_file(target, 0) or held_slots(target) <= slots_allowed(why):
+            if lock.name != slot_file(target, 0) or held_slots(target) <= allowed:
                 break
             time.sleep(0.1)
-        if held_slots(target) > slots_allowed(why):  # counts this run's own slot; the slot can be free while others run
+        if held_slots(target) > allowed:  # counts this run's own slot; the slot can be free while others run
             lock.close()
             return {"target": target, "ok": False, "secs": 0,
                     "line": f"FAIL {target}: busy with another delegated run (run again for another account)"}
@@ -2326,11 +2474,11 @@ def run_retrying(rundir, i, target, plan):
             return res
         nxt = {**plan, "keep_model": plan["keep_model"] and b.TARGETS[more[0]].kind == b.TARGETS[target].kind,
                **({"lapse_only": False} if spill else {})}  # the lapse rule was for the named account
-        if more[0] in b.WORK_TARGETS or plan.get("kind") == "audit":  # the plan names the first account: this attempt is
-            # spending the work budget too, and an audit is counted where it runs (audits_in_flight)
-            try:
-                write_json(f"{rundir}/attempt-{i}.json", {"target": more[0], "started": time.time()})
-            except OSError:
+        # The plan names only the first account. Reserve the retry before releasing the pick lock.
+        try:
+            write_json(f"{rundir}/attempt-{i}.json", {"target": more[0], "started": time.time()})
+        except OSError:
+            if plan.get("kind") == "audit" or more[0] in b.WORK_TARGETS:
                 return res
     finally:
         if lock:
@@ -2339,7 +2487,7 @@ def run_retrying(rundir, i, target, plan):
     return {**res2, "after": f"{target} {'not installed' if cls == 'missing' else 'not started' if cls == 'shared' else cls}"}
 
 
-def cmd_supervise(rundir):
+def cmd_supervise(rundir, *base):
     with open(f"{rundir}/plan.json") as f:
         plan = json.load(f)
     tl = plan.get("targets") if isinstance(plan, dict) else None
@@ -2408,7 +2556,7 @@ def cmd_supervise(rundir):
         for i, t in enumerate(targets, 1):
             if i not in results:
                 done(i, {"target": t, "ok": False, "secs": 0, "line": f"FAIL {t}: run stopped before it finished"})
-        drop_snapshot(rundir)
+        drop_snapshot(rundir, base, scratch=plan.get("confine", False))
         record = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "caller": plan["caller"],
                   "group": plan["group"], "mode": "chain" if plan["chain"] else "parallel",
                   "snapshot": plan["workdir"].startswith(rundir), "secs": round(time.time() - plan["started"]),
@@ -2448,8 +2596,14 @@ def report(rundir):
             failed |= finished
     if gone:  # the supervisor was killed outright: stop what it left running, then clean up, once
         kill_sessions(child_pids(rundir))
-        drop_snapshot(rundir)
+        ours = os.path.dirname(os.path.realpath(rundir)) == os.path.realpath(RUNS)  # status takes any directory
+        drop_snapshot(rundir, scratch=ours and never_started(rundir))
         open(f"{rundir}/done", "w").close()
+    if finished and os.path.exists(f"{rundir}/patch-failed"):
+        print(f"FAIL: snapshot capture failed; recover the edits from {rundir}/src before the run expires")
+        failed = True
+    elif finished and os.path.exists(f"{rundir}/changes.patch"):
+        print(f"the snapshot's edits (apply with git apply): {rundir}/changes.patch")
     return finished, failed
 
 
@@ -2781,15 +2935,15 @@ ADVICE_SURGE_RUNS = knob("ADVICE_SURGE_RUNS", 3, 1, 8,
 
 
 def pair_of(target):
-    """The agent-start pair for a target: claude/work, codex/personal2 ... (agy's Claude/GPT pools run as agy/personal)."""
-    return "agy/personal" if target == "agy-claude:personal" else target.replace(":", "/")
+    """The agent-start pair for a target: claude/work, codex/personal2 ... (agy's Claude/GPT pools run as agy of the same account)."""
+    return target.replace("agy-claude:", "agy:").replace(":", "/")
 
 
 def pick_from(advice):
     """The advice to run on, from a list of account_advice: of those with runs to start, the most urgent first, then the
     one nearest its reset. None when no account may start one."""
     ready = [a for a in advice if a["runs_now"] > 0]
-    return max(ready, key=lambda a: (a["urgency"], -(datetime.fromisoformat(a["next_reset"]).timestamp()
+    return max(ready, key=lambda a: (not b.borrowed(a["target"]) or a.get("verdict") == "surge", a["urgency"], -(datetime.fromisoformat(a["next_reset"]).timestamp()
                                                       if a["next_reset"] else 9e12)), default=None)
 
 
@@ -2801,7 +2955,7 @@ def cmd_lease(argv):
         die(usage)
     sub_, rest = argv[0], argv[1:]
     if sub_ == "list":
-        for t in sorted({t for t in b.TARGETS if leases_active(t)}):
+        for t in sorted({b.login_of(t) for t in b.TARGETS if leases_active(t)}):
             for x in leases_active(t):
                 print(f"{t} {x['id']} until {datetime.fromtimestamp(x['until'], timezone.utc):%H:%M}Z")
         return 0
@@ -2816,7 +2970,8 @@ def cmd_lease(argv):
         if rest and rest[0] not in {x["id"] for x in leases_active(target)}:
             print(f"no such lease on {target}: {rest[0]}", file=sys.stderr)
             return 1
-        lease_update(lambda d: d.update({target: [x for x in d.get(target, []) if rest and x["id"] != rest[0]]}))
+        key = b.login_of(target)
+        lease_update(lambda d: d.update({key: [x for x in d.get(key, []) if rest and x["id"] != rest[0]]}))
         print(f"ok: released {rest[0] if rest else 'all leases on ' + target}")
         return 0
     if sub_ != "acquire" or len(rest) != 2 or rest[0] != "--ttl":
@@ -2841,16 +2996,17 @@ def lease_acquire(target, ttl):
     """Take one lease on `target` for `ttl` minutes if a slot is free (the caller holds the pick lock). -> exit code."""
     now = datetime.now(timezone.utc)
     allowed = 1  # more only in a lapse, while other holds are already there to be counted against its 5h room
-    if holding(target):
+    if b.TARGETS[target].shared and holding(target):
         good, why = shared_ok(target, now)
         allowed = slots_allowed(why) if good and not lapse_cut(target, why, now)[1] else 1
     lid = f"{int(time.time())}-{os.urandom(3).hex()}"
     won = []
 
     def take(d):  # under the lock, so two schedulers cannot both see a free slot: count after adding, and give back if over
-        d.setdefault(target, []).append({"id": lid, "until": time.time() + ttl * 60})
+        key = b.login_of(target)
+        d.setdefault(key, []).append({"id": lid, "until": time.time() + ttl * 60})
         if len(pending(target)) + held_slots_in(target, d) > allowed:  # a run just announced holds it too
-            d[target] = [x for x in d[target] if x["id"] != lid]
+            d[key] = [x for x in d[key] if x["id"] != lid]
         else:
             won.append(lid)
     lease_update(take)
@@ -2883,7 +3039,8 @@ def cmd_pick(argv):
         t, _, n = spec.partition("=")
         if t not in b.TARGETS or not (n.isascii() and n.isdigit()):
             die("usage: --in-flight TARGET=N (N sessions already started there)")
-        flying[t] = flying.get(t, 0) + int(n)
+        key = b.login_of(t) if b.TARGETS[t].other else t
+        flying[key] = flying.get(key, 0) + int(n)
     fams = {b.TARGETS[t].tool for t in b.TARGETS} | {pair_of(t) for t in b.TARGETS}
     if a.family and a.family not in fams:
         die(f"--family is a tool or an agent-start pair: {', '.join(sorted(fams))}")
@@ -2903,7 +3060,8 @@ def cmd_pick(argv):
         probe = [x for x in t if b.TARGETS[x].shared] if a.probe_shared else ()
         out = []
         for r in b.rows(t, now, probe_shared=probe, reuse=b.SHARED_PROBE_MAX_AGE):
-            adv = {**account_advice(r, now), "tier": "accounts", "in_flight": flying.get(r["target"], 0)}
+            key = b.login_of(r["target"]) if b.TARGETS[r["target"]].other else r["target"]
+            adv = {**account_advice(r, now), "tier": "accounts", "in_flight": flying.get(key, 0)}
             if a.kind == "audit" and adv["runs_now"]:
                 going = len(audits_in_flight(r["target"]))
                 room = audit_room(r["pools"], now)
@@ -3392,10 +3550,13 @@ def main():
         a = p.parse_args(rest)
         cmd_wait(a.dir, 0 if cmd == "status" else a.timeout)
     elif cmd == "_supervise":
-        cmd_supervise(rest[0])
+        cmd_supervise(*rest)
     else:
         die(f"unknown command {cmd}; see delegate --help")
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["_patch"]:
+        capture_patch(*sys.argv[2:])
+    else:
+        main()
