@@ -418,6 +418,20 @@ class Tokens(unittest.TestCase):
         self.assertIn("in 3h", out)
         self.assertNotIn("will lapse", out)
 
+    def test_a_spent_account_week_stops_the_model_catch_up(self):
+        now = datetime.now(timezone.utc)
+        pools = [b.Pool("week", 0, b.WEEK, now + b.DAY), b.Pool("week opus", 90, b.WEEK, now + b.DAY, "opus")]
+        out = b_render([dict(row("claude:personal"), pools=pools)], now, 100)
+        self.assertNotIn("a day to catch up", out)
+        self.assertNotIn("catch up before", out)
+
+    def test_a_spent_short_window_does_not_hide_a_certain_loss(self):
+        now = datetime.now(timezone.utc)
+        spent = b.Pool("5h", 0, b.H5, now + timedelta(hours=1))
+        week = b.Pool("week", 90, b.WEEK, now + b.DAY)
+        self.assertEqual(b.account_pacing([(spent, None), (week, {"level": "bad"})])["level"], "bad")
+        self.assertEqual(b.account_pacing([(spent, None), (week, {"level": "warn"})])["level"], "blocked")
+
     def test_loss_before_idle(self):
         now = datetime.now(timezone.utc)
         week = b.Pool("week", 80, b.WEEK, now + 4 * b.DAY)
