@@ -376,10 +376,11 @@ $prompt"
     # No connectors, plugins, browser, memory or analytics (web search stays on).
     opts=(--ephemeral --skip-git-repo-check -c analytics.enabled=false -c feedback.enabled=false)
     for f in apps plugins browser_use computer_use memories; do opts+=(--disable "$f"); done
+    # A shared run also skips the account's config and rules: an MCP server there could start agents.
     # --web off: no web search, no network for the shell, and none of the user's config (its MCP servers, exporters) or
     # rules (an allow rule runs its command outside the sandbox).
     [[ $web != off ]] || opts+=(-c 'web_search="disabled"' -c sandbox_workspace_write.network_access=false)
-    [[ -z $fenced ]] || opts+=(--ignore-user-config --ignore-rules)
+    [[ -z $fenced$shared ]] || opts+=(--ignore-user-config --ignore-rules)
     # A shared run starts no subagents: no run slot or cap of their own, and they may pick a costlier model.
     # (the account's own config can turn multi_agent_v2 on, which agents.enabled does not override)
     [[ -z $shared ]] || opts+=(-c agents.enabled=false --disable multi_agent --disable multi_agent_v2)
