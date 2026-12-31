@@ -28,6 +28,9 @@ for _k in [k for k in os.environ if k.startswith("DELEGATE_LIMIT")]:  # the test
     del os.environ[_k]
 os.environ["DELEGATE_LIMITS_FILE"] = os.devnull
 os.environ["DELEGATE_RESETS_FILE"] = os.path.join(tempfile.mkdtemp(), "no-resets.json")  # not this machine's declared resets
+_home = tempfile.mkdtemp()  # nothing of this machine: a live run's slot files and cached readings changed results
+atexit.register(shutil.rmtree, _home, True)
+os.environ["HOME"] = _home
 _loader = importlib.machinery.SourceFileLoader("delegate_cli", os.path.join(SCRIPTS, "delegate-cli"))
 _spec = importlib.util.spec_from_loader("delegate_cli", _loader)
 cli = importlib.util.module_from_spec(_spec)
@@ -64,6 +67,13 @@ cli.box_usable = lambda: True  # bubblewrap works here, whatever this machine ha
 def row(target, verdict="ok", r=1.0, why="", age=0):
     age = None if verdict.startswith("unread") else age  # as readings() reports a never-read shared account
     return {"target": target, "verdict": verdict, "r": r, "why": why, "age": age, "pools": [], "own": False}
+
+
+def assume_linux(case):
+    """The picks assume Linux: on a Mac agy:personal is left out (keychain_only)."""
+    patch = unittest.mock.patch.object(sys, "platform", "linux")
+    patch.start()
+    case.addCleanup(patch.stop)
 
 
 def b_render(rs, now, width):
@@ -1030,9 +1040,7 @@ class Pick(unittest.TestCase):
         self.addCleanup(setattr, b, "hold_gap", b.hold_gap)
         self.gaps = {}  # target -> seconds before a held work account may take another run
         b.hold_gap = lambda t, now: self.gaps.get(t, 0)
-        patch = unittest.mock.patch.object(sys, "platform", "linux")  # the picks assume Linux (on a Mac agy:personal is left out)
-        patch.start()
-        self.addCleanup(patch.stop)
+        assume_linux(self)
         self.cache = {t: {"at": NOW.timestamp(), "pools": []} for t in b.TARGETS if not b.TARGETS[t].shared}  # read a moment ago
         self.cache["claude:personal2"] = {"at": 0, "pools": []}  # read before
         b.load_cache = lambda: self.cache
@@ -2664,6 +2672,7 @@ class StaleCopy(unittest.TestCase):
 
 class NudgeFixture:
     def setUp(self):
+        assume_linux(self)
         self.saved = b.caller, b.load_cache, b.judge, b.machine_profile
         b.caller = lambda: ("claude", "claude:personal")
         b.machine_profile = lambda: "work"
@@ -3476,6 +3485,7 @@ class Advice(unittest.TestCase):
     """`delegate advice`: runs to start now and how urgent burn-down is, per account (read-only)."""
 
     def setUp(self):
+        assume_linux(self)
         for name, val in (("slot_held", lambda t, k=0: False), ("leases_active", lambda t, now=None: [])):
             patch = unittest.mock.patch.object(cli, name, val)  # not this machine's real slots and leases: a live run holding
             patch.start()  # agy:personal2 made the "gets a run" case fail
@@ -4892,7 +4902,7 @@ class Wait(unittest.TestCase):
             f.write("delegate: plan.json has an unknown content class\n")
         code, out = self.wait()
         self.assertEqual(code, 1)
-        self.assertIn(f"the run was killed (see {self.dir}/supervisor.log)", out)
+        self.assertIn(f"the run was killed (see {os.path.realpath(self.dir)}/supervisor.log)", out)
 
     def test_status_is_the_command_that_answers_at_once(self):
         env = {k: v for k, v in os.environ.items() if k != "DELEGATE_DEPTH"}
