@@ -432,7 +432,9 @@ def attention(accounts, unauth, judged, now, b=None, banked=None, routes=None):
             when = f"{local_reset(p.reset, now)} (in {span(remaining)})"
             if j["state"] == "lapsing":
                 detail = f"will lapse: {j['pacing']['detail']} at {when}"
-            elif limit := b.spending_limit(p, x["pools"], now):
+            elif limit := b.spending_limit(p, x["pools"], now) or p.model and next(
+                    (q for q in x["pools"] if not q.model and b.same_scope(p, q) and q.left is not None and q.left < 1
+                     and q.reset and q.reset >= p.reset), None):  # the account's own week, as long as the model's
                 resume = f"resets {local_reset(limit.reset, now)} (in {span(limit.reset - now)})" if limit.reset else "refills"
                 detail = f"behind: use can resume when the {window_name(limit, b)} window {resume}"
             else:

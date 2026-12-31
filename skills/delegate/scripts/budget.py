@@ -421,16 +421,18 @@ def pacing(pool, pools, now, k, weekly_only=False):
 
 
 def account_pacing(paces):
-    """Any spent account window stops use, including short windows with no pacing of their own."""
+    """Any spent account window stops use, including short windows with no pacing of their own. Such a short window
+    refills, so it does not hide a longer limit's certain loss."""
     priority = ("blocked", "bad", "warn", "low", "good")
-    available = []
+    available, spent = [], None
     for p, pace in paces:
         if not p.model and p.left is not None and p.left < 1 and pace is None:
-            return dict(state="empty", level="blocked", word="blocked", detail="", used=100 - p.left,
-                        target_used=None, marker_left=None, lost=0, estimated=False)
+            spent = dict(state="empty", level="blocked", word="blocked", detail="", used=100 - p.left,
+                         target_used=None, marker_left=None, lost=0, estimated=False)
         if pace:
             available.append(pace)
-    return min(available, key=lambda pace: priority.index(pace["level"]), default=None)
+    best = min(available, key=lambda pace: priority.index(pace["level"]), default=None)
+    return spent if spent and (best is None or best["level"] not in ("blocked", "bad")) else best
 
 
 def surge(pools, now, k, was=None):
