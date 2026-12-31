@@ -147,6 +147,10 @@ rc=0; err=$(bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$
 if [[ $rc == 2 && $err == *"shared account"* ]]; then echo "ok   shared account needs delegate run"; else echo "FAIL shared: rc=$rc $err"; fail=1; fi
 rc=0; err=$(DELEGATE_SHARED_OK=1 DELEGATE_WRITE=1 bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" 2>&1) || rc=$?
 if [[ $rc == 2 && $err == *"read-only"* ]]; then echo "ok   shared account is read-only"; else echo "FAIL shared write: rc=$rc $err"; fail=1; fi
+printf '#!/bin/sh\necho "Not logged in · Please run /login"; exit 1\n' >"$tmp/bin/claude"; chmod +x "$tmp/bin/claude"
+rc=0; err=$(bash "$root/skills/delegate/scripts/delegate.sh" claude:personal "$tmp/prompt" "$tmp/out-nl" 2>&1) || rc=$?
+if [[ $rc == 3 && $err == *"signin failed: claude:personal (Not logged in"* ]]; then echo "ok   a signed-out claude is marked"
+else echo "FAIL claude signed out: rc=$rc $err"; fail=1; fi
 # The caller's environment cannot loosen a shared account's caps: model, effort, spend and time are clamped.
 cat >"$tmp/bin/claude" <<'STUB'
 #!/usr/bin/env bash
