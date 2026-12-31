@@ -2130,11 +2130,24 @@ class SharedTarget(unittest.TestCase):
         self.assertEqual(b.pacing(w, [w], NOW, 8, other=True)["word"], "underused")
 
     def test_an_open_declared_reset_lifts_the_share_line(self):
-        with unittest.mock.patch.object(b, "reset_lapse", lambda t, now: NOW + 10 * H):
-            self.assertFalse(b.share_paced("claude:personal2", NOW))
-        with unittest.mock.patch.object(b, "reset_lapse", lambda t, now: None):
-            self.assertTrue(b.share_paced("claude:personal2", NOW))
-            self.assertFalse(b.share_paced("claude:personal", NOW))
+        roomy, spent = [week(60, 40 * H)], [week(35, 40 * H)]
+        with unittest.mock.patch.object(b, "reset_extra", lambda t, now: 0.0):
+            with unittest.mock.patch.object(b, "reset_lapse", lambda t, now: NOW + 20 * H):
+                self.assertFalse(b.share_paced("claude:personal2", roomy, NOW))
+                self.assertTrue(b.share_paced("claude:personal2", spent, NOW))  # too little kept: routing keeps the caps
+            with unittest.mock.patch.object(b, "reset_lapse", lambda t, now: None):
+                self.assertTrue(b.share_paced("claude:personal2", roomy, NOW))
+                self.assertFalse(b.share_paced("claude:personal", roomy, NOW))
+
+    def test_a_week_over_its_share_is_the_reason_before_a_busy_5h(self):
+        verdict, _, why = b.shared_assess([five(40, 2 * H), week(20, 117 * H)], NOW)
+        self.assertEqual(verdict, "blocked")
+        self.assertIn("share so far", why)
+
+    def test_a_rolled_over_window_never_binds(self):
+        pools = [five(100, -1 * H), week(100, 95 * H)]
+        got = b.summary(pools, [None, None], "ok", "", 0, NOW)
+        self.assertEqual([(r["at"], r["binds"]) for r in got["resets"]], [(pools[1].reset.timestamp(), True)])
 
     def test_summary_never_shows_a_short_window_as_the_week_and_names_the_model_week(self):
         pools = [five(100, 2 * H), b.Pool("week", 0, b.WEEK, None)]

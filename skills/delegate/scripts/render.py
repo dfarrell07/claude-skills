@@ -274,7 +274,7 @@ def judge_account(x, b, now, k=None, facts=None):
     pools = x["pools"]
     weekly = weekly_only(facts, now)
     return [judge(p, now, b, b.is_short(p, [q for q in pools if q.model == p.model]), pools, k, weekly,
-                  b.share_paced(x["target"], now))
+                  b.share_paced(x["target"], x["pools"], now))
             for p in sorted(pools, key=lambda p: (p.window, p.model or ""))]
 
 

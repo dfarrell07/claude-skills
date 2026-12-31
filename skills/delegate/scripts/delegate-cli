@@ -2857,7 +2857,7 @@ def cmd_tokens(argv):
         rows = b.rows_json(accounts)
         paced = []
         for j, x in zip(rows, accounts):
-            other = b.share_paced(x["target"], now)
+            other = b.share_paced(x["target"], x["pools"], now)
             j["plan"] = [pl for pl in (b.plan(p, now, other) for p in x["pools"] if p.left is not None) if pl]
             weekly_only = render.weekly_only(facts.get(x["target"]), now)
             for entry, pool in zip(j["pools"], x["pools"]):
@@ -3148,7 +3148,7 @@ def account_advice(row, now):
     Read-only, from the last reading (a shared account is never probed). Pacing stays delegate's: callers submit work."""
     t, v, pools = row["target"], row["verdict"], row["pools"]
     weeks = [] if isinstance(pools, str) else [p for p in pools if p.model is None and p.window == b.WEEK and p.reset]
-    other = b.share_paced(t, now)
+    other = b.share_paced(t, pools, now)
     plans = [x for x in (b.plan(p, now, other) for p in weeks) if x]
     behind = max((pl["line"] - pl["used"] for p in weeks for pl in [b.plan(p, now, other)]
                   if pl and pl["state"] == "behind" and not b.spend_blocked(p, pools, now)), default=0)
