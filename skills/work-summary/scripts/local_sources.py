@@ -264,7 +264,17 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
             foreign = False
         (exclusions if foreign else unreadable).append(str(error.filename))
 
-    home_state = tuple(str(home_real / name) + os.sep for name in HOME_STATE_DIRS) if home_real else ()
+    def directory_id(path):
+        try:
+            info = path.stat()
+            return info.st_dev, info.st_ino
+        except OSError:
+            return None
+
+    # resolve() can preserve an alias's spelling on case-insensitive volumes.
+    home_state = {directory_id(home_real / name) for name in HOME_STATE_DIRS} if home_real else set()
+    home_state.discard(None)
+
     for root in dict.fromkeys(scan_roots):
         try:
             if not root.is_dir():
@@ -313,7 +323,8 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
             for name in sorted(dirs):
                 child = current / name
                 try:
-                    target = child.resolve() if child.is_symlink() else real / name
+                    is_link = child.is_symlink()
+                    target = child.resolve() if is_link else real / name
                 except (OSError, RuntimeError):
                     warn(f'Cannot resolve scan directory {child}; local coverage is incomplete.')
                     exclusions.append(str(child))
@@ -330,7 +341,8 @@ def collect_local(roots, start, end, warn, api=None, identity=None, author_email
                 dependency_cache = any((target_text + os.sep).startswith(prefix) for prefix in dependency_prefixes)
                 hidden_state = (name in STATE_DIRS or any(part in STATE_DIRS for part in parts)
                                 or (name in HOME_STATE_DIRS and real == home_real)
-                                or (target_text + os.sep).startswith(home_state))
+                                or (is_link and any(directory_id(parent) in home_state
+                                                    for parent in (target, *target.parents))))
                 excluded_target = any(part in PRUNED or part.startswith('pytest-of-') for part in parts)
                 if name in PRUNED or name.startswith('pytest-of-') or dependency_cache or hidden_state or excluded_target:
                     if name != '.git':
