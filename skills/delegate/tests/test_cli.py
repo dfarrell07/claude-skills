@@ -601,16 +601,17 @@ class Tokens(unittest.TestCase):
         self.assertEqual(blocked["pacing"]["state"], "empty")
         self.assertEqual(blocked["pools"][0]["pacing"]["lost"], 95)
         self.assertEqual(bad["pacing"], bad["pools"][0]["pacing"])
+        self.assertEqual((bad["summary"]["state"], bad["summary"]["left"]), ("ok", 0.95))
+        self.assertEqual(set(data["total"]), {"left", "target"})
         self.assertEqual(set(bad["pacing"]), {"state", "level", "word", "detail", "used", "target_used",
                                               "marker_left", "lost", "estimated"})
-        # its caps (60% of each 5h window and an 81% week until the lapse) leave 62 of the 95 spendable
-        self.assertEqual((round(bad["pacing"]["lost"], 1), bad["pacing"]["level"]), (32.6, "bad"))
+        self.assertEqual((bad["pacing"]["lost"], bad["pacing"]["level"]), (8, "bad"))
         self.assertNotIn("pacing", bad["pools"][1])
         self.assertIsNone(short["pacing"])
         self.assertNotIn("pacing", short["pools"][1])
         self.assertIn("target pace", out)
         self.assertIn("will lapse", out)
-        self.assertIn("33% can no longer be used before the reset", " ".join(out.split()))
+        self.assertIn("8% can no longer be used before the reset", " ".join(out.split()))
 
     def test_json_has_machine_accounts_and_unauthenticated(self):
         self.rs = [row("codex:work", "metered", why="no quota: org"),

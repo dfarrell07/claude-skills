@@ -2129,13 +2129,35 @@ class SharedTarget(unittest.TestCase):
         w.left = 84
         self.assertEqual(b.pacing(w, [w], NOW, 8, other=True)["word"], "underused")
 
-    def test_capacity_is_what_the_caps_let_delegate_spend(self):
-        w = week(90, 60 * H)
-        pools = [five(100, 5 * H), w]
-        self.assertEqual(b.pacing(w, pools, NOW, 8)["lost"], 0)  # your own windows could still take it all
-        pace = b.pacing(w, pools, NOW, 8, other=True)
-        self.assertEqual(pace["word"], "will lapse")
-        self.assertAlmostEqual(pace["lost"], 90 - (5 * 8 * .6 + 8 * 8 * .95))
+    def test_an_open_declared_reset_lifts_the_share_line(self):
+        with unittest.mock.patch.object(b, "reset_lapse", lambda t, now: NOW + 10 * H):
+            self.assertFalse(b.share_paced("claude:personal2", NOW))
+        with unittest.mock.patch.object(b, "reset_lapse", lambda t, now: None):
+            self.assertTrue(b.share_paced("claude:personal2", NOW))
+            self.assertFalse(b.share_paced("claude:personal", NOW))
+
+    def test_summary_never_shows_a_short_window_as_the_week_and_names_the_model_week(self):
+        pools = [five(100, 2 * H), b.Pool("week", 0, b.WEEK, None)]
+        self.assertEqual(b.summary(pools, [None, None], "blocked", "", 0, NOW)["state"], "unknown")
+        pools = [five(90, 2 * H), week(60, 20 * H), b.Pool("week sonnet", 10, b.WEEK, NOW + 130 * H, "sonnet")]
+        got = b.summary(pools, [None] * 3, "blocked", "shared lapse: week sonnet does not lapse and is 90% used", 0, NOW)
+        self.assertEqual([r["at"] for r in got["resets"] if r["binds"]], [pools[2].reset.timestamp()])
+
+    def test_a_reading_from_before_a_rollover_counts_as_a_full_week(self):
+        pools = [five(70, 2 * H), week(10, -1 * H)]
+        paces = [None, dict(target_used=0.0, marker_left=100.0, level="good")]
+        got = b.summary(pools, paces, "ok", "", 0, NOW)
+        self.assertEqual((got["left"], got["target"]), (1.0, 1.0))
+        self.assertEqual([r["at"] for r in got["resets"]], [pools[0].reset.timestamp()])
+        self.assertEqual(b.total_of([(pools, paces)], NOW), {"left": 1.0, "target": 1.0})
+
+    def test_a_shared_tick_rises_only_for_a_certain_loss(self):
+        for left, hours in ((90, 60), (90, 10)):
+            w = week(left, hours * H)
+            pools = [five(100, 5 * H), w]
+            own, other = b.pacing(w, pools, NOW, 8), b.pacing(w, pools, NOW, 8, other=True)
+            self.assertEqual(other["lost"], own["lost"])
+            self.assertEqual(other["target_used"], max(b.aim_line(w, NOW, True), min(own["lost"] + 100 - left, 100)))
 
     def test_a_widget_summary_per_account_and_together(self):
         pools = [five(87, 2 * H), week(84, 95 * H)]
@@ -2147,10 +2169,10 @@ class SharedTarget(unittest.TestCase):
         self.assertEqual([r["binds"] for r in got["resets"]], [False, True])
         spent = [week(0, 24 * H)]
         epaces = [b.pacing(spent[0], spent, NOW, 8)]
-        total = b.total_of([(pools, paces), (spent, epaces), ("unread: x", []), ([five(50, H)], [None])])
+        total = b.total_of([(pools, paces), (spent, epaces), ("unread: x", []), ([five(50, H)], [None])], NOW)
         self.assertAlmostEqual(total["left"], 0.42)  # a spent one counts, one with no long window does not
         self.assertAlmostEqual(total["target"], (got["target"] + 24 / 168) / 2)
-        self.assertIsNone(b.total_of([]))
+        self.assertIsNone(b.total_of([], NOW))
         self.assertEqual(b.summary("unread: x", [], "stale", "", None, NOW)["state"], "unknown")
 
     def test_a_spent_window_or_the_named_limit_binds(self):

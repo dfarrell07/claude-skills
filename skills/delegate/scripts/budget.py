@@ -237,6 +237,12 @@ def another_persons(target):
     return bool(t and (t.shared or t.other))
 
 
+def share_paced(target, now):
+    """Whether the share line and its caps pace this account now. An open declared usage reset lifts the caps, so
+    then it is paced as your own: counting them would call quota lost that delegate is told to spend."""
+    return another_persons(target) and not reset_lapse(target, now)
+
+
 def total_line(x, top=100.0):
     """Percent of a window's quota to have used by fraction x of it: even, whatever the window."""
     return top * x
@@ -254,19 +260,6 @@ def aim_line(p, now, other=False):
         return total_line(x, SHARED_TOP)
     start = total_line(1 - lapse / p.window, SHARED_TOP)
     return start + (100 - start) * (1 - left / lapse)
-
-
-def shared_capacity(p, short, now, k):
-    """The most another person's week can still take under shared_assess's caps, rounded up (so a loss stays certain):
-    each short window up to SHARED_5H_SPARE_USED, and no higher than the week's own cap, then nearly all of each in the
-    lapse. A declared usage reset opens the lapse early; this does not count it."""
-    size = short.window if short else H5
-    left = p.reset - now
-    lapse = min(timedelta(hours=SHARED_LAPSE_HOURS), p.window, left)
-    cap = min(max(total_line(1 - min(timedelta(hours=SHARED_LAPSE_HOURS), p.window) / p.window, SHARED_TOP) + SHARED_MARGIN,
-                  SHARED_BASE), SHARED_TOP)
-    before = min(k * SHARED_5H_SPARE_USED / 100 * math.ceil((left - lapse) / size), max(cap - (100 - p.left), 0))
-    return before + k * (100 - SHARED_LAPSE_KEEP_5H) / 100 * math.ceil(lapse / size)
 
 
 def pace(p, now):
@@ -427,9 +420,8 @@ def pacing(pool, pools, now, k, weekly_only=False, other=False):
             k, estimated = resets.RESET_WINDOW_WEEK, True
         if k is not None:
             most, comfortable = capacity(short, p, now, k)
-            if other:  # the share line is the plan: only what the caps cannot make up later raises it
-                most = min(most, shared_capacity(p, short, now, k))
             lost = max(0, p.left - most)
+            # another person's share line is the plan: only what could no longer be made up later raises it
             must = 100 - most if other else 100 - SURGE_AT * comfortable
     if spend_blocked(p, pools, now, certain=True):
         lost, estimated = p.left, False
@@ -554,20 +546,24 @@ STALE_AFTER = 7200  # seconds: an older reading is marked old
 
 def summary(pools, paces, verdict, why, age, now):
     """What a widget draws for one account. left and target are the longest window's, level the account's; resets are
-    the shortest window's, the longest's and the one that holds the account up (or will first), marked as binding."""
-    pairs = [(p, e) for p, e in zip([] if isinstance(pools, str) else pools, paces) if p.model is None]
+    the shortest window's, the longest's and the one that holds the account up (or will first), marked as binding.
+    blocked: held while the week still has room; a spent week is only 0 left."""
+    pairs = [(fresh(p, now), e) for p, e in zip([] if isinstance(pools, str) else pools, paces) if p.model is None]
+    rolled = {id(q) for q, _ in pairs} - {id(p) for p in ([] if isinstance(pools, str) else pools)}
     live = sorted(((p, e) for p, e in pairs if p.left is not None and p.reset and p.reset > now),
                   key=lambda pe: pe[0].window)
+    widest = max((p.window for p, _ in pairs), default=None)  # an unread week must not let the 5h pose as it
     out = dict(state="unknown", left=None, target=None, level=None, blocked=False,
                stale=(age or 0) > STALE_AFTER, resets=[])
-    if not live:
+    if not live or live[-1][0].window != widest:
         return out
     long, pace = live[-1]
     empty = [p for p, _ in live if p.left <= 0]
     # every spent window holds it up until the last of them is back; else the one the reason names, or the lowest
     why = str(why) if verdict == "blocked" else ""
-    named = [p for p, _ in live if p.name and p.name in why]
-    binds = (max(empty, key=lambda p: p.reset) if empty else min(named, key=lambda p: why.index(p.name)) if named
+    found = [(m.start(), -len(p.name), i, p) for i, p in enumerate(pools) if p.name and p.reset and p.reset > now
+             for m in [re.search(rf"(?<!\w){re.escape(p.name)}(?!\w)", why)] if m]
+    binds = (max(empty, key=lambda p: p.reset) if empty else min(found)[3] if found
              else min((p for p, _ in live), key=lambda p: p.left))
     account = account_pacing(pairs)
     level = (account or pace or {}).get("level")
@@ -575,16 +571,16 @@ def summary(pools, paces, verdict, why, age, now):
     out.update(state="ok", left=long.left / 100, target=None if marker is None else marker / 100, level=level,
                blocked=long.left > 0 and (level == "blocked" or bool(empty) or verdict == "blocked"),
                resets=[{"at": p.reset.timestamp(), "binds": p is binds}
-                       for p, _ in live if p is live[0][0] or p is long or p is binds])
+                       for p in sorted({id(q): q for q in (live[0][0], long, binds)}.values(), key=lambda q: q.window) if id(p) not in rolled])
     return out
 
 
-def total_of(pools_and_paces):
+def total_of(pools_and_paces, now):
     """All subscriptions together: the mean of the longest windows that have a target, each counting the same, for their
     sizes are not known. A spent one still has its target: what its line would leave."""
     found = []
     for pools, paces in pools_and_paces:
-        long = [(p, e) for p, e in zip([] if isinstance(pools, str) else pools, paces) if p.model is None and e]
+        long = [(fresh(p, now), e) for p, e in zip([] if isinstance(pools, str) else pools, paces) if p.model is None and e]
         if long:
             p, e = max(long, key=lambda pe: pe[0].window)
             found.append((p.left / 100, (100 - e["target_used"]) / 100))
@@ -2081,7 +2077,7 @@ first-choice model, notes]. The verdict judges the reading alone. A `delegate:` 
 review run does not start there now all the same (another run holds it, its next run is not due, or it is never picked).
   surge    its week lapses unless used hard (more than half of each remaining short window, 5h or Codex's 1d):
            picked first, each window used down to {SURGE_KEEP_5H}% left. Your own accounts only.
-  spare    another person's shared account with quota that would lapse (or behind its even line),
+  spare    another person's shared account with quota that would lapse (or under its share line),
            owner idle: picked first.
   ok       has room: delegate picks it, unless a `delegate:` line says otherwise.
   hold     behind pace (pace below {HOLD_BELOW}; {HOLD_BELOW_ORCH} for this session's own account), or a short window

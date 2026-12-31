@@ -237,7 +237,7 @@ def judge(p, now, b, short, pools=None, k=None, weekly_only=False, other=False):
     if pace:
         out.update(pacing=pace, target=pace["target_used"], state=pace["state"])
     else:
-        out.update(target=b.total_line(x), state="on")
+        out.update(target=b.aim_line(p, now, other and not short), state="on")
     out["delta"] = round(used) - round(out["target"])
     if not pace:
         if b.unstarted(p, now):
@@ -274,7 +274,7 @@ def judge_account(x, b, now, k=None, facts=None):
     pools = x["pools"]
     weekly = weekly_only(facts, now)
     return [judge(p, now, b, b.is_short(p, [q for q in pools if q.model == p.model]), pools, k, weekly,
-                  b.another_persons(x["target"]))
+                  b.share_paced(x["target"], now))
             for p in sorted(pools, key=lambda p: (p.window, p.model or ""))]
 
 
