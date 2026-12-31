@@ -151,7 +151,7 @@ class Tokens(unittest.TestCase):
         out = render.render([dict(row("agy:personal"), pools=[fast, fast5])], [], now, "t", "", b, width=100, color=True)
         self.assertNotIn("NEEDS ACTION", out)  # nothing is wrong
         self.assertNotIn("RUNS OUT", out)
-        self.assertIn("ahead", out)
+        self.assertIn("overused", out)
         self.assertIn("at this pace it empties about", out)
         self.assertNotIn("\033[31", out)  # no red anywhere
         short = render.judge(b.Pool("5h", 100, b.H5, now + b.H5 * 0.4), now, b, True)
@@ -209,7 +209,7 @@ class Tokens(unittest.TestCase):
         behind = b.Pool("week", 70, b.WEEK, now + b.WEEK / 2)  # 30% used, 20 behind: yellow, not red
         idle5 = b.Pool("5h", 100, b.H5, now + b.H5 * 0.4)
         out = render.render([dict(row("claude:personal"), pools=[behind, idle5])], [], now, "t", "", b, width=100, color=True)
-        lines = [ln for ln in out.splitlines() if "used " in ln and "target " in ln]
+        lines = [ln for ln in out.splitlines() if "used " in ln and "target " in ln and "%" in ln]
         week = [ln for ln in lines if "week" in ln]
         five = [ln for ln in lines if "5-hour" in ln]
         self.assertTrue(week and all("\033[33;1m" in ln for ln in week))  # the week: yellow, bold
@@ -595,21 +595,22 @@ class Tokens(unittest.TestCase):
             clock.now.return_value = now
             data = json.loads(self.output("--json"))
             out = self.output()
-        self.assertEqual(data["legend"], {"marker": "target pace", "levels": [["good", "on pace"], ["warn", "behind"],
-                         ["low", "ahead"], ["bad", "will lapse"], ["blocked", "blocked"]]})
+        self.assertEqual(data["legend"], {"marker": "target pace", "levels": [["good", "on pace"], ["warn", "underused"],
+                         ["low", "overused"], ["bad", "will lapse"], ["blocked", "blocked"]]})
         blocked, bad, short = data["accounts"]
         self.assertEqual(blocked["pacing"]["state"], "empty")
         self.assertEqual(blocked["pools"][0]["pacing"]["lost"], 95)
         self.assertEqual(bad["pacing"], bad["pools"][0]["pacing"])
         self.assertEqual(set(bad["pacing"]), {"state", "level", "word", "detail", "used", "target_used",
                                               "marker_left", "lost", "estimated"})
-        self.assertEqual((bad["pacing"]["lost"], bad["pacing"]["level"]), (8, "bad"))
+        # its caps (60% of each 5h window and an 81% week until the lapse) leave 62 of the 95 spendable
+        self.assertEqual((round(bad["pacing"]["lost"], 1), bad["pacing"]["level"]), (32.6, "bad"))
         self.assertNotIn("pacing", bad["pools"][1])
         self.assertIsNone(short["pacing"])
         self.assertNotIn("pacing", short["pools"][1])
         self.assertIn("target pace", out)
         self.assertIn("will lapse", out)
-        self.assertIn("8% can no longer be used before the reset", " ".join(out.split()))
+        self.assertIn("33% can no longer be used before the reset", " ".join(out.split()))
 
     def test_json_has_machine_accounts_and_unauthenticated(self):
         self.rs = [row("codex:work", "metered", why="no quota: org"),

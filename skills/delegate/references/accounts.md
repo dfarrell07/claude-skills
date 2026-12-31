@@ -37,6 +37,10 @@ protection of other people's accounts and of the caller's own scarce week, below
   used again, so a pick and its run make one request, not two). Any failed read blocks it. Usage on a shared account cannot be
   attributed, so these rules use totals and fixed numbers. Rejected: a polling watchdog (each poll is a request on the owner's
   account; the money and time caps bound a run instead) and a reserve projected from the owner's observed rate.
+- **Their target pace** (the tick in `tk` and the widgets) is the same line: 90% times the part of the window gone,
+  and from the start of the lapse below a straight climb to 100% at the reset. Your own accounts' target stays an even
+  spend of the whole window. "Will lapse" counts only what those caps still let a run spend. A run is only a chance to
+  spend: nothing here makes work for an account that has none.
 - **A week that lapses**: from 36 hours before the shared account's week resets, what is left is lost whoever it belongs
   to, so the caps below stop. Any run of an eligible class (open or personal) may use each 5h window down to 5% left
   (the owner's own use counts too), the owner-active test no longer applies, the account is picked first (`spare`, reason `shared lapse`),

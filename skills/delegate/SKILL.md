@@ -104,7 +104,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   it does not count as tight. A figure is judged as of when it was taken and nothing refreshes it: record a newer one to
   release the pool.
 - **Machine token report**: `delegate tokens` draws every window of every account expected here as use against its
-  target pace (bar, used %, target %, status, local reset). Long windows show "on pace", "behind", "ahead",
+  target pace (bar, used %, target %, status, local reset). Long windows show "on pace", "underused", "overused",
   "blocked" or "not started". Red means "will lapse". NEEDS ACTION shows how much quota can no longer be used
   before the reset and where to catch up. `--json` adds a `legend`, `pacing` on eligible long windows and each
   account's overall `pacing` (null without a figure), alongside the weekly `plan` and `delegate` decision.

@@ -2855,16 +2855,21 @@ def cmd_tokens(argv):
                               f"{b.HOME}/.cache/delegate/plans.json", None if a.json else plan_of, now.timestamp(), b=b)
     if a.json:
         rows = b.rows_json(accounts)
+        paced = []
         for j, x in zip(rows, accounts):
-            j["plan"] = [pl for pl in (b.plan(p, now) for p in x["pools"] if p.left is not None) if pl]
+            other = b.another_persons(x["target"])
+            j["plan"] = [pl for pl in (b.plan(p, now, other) for p in x["pools"] if p.left is not None) if pl]
             weekly_only = render.weekly_only(facts.get(x["target"]), now)
             for entry, pool in zip(j["pools"], x["pools"]):
-                pace = b.pacing(pool, x["pools"], now, ratios[x["target"]], weekly_only)
+                pace = b.pacing(pool, x["pools"], now, ratios[x["target"]], weekly_only, other)
                 if pace:
                     entry["pacing"] = pace
-            j["pacing"] = b.account_pacing((p, e.get("pacing")) for p, e in zip(x["pools"], j["pools"]))
+            paces = [e.get("pacing") for e in j["pools"]] if not isinstance(x["pools"], str) else []
+            j["pacing"] = b.account_pacing(zip(x["pools"], paces))
+            j["summary"] = b.summary(x["pools"], paces, x["verdict"], x["why"], x["age"], now)
+            paced.append((x["pools"], paces))
         print(json.dumps({"now": now.isoformat(), "machine": f"{profile} machine",
-                          "accounts": rows, "legend": b.PACING_LEGEND,
+                          "accounts": rows, "legend": b.PACING_LEGEND, "total": b.total_of(paced),
                           "unauthenticated": [{"target": x["target"], "why": x["verdict"]}
                                               for x in unauthenticated],
                           "delegate": decision_for(now)}, indent=1))
@@ -3143,9 +3148,10 @@ def account_advice(row, now):
     Read-only, from the last reading (a shared account is never probed). Pacing stays delegate's: callers submit work."""
     t, v, pools = row["target"], row["verdict"], row["pools"]
     weeks = [] if isinstance(pools, str) else [p for p in pools if p.model is None and p.window == b.WEEK and p.reset]
-    plans = [x for x in (b.plan(p, now) for p in weeks) if x]
-    behind = max((b.plan(p, now)["line"] - b.plan(p, now)["used"] for p in weeks
-                  if (b.plan(p, now) or {}).get("state") == "behind" and not b.spend_blocked(p, pools, now)), default=0)
+    other = b.another_persons(t)
+    plans = [x for x in (b.plan(p, now, other) for p in weeks) if x]
+    behind = max((pl["line"] - pl["used"] for p in weeks for pl in [b.plan(p, now, other)]
+                  if pl and pl["state"] == "behind" and not b.spend_blocked(p, pools, now)), default=0)
     days = max(0.0, min(((p.reset - now).total_seconds() / 86400 for p in weeks), default=7.0))
     r = row["r"]
     rec = None
