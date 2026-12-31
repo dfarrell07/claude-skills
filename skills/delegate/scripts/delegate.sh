@@ -633,7 +633,9 @@ fi
 if [[ -z $ok ]]; then
   # A sign-in failure, judged only from the CLI's own error line (never the transcript or an echoed prompt), ends with
   # delegate's own marker: `delegate run` then keeps the target out of picks for a while.
-  auth_re="\b(401|403|unauthori[sz]ed|unauthenticated|invalid_api_key|incorrect api key|invalid_grant|not logged in|authentication required|reauthenticat[a-z]*|login expired|token revoked|invalid api key|failed to authenticate)\b"
+  auth_re="\b(401|403|unauthori[sz]ed|unauthenticated|invalid_api_key|incorrect api key|invalid_grant|not logged in|authentication required|reauthenticat[a-z]*)\b"
+  # Claude's login replies, matched as whole openings: an answer may start with the same words.
+  claude_login="^(Not logged in|Login expired|OAuth token revoked|Invalid API key) · |^Failed to authenticate[.:] "
   # Only when the CLI itself exited non-zero (not a timeout or a signal), and only its final error: for codex the last
   # stderr line before delegate's own "exited" line, for Claude the first line of its reply.
   own_error='' agy_error='' tail2=$(grep -v '^[[:space:]]*$' "$err" 2>/dev/null | tail -n 2 || true)
@@ -641,7 +643,7 @@ if [[ -z $ok ]]; then
   if [[ -n $cli_rc && $cli_rc != 0 && $cli_rc != 124 && $cli_rc -lt 128 ]]; then
     case $tool in
       codex)  own_error=$(head -n 1 <<<"$tail2" | grep '^ERROR:' || true) ;;
-      claude) own_error=$(head -n 1 "$out" 2>/dev/null | grep -E "^(API Error|Not logged in|Login expired|OAuth token revoked|Invalid API key|Failed to authenticate|You've hit your|Claude AI usage limit)" | head -c 300 || true) ;;
+      claude) own_error=$(head -n 1 "$out" 2>/dev/null | grep -E "^(API Error|You've hit your|Claude AI usage limit)|$claude_login" | head -c 300 || true) ;;
       agy)    agy_error=$(head -n 1 <<<"$tail2" | grep '^AGY_ERROR: ' | head -c 500 || true) ;;  # (not a sign-in test)
     esac
   fi
@@ -650,7 +652,7 @@ if [[ -z $ok ]]; then
     limit_note=$(head -c 500 <<<"$limit_src" | tr -s '[:space:]' ' ' | tr -d '[]')
     limit_note=${limit_note% }
   fi
-  if [[ -n $loggedout ]] || grep -qiE "$auth_re" <<<"$own_error"; then
+  if [[ -n $loggedout ]] || grep -qiE "$auth_re|$claude_login" <<<"$own_error"; then
     trap - ERR
     rm -f "$out"  # <out-file>.err stays, as for any failure
     echo "signin failed: $target (${own_error:-login prompt})" | head -c 300 >&2
