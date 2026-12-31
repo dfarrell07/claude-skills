@@ -349,10 +349,14 @@ def same_scope(p, q):
 
 
 def spend_blocked(p, pools, now, certain=False):
+    return spending_limit(p, pools, now, certain) is not None
+
+
+def spending_limit(p, pools, now, certain=False):
     """Advice uses the lowest policy floor. Only a spent limit can guarantee a loss."""
     p = fresh(p, now)
     if p.reset is None:
-        return False
+        return None
     for q in pools:
         if q.left is None or not same_scope(p, q):
             continue
@@ -362,11 +366,11 @@ def spend_blocked(p, pools, now, certain=False):
         shorter = q.window < p.window and is_short(q, pools)
         if certain:
             if q.left < 1 and q.reset is not None and (q.window > p.window or shorter):
-                return True
+                return q
         elif (shorter and q.left <= min(FLOOR_5H, SURGE_KEEP_5H, SHARED_LAPSE_KEEP_5H)
               and (q.reset is not None or q.left <= 0)):
-            return True
-    return False
+            return q
+    return None
 
 
 PACING_LEGEND = {
@@ -375,7 +379,7 @@ PACING_LEGEND = {
 }
 
 
-def pacing(pool, pools, now, k):
+def pacing(pool, pools, now, k, weekly_only=False):
     """Display pace for a long account limit. Only learned capacity or an exhausted limit can prove small losses."""
     if pool.model or pool.reset is None or pool.left is None or is_short(pool, pools):
         return None
@@ -384,7 +388,7 @@ def pacing(pool, pools, now, k):
     must = 2 * even - 100
     lost, estimated = 0, False
     short = next((fresh(q, now) for q in pools if not q.model and same_scope(p, q) and is_short(q, pools)), None)
-    if short or (p.name == "week" and p.window == WEEK):  # Claude omits the session window until it opens
+    if p.window == WEEK and (short or (p.name == "week" and not weekly_only)):  # Claude omits the session window until it opens
         if k is None and (not short or short.window == H5):
             import resets
             k, estimated = resets.RESET_WINDOW_WEEK, True
@@ -395,12 +399,13 @@ def pacing(pool, pools, now, k):
     if spend_blocked(p, pools, now, certain=True):
         lost, estimated = p.left, False
     aim = min(max(even, must, 0), 100)
+    margin = k if estimated else 1
     detail = ""
     if p.left < 1:
         state, level, word = "empty", "blocked", "blocked"
     elif unstarted(p, now):
         state, level, word = "unstarted", "good", "not started"
-    elif lost >= (k if estimated else 1):
+    elif lost >= margin or math.isclose(lost, margin, rel_tol=0, abs_tol=1e-12):
         state, level, word = "lapsing", "bad", "will lapse"
         detail = f"{lost:.0f}% can no longer be used before the reset"
     elif used < aim - PLAN_BAND or used < must:
@@ -416,14 +421,16 @@ def pacing(pool, pools, now, k):
 
 
 def account_pacing(paces):
-    """An empty long limit stops the account. Otherwise show its most urgent pace."""
-    priority = ("bad", "warn", "low", "good", "blocked")
-    long = [(p, pace) for p, pace in paces if pace]
-    for q, pace in long:
-        if pace["state"] == "empty" and any(
-                q.window > p.window and q.reset >= p.reset and same_scope(p, q) for p, _ in long):
-            return pace
-    return min((pace for _, pace in long), key=lambda pace: priority.index(pace["level"]), default=None)
+    """Any spent account window stops use, including short windows with no pacing of their own."""
+    priority = ("blocked", "bad", "warn", "low", "good")
+    available = []
+    for p, pace in paces:
+        if not p.model and p.left is not None and p.left < 1 and pace is None:
+            return dict(state="empty", level="blocked", word="blocked", detail="", used=100 - p.left,
+                        target_used=None, marker_left=None, lost=0, estimated=False)
+        if pace:
+            available.append(pace)
+    return min(available, key=lambda pace: priority.index(pace["level"]), default=None)
 
 
 def surge(pools, now, k, was=None):

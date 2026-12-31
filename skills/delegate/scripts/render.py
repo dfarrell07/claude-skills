@@ -225,14 +225,14 @@ def bar(used, target, n=BAR):
     return "".join(cells)
 
 
-def judge(p, now, b, short, pools=None, k=None):
+def judge(p, now, b, short, pools=None, k=None, weekly_only=False):
     """Use the long pool's pace when available. Short and model windows still show their even line."""
     p = b.fresh(p, now)
     used = 100 - p.left if p.left is not None else None
     out = {"name": window_name(p, b), "pool": p, "used": used, "target": None, "state": "unknown"}
     if p.reset is None or used is None:
         return out
-    pace = None if short else b.pacing(p, pools or [p], now, k)
+    pace = None if short else b.pacing(p, pools or [p], now, k, weekly_only)
     x = b.week_x(p, now)
     if pace:
         out.update(pacing=pace, target=pace["target_used"], state=pace["state"])
@@ -270,9 +270,10 @@ def status_of(j):
             "unstarted": ("not started", DIM), "unknown": ("?", DIM)}[j["state"]]
 
 
-def judge_account(x, b, now, k=None):
+def judge_account(x, b, now, k=None, facts=None):
     pools = x["pools"]
-    return [judge(p, now, b, b.is_short(p, [q for q in pools if q.model == p.model]), pools, k)
+    weekly = weekly_only(facts, now)
+    return [judge(p, now, b, b.is_short(p, [q for q in pools if q.model == p.model]), pools, k, weekly)
             for p in sorted(pools, key=lambda p: (p.window, p.model or ""))]
 
 
@@ -355,6 +356,16 @@ def plan_facts(accounts, path, run_status=None, now=None, max_age=7 * 86400, ret
     return out
 
 
+def weekly_only(f, now):
+    if not f:
+        return False
+    t = now.timestamp()
+    seen = f.get("last_5h")
+    base = max(f.get("first") or t, seen or 0)
+    return ((not seen or t - seen >= LAST_SEEN_DAYS * 86400)
+            and t - base >= WATCH_DAYS * 86400 and (f.get("obs") or 0) >= WATCH_READINGS)
+
+
 def five_hour_note(f, now):
     """The 5-hour line of a Claude account that reports no 5-hour window right now, from what it has reported before."""
     if not f:
@@ -365,7 +376,7 @@ def five_hour_note(f, now):
         return f"    5-hour  not open now (last seen {span(timedelta(seconds=t - seen))} ago); opens with the next use"
     base = max(f.get("first") or t, seen or 0)
     days, obs = (t - base) / 86400, f.get("obs") or 0
-    if days >= WATCH_DAYS and obs >= WATCH_READINGS:
+    if weekly_only(f, now):
         plan = f" (plan: {str(f['tier'])[:16]})" if f.get("tier") else ""
         return f"    5-hour  none seen in {obs} readings of use over {days:.0f} days: weekly limit only{plan}"
     return (f"    5-hour  not open now; none seen in {obs} reading{'s' if obs != 1 else ''} of use so far "
@@ -405,17 +416,30 @@ def attention(accounts, unauth, judged, now, b=None, banked=None, routes=None):
                         f"{local_reset(soonest, now)} (in {span(soonest - now)}) but delegate is not sending it work "
                         f"now, so they are lost unless used. {summary(x, now)}"
                         + ("  << ACT NOW" if soonest - now < timedelta(days=2) else "")))
+        long = [j for j in judged[x["target"]] if not b.is_short(j["pool"], x["pools"])]
+        usable = x["verdict"] in GOOD and (not route or (route["state"] == "ok" and not route.get("held")))
+        if usable and long and all(j["state"] == "unstarted" for j in long):
+            out.append((x["target"], "nothing used at all: send work to start the quota windows"))
         for j in judged[x["target"]]:
             p = j["pool"]
             if loud_idle(x, j, judged, live):
                 out.append((x["target"], f"{j['name']}: nothing used in this window and it refills "
                             f"{local_reset(p.reset, now)} (in {span(p.reset - now)}); unused room is lost then  << ACT NOW"))
-            pace = j.get("pacing")
-            if pace and pace["level"] in ("bad", "warn"):
-                held = f"; delegate is not using it now: {route['why']}" if route and route["state"] != "ok" else ""
-                detail = pace["detail"] or "catch up"
-                out.append((x["target"], f"{j['name']}: {pace['word']}: {detail} ({local_reset(p.reset, now)})" + held))
-    return sorted(out, key=lambda a: "<< " not in a[1])  # the worst first
+            if j["state"] not in ("lapsing", "behind"):
+                continue
+            held = f"; delegate is not using it now: {route['why']}" if route and route["state"] != "ok" else ""
+            remaining = p.reset - now
+            when = f"{local_reset(p.reset, now)} (in {span(remaining)})"
+            if j["state"] == "lapsing":
+                detail = f"will lapse: {j['pacing']['detail']} at {when}"
+            elif limit := b.spending_limit(p, x["pools"], now):
+                resume = f"resets {local_reset(limit.reset, now)} (in {span(limit.reset - now)})" if limit.reset else "refills"
+                detail = f"behind: use can resume when the {window_name(limit, b)} window {resume}"
+            else:
+                rate = f"about {p.left / (remaining / b.DAY):.0f}% a day to " if remaining >= b.DAY else ""
+                detail = f"behind: {rate}catch up before {when}"
+            out.append((x["target"], f"{j['name']}: {detail}" + held))
+    return sorted(out, key=lambda a: (": will lapse:" not in a[1], "<< " not in a[1]))
 
 
 FEEDBACK_LINE = 'Does this look wrong, or differ from what delegate does? Report it: tk feedback "what you saw"'
@@ -433,7 +457,8 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ba
         return f"\033[{code}m{text}\033[0m" if color and code else text
 
     full = width >= 92
-    judged = {x["target"]: judge_account(x, b, now, (ratios or {}).get(x["target"])) for x in accounts}
+    judged = {x["target"]: judge_account(x, b, now, (ratios or {}).get(x["target"]), facts.get(x["target"]))
+              for x in accounts}
     decision = decision or {}
     routes = decision.get("accounts", {})
     has_decision = "summary" in decision
@@ -468,6 +493,8 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ba
         live = [e for e in banked.get(x["target"], []) if not isinstance(e, str) and e["expires"] > now]
         pace = b.account_pacing((j["pool"], j.get("pacing")) for j in judged[x["target"]])
         code = PACE_COLORS[pace["level"]] if pace else BOLD if verdict in GOOD else DIM
+        if code == GREEN and (verdict not in GOOD or route and held != "ok"):
+            code = DIM
         lines += [paint(ln, code) for ln in head]
         if route:
             lines += [paint(ln, GREEN if held == "ok" else YELLOW) for ln in wrap_words(
@@ -513,13 +540,17 @@ def render(accounts, unauth, now, profile, caller, b, color=False, width=100, ba
             "is the same CLI and model family (the others ignore it). A model an account refuses, or a work account's budget cap, falls back to the next one down.", width)]
     if has_decision:
         lines += [""] + [paint(ln, BOLD) for ln in wrap_words(decision["summary"], width)]
-    key = {"on": "on pace = near the target pace",
-           "behind": "behind = use more to catch up",
+    key = {"lapsing": "will lapse = some quota can no longer be used before the reset",
+           "unknown": "? = usage or reset time unknown",
+           "used up": "used up = empty until the reset",
+           "on": "on pace = near the target pace",
+           "behind": "behind = below the target pace",
            "ahead": "ahead = faster than an even spend, so the account may run down early",
            "idle": "N behind on a 5-hour or 1-day window = it refills on its own and room left unused is lost then; it matters when the week is also behind",
            "empty": "blocked = empty until the reset",
            "unstarted": "not started = the window opens at its first use, so no target yet"}
-    seen = {j["state"] for js in judged.values() for j in js}
+    seen = {"used up" if j["state"] == "empty" and "pacing" not in j else j["state"]
+            for js in judged.values() for j in js}
     lines += [paint(ln, DIM) for ln in wrap_words("  ".join(v + "." for k, v in key.items() if k in seen), width)]
     if has_decision:
         lines += [paint(FEEDBACK_LINE, DIM)]

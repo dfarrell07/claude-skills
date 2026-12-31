@@ -2821,12 +2821,26 @@ def cmd_tokens(argv):
         ratios[x["target"]] = b.ratio_of((cache.get(x["target"]) or {}).get("ratio"), x["pools"])
     unauthenticated = [x for x in rs if x["verdict"].startswith(("logged out", "not set up"))]
     accounts = [x for x in rs if not x["verdict"].startswith(("logged out", "not set up"))]
+
+    def plan_of(target):  # `claude auth status` is slow on a busy machine; plan_facts asks at most weekly
+        acct = b.TARGETS[target].account
+        env = {"CLAUDE_CODE_USE_VERTEX": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+               "CLAUDE_CONFIG_DIR": f"{b.HOME}/.claude-per2" if acct == "personal2" else f"{b.HOME}/.claude"}
+        try:
+            st = json.loads(b.run(["claude", "auth", "status"], env, timeout=20))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+        return render.tier_of(st)
+    facts = render.plan_facts([x for x in accounts if b.TARGETS[x["target"]].tool == "claude"
+                               and x["target"] != "claude:work"],
+                              f"{b.HOME}/.cache/delegate/plans.json", None if a.json else plan_of, now.timestamp(), b=b)
     if a.json:
         rows = b.rows_json(accounts)
         for j, x in zip(rows, accounts):
             j["plan"] = [pl for pl in (b.plan(p, now) for p in x["pools"] if p.left is not None) if pl]
+            weekly_only = render.weekly_only(facts.get(x["target"]), now)
             for entry, pool in zip(j["pools"], x["pools"]):
-                pace = b.pacing(pool, x["pools"], now, ratios[x["target"]])
+                pace = b.pacing(pool, x["pools"], now, ratios[x["target"]], weekly_only)
                 if pace:
                     entry["pacing"] = pace
             j["pacing"] = b.account_pacing((p, e.get("pacing")) for p, e in zip(x["pools"], j["pools"]))
@@ -2841,18 +2855,6 @@ def cmd_tokens(argv):
     import resets
     es = resets.load()  # declared limit resets (banked), shown under their account
     banked = {x["target"]: render.banked_entries(es, x["target"], now) for x in accounts}
-    def plan_of(target):  # `claude auth status` is slow on a busy machine; plan_facts asks at most weekly
-        acct = b.TARGETS[target].account
-        env = {"CLAUDE_CODE_USE_VERTEX": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-               "CLAUDE_CONFIG_DIR": f"{b.HOME}/.claude-per2" if acct == "personal2" else f"{b.HOME}/.claude"}
-        try:
-            st = json.loads(b.run(["claude", "auth", "status"], env, timeout=20))
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            return None
-        return render.tier_of(st)
-    facts = render.plan_facts([x for x in accounts if b.TARGETS[x["target"]].tool == "claude"
-                               and x["target"] != "claude:work"],
-                              f"{b.HOME}/.cache/delegate/plans.json", plan_of, now.timestamp(), b=b)
     models = models_view([x["target"] for x in accounts], now)
     print(render.render(accounts, unauthenticated, now, profile, caller, b, banked=banked, facts=facts, models=models,
                         decision=decision, ratios=ratios, color=render.want_color(sys.stdout), width=render.width_of(sys.stdout)))

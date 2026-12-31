@@ -171,7 +171,9 @@ class Tokens(unittest.TestCase):
         self.assertIn("NEEDS ACTION", out)
         day.left = 5
         out = render.render([x], [], now, "t", "", b)
-        self.assertIn("catch up", out)
+        self.assertNotIn("catch up", out)
+        self.assertIn("use can resume when the 1-day window resets", " ".join(out.split()))
+        self.assertIn("in 19h", out)
         self.assertNotIn("will lapse", out)
 
     def test_capped_week_edge_cases(self):
@@ -394,6 +396,74 @@ class Tokens(unittest.TestCase):
                  "recent": {f"model-{i}-" + "y" * 20: 9 for i in range(8)}}
         for ln in render.models_lines(long_, 100):
             self.assertLessEqual(len(ln), 100)
+
+    def test_unused_account_reminder_requires_all_long_windows_and_a_usable_account(self):
+        now = datetime.now(timezone.utc)
+        week = b.Pool("week", 100, b.WEEK, now + b.WEEK)
+        sub = b.Pool("week opus", 100, b.WEEK, week.reset, "opus")
+        x = dict(row("claude:personal"), pools=[week, sub])
+        out = render.render([x], [], now, "t", "", b, color=True)
+        self.assertIn("nothing used at all", out)
+        self.assertNotIn("\033[31", out)
+        self.assertNotIn("nothing used at all", b_render([dict(x, verdict="hold")], now, 100))
+        sub.left = 95
+        self.assertNotIn("nothing used at all", b_render([x], now, 100))
+
+    def test_model_catch_up_and_reset_time(self):
+        now = datetime.now(timezone.utc)
+        sub = b.Pool("week opus", 90, b.WEEK, now + timedelta(hours=3), "opus")
+        x = dict(row("claude:personal"), pools=[sub])
+        out = b_render([x], now, 100)
+        self.assertIn("week (opus): behind", out)
+        self.assertIn("in 3h", out)
+        self.assertNotIn("will lapse", out)
+
+    def test_loss_before_idle(self):
+        now = datetime.now(timezone.utc)
+        week = b.Pool("week", 80, b.WEEK, now + 4 * b.DAY)
+        idle = b.Pool("5h", 100, b.H5, now + b.H5 / 2)
+        x = dict(row("claude:personal"), pools=[idle, week])
+        loss = dict(row("claude:personal2"), pools=[b.Pool("week", 90, b.WEEK, now + b.DAY)])
+        out = " ".join(b_render([x, loss], now, 100).split())
+        self.assertLess(out.index("will lapse"), out.index("ACT NOW"))
+
+    def test_catch_up_rate_and_time_left(self):
+        now = datetime.now(timezone.utc)
+        week = b.Pool("7d", 80, b.WEEK, now + 4 * b.DAY)
+        x = dict(row("codex:personal"), pools=[week])
+        self.assertIn("20% a day", b_render([x], now, 100))
+        week.reset = now + timedelta(hours=3)
+        self.assertIn("in 3h", b_render([x], now, 100).split("NEEDS ACTION")[1].split("\n\n")[0])
+
+    def test_key_covers_short_empty_unknown_and_lapsing(self):
+        now = datetime.now(timezone.utc)
+        pools = [b.Pool("5h", 0, b.H5, now + b.H5), b.Pool("week", 90, b.WEEK, now + b.DAY),
+                 b.Pool("week opus", 40, b.WEEK, None, "opus")]
+        out = b_render([dict(row("claude:personal"), pools=pools)], now, 100)
+        for word in ("used up", "?", "will lapse"):
+            self.assertIn(word + " =", out)
+        self.assertNotIn("blocked =", out)
+
+    def test_held_account_header_stays_dim_on_pace(self):
+        now = datetime.now(timezone.utc)
+        x = dict(row("claude:personal"), pools=[b.Pool("week", 50, b.WEEK, now + b.WEEK / 2)])
+        for verdict, route in (("hold", "ok"), ("blocked", "no"), ("ok", "busy")):
+            decision = {"accounts": {x["target"]: {"state": route, "why": "test"}}}
+            out = render.render([dict(x, verdict=verdict)], [], now, "t", "", b, decision=decision, color=True)
+            self.assertNotIn("\033[32mclaude:personal", out)
+
+    def test_weekly_only_in_both_views(self):
+        now = datetime.now(timezone.utc)
+        week = b.Pool("week", 45, b.WEEK, now + timedelta(hours=1))
+        self.rs = [dict(row("claude:personal"), pools=[week])]
+        facts = {"first": now.timestamp() - 5 * 86400, "obs": 9}
+        with unittest.mock.patch.object(render, "plan_facts", return_value={"claude:personal": facts}), \
+                unittest.mock.patch.object(cli, "decision_for", return_value={}):
+            for seen, lost in ((None, 0), (now.timestamp() - 3600, 37)):
+                facts["last_5h"] = seen
+                out = self.output()
+                self.assertEqual("will lapse" in out, bool(lost))
+                self.assertEqual(json.loads(self.output("--json"))["accounts"][0]["pacing"]["lost"], lost)
 
     def test_only_lapsing_is_red(self):
         now = datetime(2026, 12, 15, 10, tzinfo=timezone.utc)
