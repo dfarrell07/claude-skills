@@ -1231,14 +1231,29 @@ class Pacing(unittest.TestCase):
         self.assertEqual(b.pacing(w, [day(50, 2 * H), w], NOW, 8)["lost"], 43)
         self.assertEqual(b.pacing(w, [day(50, 2 * H), w], NOW, None)["lost"], 0)
 
-    def test_an_empty_limit_wins_only_when_it_blocks_another_long_limit(self):
+    def test_any_empty_account_limit_wins(self):
         w = week(0, H)
         month = b.Pool("month", 90, 30 * b.DAY, NOW + 2 * b.DAY)
-        pools = [w, month]
-        self.assertEqual(b.account_pacing((p, b.pacing(p, pools, NOW, None)) for p in pools)["level"], "warn")
+        for spent in (w, five(0, H), day(0, H)):
+            pools = [spent, month]
+            self.assertEqual(b.account_pacing((p, b.pacing(p, pools, NOW, None)) for p in pools)["level"], "blocked")
         month.left = 0
         w.left = 7
         self.assertEqual(b.account_pacing((p, b.pacing(p, pools, NOW, None)) for p in pools)["level"], "blocked")
+
+    def test_short_window_capacity_is_weekly(self):
+        month = b.Pool("month", 90, 30 * b.DAY, NOW + 3 * b.DAY)
+        pools = [five(50, H), week(40, 3 * b.DAY), month]
+        for k in (None, 3):
+            pace = b.pacing(month, pools, NOW, k)
+            self.assertEqual((pace["lost"], pace["estimated"], pace["target_used"]), (0, False, 90))
+
+    def test_estimated_margin_after_parsing_claude_usage(self):
+        for used, state in ((0.68, "lapsing"), (0.68001, "behind")):
+            window = {"utilization": used, "resetsAt": (NOW + 15 * H).timestamp()}
+            w, = b.parse_claude_probe(json.dumps({"type": "rate_limit_event",
+                "rate_limit_info": {"unifiedWindows": {"seven_day": window}}}))
+            self.assertEqual(b.pacing(w, [w], NOW, None)["state"], state)
 
     def test_open_room_and_estimate_margin(self):
         w = week(11, H)
