@@ -107,7 +107,8 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   target pace (bar, used %, target %, status, local reset). Long windows show "on pace", "underused", "overused",
   "blocked" or "not started". Red means "will lapse". NEEDS ACTION shows how much quota can no longer be used
   before the reset and where to catch up. `--json` adds a `legend`, `pacing` on eligible long windows and each
-  account's overall `pacing` (null without a figure), alongside the weekly `plan` and `delegate` decision.
+  account's overall `pacing` (null without a figure),
+  a per-account `summary` and a `total` for widgets, alongside the weekly `plan` and `delegate` decision.
   laptop-setup installs `token-stats` as an alias for it.
 - **tokens is delegate's decision, not a second opinion**: under each account `delegate tokens` (and `tk`) prints a
   `delegate:` line, and a last line says what a default `run --kind review` would do now. They come from the same
