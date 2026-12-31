@@ -169,6 +169,26 @@ rc=0; err=$(DELEGATE_TIMEOUT=0 bash "$root/skills/delegate/scripts/delegate.sh" 
 if [[ $rc == 2 && $err == *"bad DELEGATE_TIMEOUT"* ]]; then echo "ok   timeout 0 refused"; else echo "FAIL timeout 0: rc=$rc $err"; fail=1; fi
 mkdir -p "$tmp/repo" && git -C "$tmp/repo" init -q && echo x >"$tmp/repo/f" && git -C "$tmp/repo" add f &&
   git -C "$tmp/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm i
+# Another person's account gets one model try (each would get the whole spend cap), no subagents and the set kill grace.
+printf '#!/usr/bin/env bash\necho x >>"$STUB_LOG.calls"\nexit 1\n' >"$tmp/bin/claude"
+: >"$STUB_LOG.calls"
+DELEGATE_SHARED_OK=1 DELEGATE_SHARED_LAPSE=1 DELEGATE_TIER=top \
+  bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" "$tmp/out-shared" >/dev/null 2>&1 || true
+if [[ $(wc -l <"$STUB_LOG.calls") -eq 1 ]]; then echo "ok   a shared run tries one model"
+else echo "FAIL shared tries: $(wc -l <"$STUB_LOG.calls")"; fail=1; fi
+printf '#!/usr/bin/env bash\necho "$*" >"$STUB_LOG.args"\necho ok\n' >"$tmp/bin/claude"
+(cd "$tmp/repo" && DELEGATE_SHARED_OK=1 DELEGATE_SNAPSHOT=$(pwd -P) \
+  bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" "$tmp/out-shared" >/dev/null)
+# (without a sandbox the run gets the read-only --tools list, which has none either)
+args=$(cat "$STUB_LOG.args")
+if [[ $args == *"--disallowedTools Bash(git push:*) Agent Workflow"* || $args == *"--tools Read,Grep,Glob,Bash,WebFetch,WebSearch "* ]]
+then echo "ok   a shared snapshot run starts no subagents"; else echo "FAIL shared agents: $(head -c 600 "$STUB_LOG.args")"; fail=1; fi
+printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 20 & wait\nsleep 20\n' >"$tmp/bin/claude"
+t0=$SECONDS
+DELEGATE_SHARED_OK=1 DELEGATE_TIMEOUT=1 DELEGATE_KILL_GRACE=15 DELEGATE_LIMIT_KILL_GRACE=1 \
+  bash "$root/skills/delegate/scripts/delegate.sh" claude:personal2 "$tmp/prompt" "$tmp/out-shared" >/dev/null 2>&1 || true
+if ((SECONDS - t0 < 10)); then echo "ok   a shared run's kill grace cannot be raised"
+else echo "FAIL shared grace: $((SECONDS - t0))s"; fail=1; fi
 # A run that fails before it starts (a repository with no commit) leaves no run directory behind.
 mkdir -p "$tmp/empty" && git -C "$tmp/empty" init -q
 before=$(find "$tmp/home/.cache/delegate/runs" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l || true)
