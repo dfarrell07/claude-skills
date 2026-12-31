@@ -4406,11 +4406,21 @@ class Refusals(unittest.TestCase):
     def test_confine_hides_macos_var_except_tmp(self):
         top = os.path.realpath(self.empty_dir())
         var = f"{top}/private/var"
-        for name in ("db", "run", "tmp", "folders"):
+        for name in ("db/secrets", "db/timezone", "run", "tmp", "select", "folders", "apps"):
             os.makedirs(f"{var}/{name}")
         open(f"{var}/loose", "w").close()
+        os.symlink(f"{var}/apps", f"{var}/db/xcode_select_link")
+        os.symlink(f"{var}/apps", f"{var}/db/other_link")
         self.assertEqual(cli.confine.hidden(f"{top}/Users/me", "Darwin", top),
-                         [f"{var}/{name}" for name in ("db", "folders", "loose", "run")])
+                         [f"{var}/{name}" for name in ("apps", "db/secrets", "folders", "loose", "run")])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads anything")
+    def test_confine_survives_an_unreadable_path_entry(self):
+        locked = self.empty_dir()
+        os.makedirs(f"{locked}/bin")
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o700)
+        self.assertFalse(cli.confine.inside(self.empty_dir(), f"{locked}/bin"))
 
     def test_confine_protects_the_guard_project(self):
         parent = self.guard_project()

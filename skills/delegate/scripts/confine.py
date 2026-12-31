@@ -23,6 +23,9 @@ from pathlib import Path
 
 KEEP = ("usr", "etc", "bin", "sbin", "lib", "lib32", "lib64", "opt", "proc", "dev", "sys", "var")  # top-level system trees
 KEEP_VAR = ("tmp",)
+# macOS shells read the /bin/sh selection, the time zone and the developer-tools link; none holds a secret
+MAC_KEEP_VAR = ("tmp", "select")
+MAC_KEEP_DB = ("timezone", "xcode_select_link")
 MAC_HIDDEN = ("Users", "Volumes", "private/tmp")
 
 
@@ -43,8 +46,20 @@ def hidden(home, system=None, top="/"):
         var = os.path.join(top, "var")
         paths = [os.path.join(top, n) for n in os.listdir(top) if n not in KEEP]
         paths.append(os.path.join(top, "dev/shm"))  # other programs' shared memory
+    mac = (system or platform.system()) == "Darwin"
     if os.path.isdir(var):
-        paths += [os.path.join(var, n) for n in os.listdir(var) if n not in KEEP_VAR]
+        paths += [os.path.join(var, n) for n in os.listdir(var) if n not in (MAC_KEEP_VAR if mac else KEEP_VAR)]
+    db = os.path.join(var, "db")
+    if mac and db in paths:
+        try:
+            entries = os.listdir(db)
+        except OSError:
+            pass  # unlisted: hidden whole
+        else:
+            paths.remove(db)
+            # a link is skipped: resolving it would hide what it points at
+            paths += [os.path.join(db, n) for n in entries
+                      if n not in MAC_KEEP_DB and not os.path.islink(os.path.join(db, n))]
     found = sorted({os.path.realpath(p) for p in [*paths, home]}, key=len)
     out = []
     for p in found:
@@ -99,14 +114,14 @@ def inside(path, top):
         return True
     try:
         root = os.stat(top)
-    except (FileNotFoundError, NotADirectoryError):
+    except OSError:  # missing or unreadable, as a stale PATH entry can be: the spelling above has decided
         return False
     p = Path(path)
     for ancestor in (p, *p.parents):
         try:
             if os.path.samestat(root, ancestor.stat()):
                 return True
-        except (FileNotFoundError, NotADirectoryError):
+        except OSError:
             continue  # a credential or PATH entry may not exist yet
     return False
 
