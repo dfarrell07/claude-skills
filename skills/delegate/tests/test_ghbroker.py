@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "scripts")
@@ -179,6 +180,15 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual((p.returncode, len(p.stdout)), (1, ghbroker.MAX_OUT))
         self.assertIn("output cut", p.stderr)
 
+    def test_a_continuous_writer_is_cut_off_before_timeout(self):
+        with open(f"{self.tmp}/bin/gh", "w") as f:
+            f.write("#!/bin/sh\necho started\nwhile :; do echo error >&2; sleep 0.01; done\n")
+        with patch.object(ghbroker, "MAX_OUT", 32), patch.object(ghbroker, "TIMEOUT", 2):
+            reply = ghbroker.handle(["run", "view", "--log"], {"PATH": f"{self.tmp}/bin:/bin"}, self.tmp)
+        self.assertEqual((reply["rc"], reply["out"]), (1, "started\n"))
+        self.assertTrue(reply["err"].startswith("error\n" * 5))
+        self.assertIn("output cut", reply["err"])
+
     def test_the_broker_ends_once_its_spool_is_removed(self):
         self.assertEqual(self.shim("pr", "list").returncode, 0)  # the broker is up
         shutil.rmtree(f"{self.tmp}/spool")
@@ -193,15 +203,16 @@ class RoundTrip(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("not available", p.stderr)
 
-    def test_a_run_gets_a_limited_number_of_requests(self):
+    def test_a_paginated_call_counts_once_against_the_command_limit(self):
         for i in range(401):
             with open(f"{self.tmp}/spool/.t", "w") as f:
-                json.dump(["pr", "list"], f)
+                json.dump(["api", "repos/o/r/issues", "--paginate"] if i == 0 else ["pr", "list"], f)
             os.rename(f"{self.tmp}/spool/.t", f"{self.tmp}/spool/req.{i:08x}.json")
         last = self.served(f"{400:08x}", tries=600)
         self.assertIsNotNone(last)
         self.assertEqual(last["rc"], 2)
-        self.assertIn("requests in one run", last["err"])
+        self.assertIn("commands in one run", last["err"])
+        self.assertIn("--paginate", self.served("00000000")["out"])
         self.assertEqual(self.served(f"{399:08x}")["rc"], 0)
 
     def test_a_forged_request_name_is_ignored(self):

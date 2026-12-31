@@ -1930,6 +1930,14 @@ class Pick(unittest.TestCase):
                 self.assertEqual(sum(1 for t in got if t in cli.METERED_TARGETS), cli.METERED_MAX, got)
                 self.assertTrue(any("org-billed" in n for n in notes), notes)
 
+    @unittest.mock.patch.object(cli, "METERED_MAX", 1)
+    def test_the_cap_inside_one_tier_leaves_room_for_a_repeat(self):
+        self.as_caller("other")
+        self.readings([row("claude:work", "metered"), row("codex:work", "metered"), row("agy:personal")])
+        got, _ = cli.pick("open", 3, NOW)
+        self.assertEqual(len(got), 3, got)
+        self.assertEqual(got.count("agy:personal"), 2)
+
     def test_a_capped_panel_is_filled_with_a_repeat_that_is_not_org_billed(self):
         self.as_caller("other")
         self.readings([row("claude:work", "metered", None), row("codex:work", "metered", None), row("agy:personal", "ok", 1.0)])
@@ -3234,6 +3242,13 @@ class OwnSpare(NudgeFixture, unittest.TestCase):
         b.caller = lambda: ("codex", None)
         self.assertIsNone(cli.own_lapse_line(NOW), "not a known Claude account")
 
+    def test_a_voided_reading_never_offers_a_reviewer(self):
+        self.verdicts["claude:personal"] = ("ok", 1.5, "week")
+        self.cache["claude:personal"]["invalid"] = True
+        self.assertIsNone(cli.own_spare(NOW, "open"))
+        self.cache["claude:personal"]["pools"][0]["left"] = 1
+        self.assertIsNotNone(cli.own_scarce(NOW), "the low-week limit still applies")
+
     def test_a_panel_gets_one_line_when_the_own_pool_has_spare(self):
         self.assertIsNone(cli.own_spare(NOW), "behind pace: nothing")
         self.verdicts["claude:personal"] = ("ok", 1.1, "week")
@@ -3668,6 +3683,14 @@ class Advice(unittest.TestCase):
         a = self.lapse_advice([self.ran(90), timed_out])
         self.assertFalse(a["unattended"])
         self.assertEqual(round(a["idle_min"]), 2)
+
+    def test_an_agy_lapse_never_suggests_lapse_only(self):
+        why = lapse_why("shared lapse: week 0% used", 98)
+        with unittest.mock.patch.object(cli, "LOG", os.devnull):
+            for target in ("agy:personal2", "agy-claude:personal2"):
+                a = cli.account_advice(self.week_row(target, "ok", 0, 2, why), NOW)
+                self.assertEqual(a["runs_now"], 1)
+                self.assertFalse(a["unattended"])
 
     def test_an_account_that_is_not_in_a_lapse_is_never_unattended(self):
         """The text view tells the reader to start `--lapse-only` runs, which a non-lapsing account refuses."""
@@ -4254,6 +4277,13 @@ class Refusals(unittest.TestCase):
                               capture_output=True, text=True, env={**base, **(env or {})},
                               cwd=cwd or tempfile.gettempdir())  # not a run's snapshot, where delegate refuses
 
+    def test_content_cannot_be_given_twice(self):
+        for cmd in ("run", "pick"):
+            for first, last in (("personal", "open"), ("open", "personal")):
+                p = self.run_cli(cmd, "--kind", "review", "--content", first, f"--content={last}", env=self.content_env())
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertIn("--content is given twice", p.stderr)
+
     def test_nested_run_is_refused(self):
         p = self.run_cli("run", "--group", "personal", "--prompt", "x", env={"DELEGATE_DEPTH": "1"})
         self.assertEqual(p.returncode, 2)
@@ -4373,6 +4403,40 @@ class Refusals(unittest.TestCase):
             self.assertEqual(p.returncode, 2, (cmd, p.stdout, p.stderr))
             self.assertIn("given twice", p.stderr, cmd)
 
+    def test_confine_hides_macos_var_except_tmp(self):
+        top = os.path.realpath(self.empty_dir())
+        var = f"{top}/private/var"
+        for name in ("db", "run", "tmp", "folders"):
+            os.makedirs(f"{var}/{name}")
+        open(f"{var}/loose", "w").close()
+        self.assertEqual(cli.confine.hidden(f"{top}/Users/me", "Darwin", top),
+                         [f"{var}/{name}" for name in ("db", "folders", "loose", "run")])
+
+    def test_confine_protects_the_guard_project(self):
+        parent = self.guard_project()
+        guard = f"{parent}/guard"
+        os.mkdir(guard)
+        os.rename(f"{parent}/.claude", f"{guard}/.claude")
+        env = self.content_env()
+        for folder in (parent, guard, f"{guard}/.claude"):
+            p = self.run_cli("run", "--confine", "--guard", guard, "--allow-write", folder, "--prompt", "x", env=env)
+            self.assertEqual(p.returncode, 2, p.stderr)
+            self.assertIn("guard project", p.stderr)
+
+    def test_confine_recognizes_case_aliases(self):
+        root = os.path.realpath(self.empty_dir())
+        home = f"{root}/home"
+        os.makedirs(f"{home}/.ssh/keys")
+        os.makedirs(f"{root}/out/sub")
+        if not os.path.exists(f"{root}/HOME"):
+            self.skipTest("case-sensitive filesystem")
+        with self.assertRaises(cli.confine.ConfineError):
+            cli.confine.check_allowed(home, [("r", f"{root}/HOME")])
+        with self.assertRaises(cli.confine.ConfineError):
+            cli.confine.check_allowed(home, [("r", f"{home}/.SSH/keys")], [f"{home}/.ssh"])
+        with self.assertRaises(cli.confine.ConfineError):
+            cli.confine.check_allowed(home, [("w", f"{root}/out"), ("r", f"{root}/OUT/sub")])
+
     def test_confine_hides_every_top_level_tree_but_the_system(self):
         top = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, top)
@@ -4406,9 +4470,11 @@ class Refusals(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d)
         os.mkdir(f"{d}/sub")
         # the folder a later run takes its programs from is not one a run may write
-        with unittest.mock.patch.dict(os.environ, {"PATH": f"{d}/sub"}):
-            with self.assertRaisesRegex(cli.confine.ConfineError, "own folder"):
-                cli.confine.check_allowed(os.path.dirname(d), [("w", d)])
+        os.symlink(f"{d}/sub", f"{d}/bin")
+        for entry, user in ((f"{d}/sub", os.path.dirname(d)), (f"{d}/sub", home), (f"{d}/bin", home)):
+            with unittest.mock.patch.dict(os.environ, {"PATH": entry}):
+                with self.assertRaisesRegex(cli.confine.ConfineError, "own folder"):
+                    cli.confine.check_allowed(user, [("w", d)])
         for args, code, say in (
                 (("--confine", "--target", "agy:personal"), 4, "agy's file tools"),
                 (("--confine", "--in-place"), 2, "--confine"),
@@ -4740,6 +4806,38 @@ class Wait(unittest.TestCase):
             cli.cmd_wait(self.dir, 0)
         return e.exception.code, out.getvalue()
 
+    def test_only_a_real_run_with_a_valid_plan_can_trigger_cleanup(self):
+        plan = {"targets": ["agy:personal"], "started": 0, "pid": 99999999, "group": "open"}
+        with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(cli, "RUNS", root):
+            root = os.path.realpath(root)
+            run = f"{root}/20261202T170000-abc123"
+            os.makedirs(f"{run}/src")
+            link = f"{root}/20261202T170000-abc124"
+            os.symlink(run, link)
+            for path, data in [(run, []), (run, {}),
+                               (run, dict(plan, targets=["unknown"])), (run, dict(plan, pid=-1)),
+                               (run, dict(plan, started="bad")), (link, plan)]:
+                with self.subTest(path=path, plan=data), contextlib.redirect_stderr(io.StringIO()), \
+                        unittest.mock.patch.object(cli, "child_pids", return_value=[]) as children:
+                    cli.write_json(f"{path}/plan.json", data)
+                    with self.assertRaises(SystemExit) as e:
+                        cli.cmd_wait(path, 0)
+                    self.assertEqual(e.exception.code, 2)
+                    children.assert_not_called()
+                    self.assertTrue(os.path.isdir(f"{run}/src"))
+                    self.assertFalse(os.path.exists(f"{path}/done"))
+            cli.write_json(f"{self.dir}/plan.json", plan)
+            with unittest.mock.patch.object(cli, "child_pids", return_value=[]) as children:
+                self.wait()
+                children.assert_not_called()
+                self.assertFalse(os.path.exists(f"{self.dir}/done"))
+            cli.write_json(f"{run}/plan.json", plan)
+            with unittest.mock.patch.object(cli, "alive", return_value=False), self.assertRaises(SystemExit) as e:
+                cli.cmd_wait(run, 0)
+            self.assertEqual(e.exception.code, 1)
+            self.assertTrue(os.path.isdir(f"{run}/src"), "keep edits of a started run")
+            self.assertTrue(os.path.isfile(f"{run}/done"))
+
     def test_a_folder_that_is_not_there_ends_the_wait_at_once(self):
         started = time.time()
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as e:
@@ -5039,8 +5137,8 @@ class Sweep(unittest.TestCase):
 
     def test_status_before_sweep_drops_only_a_never_started_runs_snapshot(self):
         base = {"by": self.dead_pid, "started": time.time(), "targets": ["claude:personal2"]}
-        never = self.run_dir("never", plan=base)
-        published = self.run_dir("published", plan={**base, "pid": self.dead_pid})
+        never = self.run_dir("20261202T170000-abc123", plan=base)
+        published = self.run_dir("20261202T170000-abc124", plan={**base, "pid": self.dead_pid})
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             cli.report(never)
             cli.report(published)

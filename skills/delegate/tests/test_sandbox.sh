@@ -250,6 +250,7 @@ refused() {  # <what> <env assignments...> -- <target>
 refused "agy confined" "${c[@]}" -- agy:personal
 refused "confined without a snapshot" DELEGATE_CONFINE=1 -- claude:personal
 refused "confined with --write" "${c[@]}" DELEGATE_WRITE=1 -- claude:personal
+refused "confined with writable guard hooks" "${c[@]}" DELEGATE_GUARD="$tmp/guard" DELEGATE_ALLOW_WRITE="$tmp/guard/.claude" -- claude:personal
 refused "an allowed folder inside a credential one" "${c[@]}" DELEGATE_ALLOW_READ="$tmp/home/.ssh" -- claude:personal
 refused "an allowed folder that holds the home" "${c[@]}" DELEGATE_ALLOW_READ="$tmp" -- claude:personal
 refused "an allowed folder that is not there" "${c[@]}" DELEGATE_ALLOW_WRITE="$tmp/none" -- claude:personal

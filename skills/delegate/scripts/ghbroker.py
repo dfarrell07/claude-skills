@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+import selectors
 import stat
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import tempfile
 import time
 
 MAX_OUT = 2_000_000
-MAX_REQUESTS = 400  # per run: a runaway child cannot spend the owner's GitHub rate limit
+MAX_COMMANDS = 400  # per run, including refused calls. A single --paginate can make many API requests.
 TIMEOUT = 60
 
 # (command, subcommands that only read). An empty set means every subcommand of the command reads.
@@ -196,19 +197,46 @@ def check(argv):
     return None
 
 
+def capture(argv, env, cwd):
+    """Read both pipes concurrently, stopping gh as soon as either stream exceeds its byte budget."""
+    out, err = bytearray(), bytearray()
+    with subprocess.Popen(["gh", *argv], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        end = time.monotonic() + TIMEOUT
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(p.stdout, selectors.EVENT_READ, out)
+                sel.register(p.stderr, selectors.EVENT_READ, err)
+                while sel.get_map():
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        raise subprocess.TimeoutExpired("gh", TIMEOUT)
+                    for key, _ in sel.select(left):
+                        room = MAX_OUT - len(key.data)
+                        chunk = os.read(key.fd, min(room + 1, 65536))
+                        if not chunk:
+                            sel.unregister(key.fileobj)
+                        elif len(chunk) > room:
+                            key.data.extend(chunk[:room])
+                            return 1, out, err, True
+                        else:
+                            key.data.extend(chunk)
+            return p.wait(timeout=max(0, end - time.monotonic())), out, err, False
+        finally:
+            if p.returncode is None:
+                p.kill()
+
+
 def handle(argv, env, cwd):
     why = check(argv)
     if why:
         return {"rc": 2, "out": "", "err": f"gh (delegate): {why}\n"}
     try:
-        p = subprocess.run(["gh", *argv], env=env, cwd=cwd, capture_output=True, timeout=TIMEOUT,
-                           stdin=subprocess.DEVNULL)
+        rc, out, err, cut = capture(argv, env, cwd)
     except subprocess.TimeoutExpired:
         return {"rc": 124, "out": "", "err": "gh (delegate): timed out\n"}
-    reply = {"rc": p.returncode, "out": p.stdout[:MAX_OUT].decode("utf-8", "replace"),
-             "err": p.stderr[:MAX_OUT].decode("utf-8", "replace")}
-    if max(len(p.stdout), len(p.stderr)) > MAX_OUT:  # a cut diff or log must not pass for the whole one
-        reply["rc"] = p.returncode or 1
+    reply = {"rc": rc, "out": out.decode("utf-8", "replace"), "err": err.decode("utf-8", "replace")}
+    if cut:  # a cut diff or log must not pass for the whole one
         reply["err"] += f"\ngh (delegate): output cut at {MAX_OUT} bytes\n"
     return reply
 
@@ -271,8 +299,8 @@ def serve(spool):
                 continue
             served += 1
             try:
-                if served > MAX_REQUESTS:
-                    reply = {"rc": 2, "out": "", "err": f"gh (delegate): more than {MAX_REQUESTS} requests in one run\n"}
+                if served > MAX_COMMANDS:
+                    reply = {"rc": 2, "out": "", "err": f"gh (delegate): more than {MAX_COMMANDS} commands in one run\n"}
                 else:
                     reply = handle(read_request(dfd, name), env, cwd)
             except Exception as e:  # a bad request never stops the server
