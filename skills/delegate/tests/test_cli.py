@@ -2359,6 +2359,7 @@ class Retry(unittest.TestCase):
                                  setattr(b, "invalidate", saved[2]), setattr(b, "mark_unusable", saved[3])))
         b.mark_unusable = lambda target, why, now, hold=None: self.held.update({target: (why, hold)})
         self.results = {"codex:personal": {"target": "codex:personal", "ok": False, "line": self.QUOTA, "secs": 1},
+                        "agy:personal2": {"target": "agy:personal2", "ok": True, "line": "x.md 5B VERDICT: ok", "secs": 1},
                         "agy:personal": {"target": "agy:personal", "ok": True, "line": "x.md 5B VERDICT: ok", "secs": 1}}
         cli.run_one = lambda rundir, i, t, pf, plan: self.ran.append((t, plan["keep_model"])) or dict(self.results[t])
         cli.pick_for_run = lambda *a, **k: self.picks.append((a, k)) or (self.next, [])
@@ -2397,6 +2398,25 @@ class Retry(unittest.TestCase):
             with unittest.mock.patch.object(cli, "take_pool_lock", return_value=None):
                 self.assertEqual(cli.run_retrying(d, 1, "codex:personal", plan)["line"], self.QUOTA)
             self.assertFalse(self.picks)
+
+    def test_a_retry_to_another_person_needs_the_pick_lock(self):
+        self.next = ["agy:personal2"]
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(cli, "take_pool_lock", return_value=None):
+            self.assertEqual(cli.run_retrying(d, 1, "codex:personal", self.plan), self.results["codex:personal"])
+        self.assertEqual([t for t, _ in self.ran], ["codex:personal"])
+
+    def test_a_shared_retry_must_publish_then_clear_the_first_slot(self):
+        self.next = ["agy:personal2"]
+        for module, fail in ((cli, "write_json"), (os, "unlink")):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as d:
+                self.ran.clear()
+                open(f"{d}/1.slot", "w").close()
+                with unittest.mock.patch.object(module, fail, side_effect=OSError()):
+                    res = cli.run_retrying(d, 1, "codex:personal", self.plan)
+                self.assertEqual(res, self.results["codex:personal"])
+                self.assertEqual([t for t, _ in self.ran], ["codex:personal"])
+                self.assertTrue(os.path.exists(f"{d}/1.slot"))
+                self.assertEqual(os.path.exists(f"{d}/attempt-1.json"), fail == "unlink")
 
     def test_a_failed_reservation_keeps_the_first_failure(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2993,7 +3013,8 @@ class Spill(unittest.TestCase):
                      "spill": {"exclude_agy": False}}
 
     def test_a_margin_refusal_moves_to_another_persons_account_without_the_lapse_rule(self):
-        res = cli.run_retrying("/r", 1, "claude:personal2", self.plan)
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(cli, "RUNS", f"{d}/runs"):
+            res = cli.run_retrying(d, 1, "claude:personal2", self.plan)
         self.assertTrue(res["ok"])
         self.assertEqual((res["target"], res["after"]), ("codex:personal2", "claude:personal2 not started"))
         self.assertEqual(self.ran, [("claude:personal2", True), ("codex:personal2", False)])
@@ -3270,9 +3291,10 @@ class Leases(unittest.TestCase):
 
     def test_a_retry_holds_both_names_of_a_shared_login_until_release(self):
         first, retry, alias = "claude:personal2", "agy:personal2", "agy-claude:personal2"
-        d = f"{cli.RUNS}/retry"
+        started = time.time() - cli.PENDING_MAX - 60
+        d = f"{cli.RUNS}/{datetime.fromtimestamp(started, timezone.utc):%Y%m%dT%H%M%S}-aaaaaa"
         os.makedirs(d)
-        plan = {"targets": [first], "started": time.time() - 120, "pid": os.getpid(),
+        plan = {"targets": [first], "started": started, "pid": os.getpid(),
                 "group": "open", "keep_model": False, "repick": {"exclude_agy": False}}
         cli.write_json(f"{d}/plan.json", plan)
         os.utime(f"{d}/plan.json", (plan["started"], plan["started"]))
