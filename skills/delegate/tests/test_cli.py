@@ -2256,7 +2256,9 @@ class FailClass(unittest.TestCase):
         self.assertEqual(cli.fail_class("signin failed: codex:work (x)"), "logged out")
         self.assertEqual(cli.fail_class("unsupported: codex:work (x)"), "unsupported")
         self.assertEqual(cli.fail_class("FAIL codex:work: ...delegate: codex gpt-6 exited 124"), "timeout")
-        self.assertEqual(cli.fail_class("FAIL codex:work: ...hit your limit delegate: codex gpt-6 exited 1"), "quota")
+        self.assertEqual(cli.fail_class("FAIL codex:work: limit reached [ERROR: usage limit] ...delegate: codex gpt-6 exited 1"), "quota")
+        for words in ("the quota check is wrong", "authentication middleware reviewed", "the lock is busy"):
+            self.assertEqual(cli.fail_class(f"FAIL codex:work: ...{words} delegate: codex gpt-6 exited 1"), "other", words)
         for text in ("You have hit your usage limit", "429 rate limit exceeded", "out of quota"):
             self.assertEqual(cli.fail_class(f"FAIL claude:personal: {text}"), "quota", text)
         self.assertEqual(cli.fail_class("FAIL codex:work: file size limited to 4 MB delegate: codex x exited 1"), "other")
@@ -2438,7 +2440,7 @@ class Holds(unittest.TestCase):
         self.assertEqual(set(self.held), {"agy:personal", "agy-claude:personal", "codex:work", "claude:work"}, "the account's own faults still hold")
 
     def test_a_quota_failure_voids_the_reading_and_holds_nothing(self):
-        self.record("codex:personal", "FAIL codex:personal: ...You have hit your limit delegate: codex x exited 1")
+        self.record("codex:personal", "FAIL codex:personal: limit reached [ERROR: You have hit your limit] ...delegate: codex x exited 1")
         self.assertEqual((self.voided, self.held), (["codex:personal"], {}))
         self.record("codex:personal", "FAIL codex:personal: ...delegate: codex x exited 124")  # a timeout is not quota
         self.assertEqual(self.voided, ["codex:personal"])
@@ -2446,7 +2448,7 @@ class Holds(unittest.TestCase):
 
 class Retry(unittest.TestCase):
     """A lone picked read-only run whose account has no room moves once to the next candidate."""
-    QUOTA = "FAIL codex:personal: ...You have hit your limit"
+    QUOTA = "FAIL codex:personal: limit reached [ERROR: You have hit your limit] ...delegate: codex x exited 1"
 
     def setUp(self):
         lock = unittest.mock.patch.object(cli, "take_pool_lock", io.StringIO)
@@ -2597,7 +2599,7 @@ class Retry(unittest.TestCase):
                           ("FAIL codex:work: ...the docs say tool is not installed (not on PATH)", "other"),
                           ("FAIL agy:personal: local install fault: /home/busy/quota/authentication shims missing", "install"),
                           ("note: local install fault: /x has a quota", "quota"),
-                          ("FAIL codex:work: ...You have hit your limit", "quota")):
+                          ("FAIL codex:work: ...You have hit your limit", "other")):
             self.assertEqual(cli.fail_class(line), cls, line)
 
     def test_a_missing_cli_moves_on(self):
@@ -5197,7 +5199,7 @@ case "$FAKE_MODE" in
   scratch) mkdir -p "$out.tmp/clone"; printf 'VERDICT: fine\\n' > "$out" ;;
   shared) printf "VERDICT: shared=$DELEGATE_SHARED_OK\\n" > "$out" ;;
   snap) printf "VERDICT: snapshot=${DELEGATE_SNAPSHOT-unset}\\n" > "$out" ;;
-  quota) echo "FAIL $1: You have hit your limit delegate: codex x exited 1" >&2; exit 1 ;;
+  quota) echo "FAIL $1: limit reached [ERROR: You have hit your limit] ...delegate: codex x exited 1" >&2; exit 1 ;;
   timeout) echo "FAIL $1: delegate: codex x exited 124" >&2; exit 1 ;;
   signin) echo "signin failed: $1 (ERROR: 401 Unauthorized)" >&2; exit 1 ;;
   scheduled) printf "VERDICT: scheduled=${DELEGATE_SCHEDULED-unset}\\n" > "$out" ;;

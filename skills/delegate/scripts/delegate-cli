@@ -2222,6 +2222,9 @@ def fail_class(line):
         return "unsupported"
     if re.match(r"FAIL \S+: local install fault: ", line):  # a broken install, whatever words its paths contain
         return "install"
+    trap = re.match(r"FAIL \S+: (limit reached \[.*?\] )?\.\.\.", line)  # delegate.sh's ERR trap
+    if trap and "exited 124" not in low:  # past its note it quotes the child, whose words must not start a retry
+        return "quota" if trap[1] else "other"
     if "exited 124" in low:  # delegate.sh's line for a run its timeout killed
         return "timeout"
     if re.match(r"FAIL \S+: not started: ", line):  # run_one's own line: no child ran (the words in a child's output are not this)
