@@ -1212,6 +1212,66 @@ class AgyClaude(unittest.TestCase):
                          "no Claude/GPT pool reported")
         self.assertEqual(b.TARGETS["agy-claude:personal"].kind, "agy-claude")
 
+class Pacing(unittest.TestCase):
+    def test_capacity_counts_partial_windows_and_keeps_the_learned_ratio(self):
+        w = week(95, 6 * b.DAY)
+        for short in ([], [five(100, 5 * H)], [five(100, 4 * H)], [five(0, -H)]):
+            pools = short + [w]
+            pace = b.pacing(w, pools, NOW, 3)
+            self.assertEqual((pace["state"], pace["lost"], pace["estimated"]), ("lapsing", 8, False))
+            self.assertEqual(pace["detail"], "8% can no longer be used before the reset")
+            faster = b.pacing(w, pools, NOW, 8)
+            self.assertEqual(faster["state"], "behind")
+        self.assertAlmostEqual(pace["marker_left"], b.SURGE_AT * 3 * 28.8 * .95)
+        self.assertAlmostEqual(pace["target_used"], 100 - pace["marker_left"])
+
+    def test_a_partly_fitting_last_window_counts_whole(self):
+        w = week(95, 6 * b.DAY)
+        self.assertEqual(b.pacing(w, [five(100, 2 * H), w], NOW, 3)["lost"], 5)
+        self.assertEqual(b.pacing(w, [day(50, 2 * H), w], NOW, 8)["lost"], 43)
+        self.assertEqual(b.pacing(w, [day(50, 2 * H), w], NOW, None)["lost"], 0)
+
+    def test_an_empty_limit_wins_only_when_it_blocks_another_long_limit(self):
+        w = week(0, H)
+        month = b.Pool("month", 90, 30 * b.DAY, NOW + 2 * b.DAY)
+        pools = [w, month]
+        self.assertEqual(b.account_pacing((p, b.pacing(p, pools, NOW, None)) for p in pools)["level"], "warn")
+        month.left = 0
+        w.left = 7
+        self.assertEqual(b.account_pacing((p, b.pacing(p, pools, NOW, None)) for p in pools)["level"], "blocked")
+
+    def test_open_room_and_estimate_margin(self):
+        w = week(11, H)
+        short = five(50, 2 * H)
+        self.assertEqual(b.pacing(w, [short, w], NOW, 8)["lost"], 7)
+        for left, state in ((15, "behind"), (16, "lapsing")):
+            w = week(left, H)
+            pace = b.pacing(w, [w], NOW, None)
+            self.assertTrue(pace["estimated"])
+            self.assertEqual((pace["state"], pace["lost"]), (state, left - 8))
+
+    def test_certain_loss_requires_a_spent_window(self):
+        w = week(40, H)
+        for other in (day(0, H), five(0, 2 * H), b.Pool("month", 0, 30 * b.DAY, NOW + b.DAY)):
+            self.assertEqual(b.pacing(w, [other, w], NOW, None)["lost"], 40)
+            self.assertEqual(b.pacing(w, [other, w], NOW, None)["state"], "lapsing")
+        self.assertEqual(b.pacing(w, [day(4, 2 * H), w], NOW, None)["lost"], 0)
+        self.assertEqual(b.pacing(w, [day(0, H / 2), w], NOW, None)["lost"], 0)
+
+    def test_no_short_limit_and_excluded_pools(self):
+        for size in (b.DAY, b.WEEK, 30 * b.DAY):
+            p = b.Pool("budget", 95, size, NOW + H)
+            pace = b.pacing(p, [p], NOW, 3)
+            self.assertEqual((pace["state"], pace["lost"], pace["estimated"]), ("behind", 0, False))
+        for p in (b.Pool("week opus", 80, b.WEEK, NOW + H, "opus"), five(10, H)):
+            self.assertIsNone(b.pacing(p, [p], NOW, None))
+        for p in (b.Pool("week", 80, b.WEEK, None), week(None, H)):
+            self.assertIsNone(b.pacing(p, [p], NOW, None))
+        self.assertEqual(b.pacing(week(100, b.WEEK), [], NOW, 3)["state"], "unstarted")
+        self.assertEqual(b.pacing(week(1, H / 6), [], NOW, 3)["state"], "behind")
+        self.assertIsNone(b.surge([week(90, H / 6)], NOW, 3))
+
+
 class Surge(unittest.TestCase):
     """Use it or lose it: a week that only hard use of its remaining 5h windows can spend."""
 
