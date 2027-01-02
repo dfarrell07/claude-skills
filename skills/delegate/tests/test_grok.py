@@ -95,8 +95,8 @@ def boxable():
 
 class Stubbed(unittest.TestCase):
     def setUp(self):
-        # Not under /tmp, which the Linux box hides, stub and all.
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix=".grok-test-", dir=os.path.expanduser("~")))
+        # Not under /tmp where the box runs: the Linux one hides it, stub and all. Elsewhere HOME may be read-only.
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix=".grok-test-", dir=os.path.expanduser("~") if boxable() else None))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home, bin_ = f"{self.tmp}/home", f"{self.tmp}/bin"
         os.makedirs(f"{self.home}/.grok-personal")
