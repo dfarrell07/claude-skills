@@ -162,7 +162,7 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   `agy-claude:personal2` is the same on the other person's login: it shares `agy:personal2`'s one run at a time and
   never takes the top tier.
 - **`grok:personal`** runs xAI's Grok models (`grok-4.6`, cheap `grok-4.5`) on your Grok plan. Your own account: open or
-  personal content, never internal. Boxed like agy without `--write`; no `--confine`, `--web off` or `--guard`.
+  personal content, never internal. Always boxed; no `--write`, `--confine`, `--web off` or `--guard`.
   "logged out" gives the login command, which only the owner can run. Details:
   [references/accounts.md](references/accounts.md#grok-grokpersonal).
 - **Another person's accounts** (`*:personal2`): wherever their home exists, read-only, and within caps that leave

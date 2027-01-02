@@ -1015,6 +1015,7 @@ def codex_login(home):
 
 
 GROK_LOGIN = "run `GROK_HOME=~/.grok-personal grok login`"
+GROK_WAIT = 10  # seconds for the billing reading
 
 
 def grok_env():
@@ -1038,7 +1039,8 @@ def parse_grok(reply):
     used = config.get("creditUsagePercent")
     limit = (config.get("monthlyLimit") or {}).get("val") or 0
     if used is None and limit > 0:
-        used = 100.0 * ((config.get("used") or {}).get("val") or 0) / limit
+        spent = (config.get("used") or {}).get("val")
+        used = None if spent is None else 100.0 * spent / limit
     elif used is None and period:
         used = 0.0
     try:
@@ -1049,8 +1051,7 @@ def parse_grok(reply):
         window = None
     if used is None or not window or window <= timedelta(0):  # never a guess: an unknown allowance reads as unknown
         return "error: grok reported no allowance"
-    name = "week" if window <= WEEK else f"{window.days}d"
-    return [Pool(name, 100.0 - min(max(float(used), 0.0), 100.0), window, end)]
+    return [Pool(f"{window.days or 1}d", 100.0 - min(max(float(used), 0.0), 100.0), window, end)]
 
 
 def grok(account, now):
@@ -1063,7 +1064,8 @@ def grok(account, now):
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                             start_new_session=True)
     expired = threading.Event()
-    watchdog = threading.Timer(PROBE_TIMEOUT, lambda: (expired.set(), kill_group(proc)))
+    limit = min(PROBE_TIMEOUT, GROK_WAIT)  # a pick waits for every reading: a stuck Grok must not hold the others up
+    watchdog = threading.Timer(limit, lambda: (expired.set(), kill_group(proc)))
     watchdog.start()
 
     def ask(i, method, params):
@@ -1082,6 +1084,7 @@ def grok(account, now):
     try:
         reply = ask(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}})
         if reply and "error" not in reply:
+            reply = {}  # only the billing reply counts: none before the timeout is a timeout
             reply = ask(2, "_x.ai/billing", {})  # ACP sends an extension method with a leading "_"
     except BrokenPipeError:
         pass
@@ -1089,8 +1092,13 @@ def grok(account, now):
         watchdog.cancel()
         kill_group(proc)
         proc.wait()
+        for pipe in (proc.stdin, proc.stdout):
+            try:
+                pipe.close()
+            except BrokenPipeError:  # unsent bytes for a process that is gone
+                pass
     if expired.is_set() and not reply:
-        raise subprocess.TimeoutExpired("grok agent stdio", PROBE_TIMEOUT)
+        raise subprocess.TimeoutExpired("grok agent stdio", limit)
     return parse_grok(reply)
 
 
@@ -2095,6 +2103,9 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
     `probe_shared` (each read is a real request on the owner's account) and its last run reading is older than `reuse` seconds; otherwise its last reading is
     returned with its age, or a status saying it is unread. Targets on one tool and account share one read."""
     cache, stamp = load_cache(), now.timestamp()
+    g = "grok:personal"  # its login file is looked at every time: a cached reading must not outlive a logout
+    if g in targets and not unmade(g) and not os.path.isfile(f"{HOME}/.grok-personal/auth.json"):
+        cache = {**cache, g: {"at": stamp, "pools": f"logged out: {GROK_LOGIN}"}}
     want = [t for t in targets if needs_read(t, cache.get(t), stamp, refresh, t in probe_shared, reuse)]
     if NO_COLLECT:
         # LOCAL: this session's own settings, no request: evaluated, only not written down
@@ -2281,7 +2292,8 @@ def main(argv=None, decide=None):
             groups.append((a, [a]))
         else:
             sys.exit(f"bad argument {a}: use --json, --fresh, --probe-shared, personal, work or one of {', '.join(TARGETS)}")
-    groups = [(title, here(ts)) for title, ts in groups]
+    groups = [(title, [t for t in here(ts) if t in args or not (t == "grok:personal" and unmade(t))])
+              for title, ts in groups]  # Grok is optional: no home, no row unless named
     now = datetime.now(timezone.utc)
     targets = list(dict.fromkeys(t for _, ts in groups for t in ts))
     shared = [t for t in targets if TARGETS[t].shared] if probe else ()

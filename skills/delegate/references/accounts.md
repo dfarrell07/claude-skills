@@ -32,8 +32,8 @@ sharing is off.
 - Models: `grok-4.6` (top and balanced), `grok-4.5` (cheap); effort medium.
 - Allowance: no command prints it. The reading asks `grok agent stdio` for billing (the login stays with grok). If grok
   reports none, the row says so, unknown is never shown as room, and only a named `--target grok:personal` runs.
-- Every run without `--write` is boxed as agy's is (bubblewrap or Seatbelt). It takes no `--confine`, `--web off` or
-  `--guard` run. `pick` and `advice` leave it out:
+- Every run is boxed as agy's is (bubblewrap or Seatbelt). It takes no `--write`, `--confine`, `--web off` or `--guard`
+  run. `pick` and `advice` leave it out:
   `agent-start` starts no grok session. API keys (`XAI_*`) are stripped: a run never bills the API.
 
 ## Another person's accounts

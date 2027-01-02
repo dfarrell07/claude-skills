@@ -1577,6 +1577,9 @@ def cmd_run(a):
             if exclude_agy and b.TARGETS[t].tool == "agy":
                 die("agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here; name another target" if no_box
                     else "agy cannot run read-only; drop --in-place, or add --write")
+            if b.TARGETS[t].tool == "grok" and (a.write or not box_usable()):
+                die("grok takes no --write run; name another target" if a.write
+                    else "grok needs bubblewrap (sandbox-exec on macOS), and it is not usable here; name another target")
             if not a.in_place and keychain_only(t):
                 die(f"{t} not started: {KEYCHAIN}; name another target")
             if t == b.caller()[1]:
@@ -1753,6 +1756,10 @@ def left_reason(t, own, exclude_agy, exclude_shared, no_box=False, unfit=()):
         return "cannot take this run's --web off/--guard/--confine"
     if exclude_agy and b.TARGETS[t].tool == "agy":
         return "agy needs bubblewrap (sandbox-exec on macOS) in a snapshot, and it is not usable here" if no_box else "agy has no read-only mode"
+    if b.TARGETS[t].tool == "grok" and exclude_shared:  # exclude_shared is --write
+        return "grok takes no --write run"
+    if b.TARGETS[t].tool == "grok" and not box_usable():
+        return "grok needs bubblewrap (sandbox-exec on macOS), and it is not usable here"
     if exclude_shared and b.TARGETS[t].other:
         return "another person's account: not for --write or content not confirmed yours"
     if b.unmade(t):
