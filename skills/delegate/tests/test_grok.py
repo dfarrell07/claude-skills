@@ -1,4 +1,6 @@
 """Grok: the allowance reader and the runner, with a stub `grok` and a throwaway home."""
+import importlib.machinery
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -45,7 +47,7 @@ def billing(**config):
 class Allowance(unittest.TestCase):
     def test_week(self):
         [p] = billing(creditUsagePercent=30, currentPeriod=PERIOD)
-        self.assertEqual((p.name, p.left, p.window, p.reset.day), ("week", 70.0, timedelta(days=7), 8))
+        self.assertEqual((p.name, p.left, p.window, p.reset.day), ("7d", 70.0, timedelta(days=7), 8))
 
     def test_a_missing_percentage_in_a_period_is_zero_used(self):
         self.assertEqual(billing(currentPeriod=PERIOD)[0].left, 100.0)
@@ -56,7 +58,8 @@ class Allowance(unittest.TestCase):
         self.assertEqual((p.name, p.left), ("31d", 75.0))
 
     def test_unknown_is_never_a_number(self):
-        for got in (billing(), billing(creditUsagePercent=5), billing(currentPeriod={"end": "soon"})):
+        monthly = billing(monthlyLimit={"val": 200}, currentPeriod=PERIOD)  # no usage given: not a full allowance
+        for got in (monthly, billing(), billing(creditUsagePercent=5), billing(currentPeriod={"end": "soon"})):
             self.assertEqual(got, "error: grok reported no allowance")
 
     def test_signed_out_reply(self):
@@ -69,6 +72,18 @@ class Routing(unittest.TestCase):
         self.assertTrue(b.content_ok("grok:personal", "personal"))
         self.assertFalse(b.content_ok("grok:personal", "internal"))
         self.assertEqual(models.tier_models("grok:personal")["cheap"], "grok-4.5")
+
+
+class Unboxed(unittest.TestCase):
+    def test_left_out_without_a_box_and_when_writing(self):
+        loader = importlib.machinery.SourceFileLoader("delegate_cli", os.path.join(SCRIPTS, "delegate-cli"))
+        cli = importlib.util.module_from_spec(importlib.util.spec_from_loader("delegate_cli", loader))
+        loader.exec_module(cli)
+        cli.box_usable, cli.b.unmade = lambda: False, lambda t: False
+        self.assertIn("grok needs", cli.left_reason("grok:personal", None, False, False) or "")
+        cli.box_usable = lambda: True
+        self.assertIsNone(cli.left_reason("grok:personal", None, False, False))
+        self.assertEqual(cli.left_reason("grok:personal", None, False, True), "grok takes no --write run")
 
 
 class Stubbed(unittest.TestCase):
@@ -114,6 +129,21 @@ class Stubbed(unittest.TestCase):
         self.assertEqual((rc, err.startswith("signin failed: grok:personal")), (3, True), err)
         self.assertFalse(os.path.exists(f"{self.tmp}/started"))
 
+    def test_a_cached_reading_does_not_outlive_a_logout(self):
+        code = """import sys, time; sys.path.insert(0, sys.argv[1]); import budget as b
+from datetime import datetime, timezone
+b.load_cache = lambda: {"grok:personal": {"at": time.time(), "pools": "error: x", "by_run": True}}
+print(b.readings(["grok:personal"], datetime.now(timezone.utc))["grok:personal"][0])"""
+        out = subprocess.run([sys.executable, "-I", "-c", code, SCRIPTS], env=self.env, capture_output=True, text=True,
+                             timeout=60).stdout
+        self.assertTrue(out.startswith("logged out: "), out)
+
+    def test_another_account_is_refused(self):
+        self.login()
+        p = subprocess.run(["bash", f"{SCRIPTS}/delegate.sh", "grok:work", f"{self.tmp}/prompt", f"{self.tmp}/out"],
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((p.returncode, p.stderr.startswith("unsupported: grok:work")), (2, True), p.stderr)
+
     def test_allowance_over_acp(self):
         self.login()
         self.assertIn("left=70.0", self.read())
@@ -131,11 +161,11 @@ class Stubbed(unittest.TestCase):
         self.login()
         open(f"{self.home}/.grok-personal/signed-out", "w").close()
         rc, err, _ = self.run_grok()
-        self.assertEqual((rc, "signin failed: grok:personal" in err), (3, True), err)
+        self.assertEqual((rc, "signin failed: grok:personal" in err, "grok login" in err), (3, True, True), err)
 
     def test_unfenceable_runs_are_refused(self):
         self.login()
-        for env in ({"DELEGATE_CONFINE": "1"}, {"DELEGATE_WEB": "off"}):
+        for env in ({"DELEGATE_CONFINE": "1"}, {"DELEGATE_WEB": "off"}, {"DELEGATE_WRITE": "1"}):
             rc, err, _ = self.run_grok(**env)
             self.assertEqual((rc, err.startswith("unsupported: grok:personal")), (2, True), err)
 

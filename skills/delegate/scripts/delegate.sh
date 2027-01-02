@@ -92,6 +92,7 @@ need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
 [[ -z $fenced || $tool != agy ]] || unsupported "agy has no hooks and no web switch"
 [[ -z $guard || $tool != codex ]] || unsupported "Codex cannot run a guard's hooks or deny rules"
 [[ $tool != grok || ( -z $confine$guard && $web != off ) ]] || unsupported "grok takes no --confine, --web off or --guard run"
+[[ $tool != grok || -z $write ]] || unsupported "grok takes no --write run"
 
 # Timeouts and caps: limits.py holds the defaults and any change (`delegate limits list`). If it can't run, these stand.
 LIMIT_TIMEOUT_DEFAULT=1800 LIMIT_TIMEOUT_AGY=3000 LIMIT_TIMEOUT_SHARED=900 LIMIT_TIMEOUT_LAPSE=1800 LIMIT_KILL_GRACE=30
@@ -283,7 +284,9 @@ credential_denies() {
   [[ $(uname -s) != Darwin ]] || deny+=("$HOME/Library/Application Support/Firefox" "$HOME/Library/Application Support/Google/Chrome"
         "$HOME/Library/Application Support/Chromium" "$HOME/Library/Application Support/Claude" "$HOME/Library/Cookies"
         "$HOME/Library/Safari" "$HOME/Library/Mail" "$HOME/Library/Messages")  # the macOS homes of the browsers' and apps' logins
-  for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini* "$HOME"/.grok*; do [[ ! -e $d ]] || deny+=("$d"); done
+  for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini* "$HOME"/.grok-*; do [[ ! -e $d ]] || deny+=("$d"); done
+  # xAI's installer puts grok's own program in ~/.grok/bin and downloads: those stay readable, the rest of it does not.
+  for d in "$HOME"/.grok/* "$HOME"/.grok/.[!.]*; do [[ ! -e $d || $d == */bin || $d == */downloads ]] || deny+=("$d"); done
 }
 
 # The folders a confined run may open besides its own (sets `allowed`: r=DIR, w=DIR), checked against the credential list:
@@ -380,6 +383,7 @@ $prompt"
     fi
     TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run ${box[@]+"${box[@]}"} agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
   grok)
+    [[ $account == personal ]] || unsupported "no grok $account login configured"
     dir=$HOME/.grok-personal
     need_dir "$dir"
     # Its own home, never ~/.grok, and no API key (it would bill the API, not the plan). laptop-setup's `grok` wrapper
@@ -393,16 +397,18 @@ $prompt"
     export WAYLAND_DISPLAY='' BROWSER=$nobrowser/xdg-open PATH=$nobrowser:$PATH
     opts=(--no-auto-update --always-approve --no-wait-for-background --disallowed-tools Agent --output-format plain)
     [[ -n $model ]] && opts+=(--model "$model")
-    [[ -n $effort ]] && opts+=(--reasoning-effort "$effort")
-    ctmp=${TMPDIR:-/tmp} box=()
-    if [[ -z $write ]]; then  # with no snapshot too: then it writes only its scratch folder
-      ctmp=$out.tmp; mkdir -p "$ctmp"
-      [[ -z $snap ]] || lp="$(snapnote "$ctmp" "$ghnote" "The network is yours to read from (dependencies, public pages), never to send anything out with.")
+    if [[ -n $effort ]]; then  # its models stop at xhigh, and grok-4.5 at high
+      ans=$effort
+      [[ $ans != max ]] || ans=xhigh
+      [[ $1 != grok-4.5 || $ans != xhigh ]] || ans=high
+      opts+=(--reasoning-effort "$ans")
+    fi
+    ctmp=$out.tmp; mkdir -p "$ctmp"  # always boxed: with no snapshot it writes only this folder
+    [[ -z $snap ]] || lp="$(snapnote "$ctmp" "$ghnote" "The network is yours to read from (dependencies, public pages), never to send anything out with.")
 
 $prompt"
-      credential_denies
-      os_box "${snap:-$ctmp}" "$ctmp" "$dir"
-    fi
+    credential_denies
+    os_box "${snap:-$ctmp}" "$ctmp" "$dir"
     TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run ${box[@]+"${box[@]}"} grok "${opts[@]}" --single="$lp" </dev/null >"$out" 2>"$err" ;;
   codex)
     # No connectors, plugins, browser, memory or analytics (web search stays on).
@@ -691,6 +697,7 @@ if [[ -z $ok ]]; then
   if [[ -n $loggedout ]] || grep -qiE "$auth_re|$claude_login" <<<"$own_error"; then
     trap - ERR
     rm -f "$out"  # <out-file>.err stays, as for any failure
+    [[ $tool != grok ]] || own_error='run `GROK_HOME=~/.grok-personal grok login`'
     echo "signin failed: $target (${own_error:-login prompt})" | head -c 300 >&2
     echo >&2
     exit 3
