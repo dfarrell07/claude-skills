@@ -2104,7 +2104,8 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
     returned with its age, or a status saying it is unread. Targets on one tool and account share one read."""
     cache, stamp = load_cache(), now.timestamp()
     g = "grok:personal"  # its login file is looked at every time: a cached reading must not outlive a logout
-    if g in targets and not unmade(g) and not os.path.isfile(f"{HOME}/.grok-personal/auth.json"):
+    gone = g in targets and not unmade(g) and not os.path.isfile(f"{HOME}/.grok-personal/auth.json")
+    if gone:
         cache = {**cache, g: {"at": stamp, "pools": f"logged out: {GROK_LOGIN}"}}
     want = [t for t in targets if needs_read(t, cache.get(t), stamp, refresh, t in probe_shared, reuse)]
     if NO_COLLECT:
@@ -2155,6 +2156,8 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
         c = cache.get(t)
         if unmade(t):
             out[t] = (f"not set up (~/{OPTIONAL_HOMES[t]} missing)", None)
+        elif t == g and gone:  # a save above takes the cache from disk again
+            out[t] = (f"logged out: {GROK_LOGIN}", 0)
         elif c is None:
             out[t] = ("unread: a shared account is read only when a run is about to use it" if TARGETS[t].shared
                       else "unread: not read on this machine yet; a run reads it first", None)

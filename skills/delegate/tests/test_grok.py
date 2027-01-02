@@ -86,9 +86,17 @@ class Unboxed(unittest.TestCase):
         self.assertEqual(cli.left_reason("grok:personal", None, False, True), "grok takes no --write run")
 
 
+def boxable():
+    """Whether delegate.sh's box works here (not every CI machine, and never inside another sandbox)."""
+    probe = ["sandbox-exec", "-p", "(version 1)(allow default)", "true"] if sys.platform == "darwin" else \
+        ["bwrap", "--ro-bind", "/", "/", "--unshare-user", "true"]
+    return bool(shutil.which(probe[0])) and subprocess.run(probe, capture_output=True, timeout=10).returncode == 0
+
+
 class Stubbed(unittest.TestCase):
     def setUp(self):
-        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        # Not under /tmp, which the Linux box hides, stub and all.
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix=".grok-test-", dir=os.path.expanduser("~")))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home, bin_ = f"{self.tmp}/home", f"{self.tmp}/bin"
         os.makedirs(f"{self.home}/.grok-personal")
@@ -133,7 +141,8 @@ class Stubbed(unittest.TestCase):
         code = """import sys, time; sys.path.insert(0, sys.argv[1]); import budget as b
 from datetime import datetime, timezone
 b.load_cache = lambda: {"grok:personal": {"at": time.time(), "pools": "error: x", "by_run": True}}
-print(b.readings(["grok:personal"], datetime.now(timezone.utc))["grok:personal"][0])"""
+b.collect, b.save_cache, b.kick = lambda t, now: "error: y", lambda c: None, lambda *a: None  # another account is read too
+print(b.readings(["grok:personal", "codex:personal"], datetime.now(timezone.utc))["grok:personal"][0])"""
         out = subprocess.run([sys.executable, "-I", "-c", code, SCRIPTS], env=self.env, capture_output=True, text=True,
                              timeout=60).stdout
         self.assertTrue(out.startswith("logged out: "), out)
@@ -148,6 +157,7 @@ print(b.readings(["grok:personal"], datetime.now(timezone.utc))["grok:personal"]
         self.login()
         self.assertIn("left=70.0", self.read())
 
+    @unittest.skipUnless(boxable(), "no working sandbox here")
     def test_run_is_boxed_and_uses_the_plan(self):
         self.login()
         rc, err, out = self.run_grok()
@@ -157,6 +167,7 @@ print(b.readings(["grok:personal"], datetime.now(timezone.utc))["grok:personal"]
         self.assertIn(f"ENV {self.home}/.grok-personal 1 None", out)
         self.assertIn("HOME read-only", out)
 
+    @unittest.skipUnless(boxable(), "no working sandbox here")
     def test_expired_login(self):
         self.login()
         open(f"{self.home}/.grok-personal/signed-out", "w").close()
