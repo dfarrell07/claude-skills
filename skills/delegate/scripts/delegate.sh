@@ -22,7 +22,7 @@
 set -Eeuo pipefail
 umask 077
 
-target=${1:?target: <agy|codex|claude>:<work|personal|personal2>}
+target=${1:?target: <agy|codex|claude|grok>:<work|personal|personal2>}
 prompt_file=${2:?prompt file}
 [[ $target == *:* ]] || { echo "target must be <tool>:<account>" >&2; exit 2; }
 [[ -r $prompt_file ]] || { echo "cannot read $prompt_file" >&2; exit 2; }
@@ -91,6 +91,7 @@ need_dir() { [[ -d $1 ]] || unsupported "$1 missing; log in there first"; }
 [[ -z $fenced || -z $write ]] || unsupported "--web off and --guard are for read-only runs"
 [[ -z $fenced || $tool != agy ]] || unsupported "agy has no hooks and no web switch"
 [[ -z $guard || $tool != codex ]] || unsupported "Codex cannot run a guard's hooks or deny rules"
+[[ $tool != grok || ( -z $confine$guard && $web != off ) ]] || unsupported "grok takes no --confine, --web off or --guard run"
 
 # Timeouts and caps: limits.py holds the defaults and any change (`delegate limits list`). If it can't run, these stand.
 LIMIT_TIMEOUT_DEFAULT=1800 LIMIT_TIMEOUT_AGY=3000 LIMIT_TIMEOUT_SHARED=900 LIMIT_TIMEOUT_LAPSE=1800 LIMIT_KILL_GRACE=30
@@ -107,6 +108,7 @@ case $kind:$account in
   codex:personal2) dmodels="gpt-6.2-sol gpt-6-luna" deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED  # shared: short and capped
                [[ $tier != cheap ]] || dmodels="gpt-6-luna gpt-6.2-sol" ;;  # (its list is not read: a lookup's order is fixed here)
   codex:personal) dmodels="gpt-6.2-sol gpt-6-luna"    deffort=medium ;;
+  grok:*)      dmodels="grok-4.6 grok-4.5"         deffort=medium ;;
   codex:*)     dmodels="gpt-6-luna"               deffort=medium ;;  # quota unknown: the cheapest
   claude:work) dmodels="sonnet haiku"             deffort=medium ;;  # monthly quota: haiku alone once it is spent
   claude:personal2) dmodels="sonnet"              deffort=medium; dtimeout=$LIMIT_TIMEOUT_SHARED ;;  # shared: short and capped
@@ -148,7 +150,7 @@ unset DELEGATE_GH_CWD
 # either (nor git's gh credential helper): children never push or comment. The claude branch sets what its own
 # account needs.
 vertex_project=${ANTHROPIC_VERTEX_PROJECT_ID:-} vertex_region=${CLOUD_ML_REGION:-} vertex_adc=${GOOGLE_APPLICATION_CREDENTIALS:-}
-while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GITHUB_PERSONAL_ACCESS_TOKEN$|GITLAB_TOKEN$|GL_TOKEN$|NPM_TOKEN$|NODE_AUTH_TOKEN$|YARN_NPM_AUTH_TOKEN$|CARGO_REGISTRY_TOKEN$|GEM_HOST_API_KEY$|TWINE_|PYPI_TOKEN$|HF_TOKEN$|HUGGING_FACE_HUB_TOKEN$|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_.*[Aa][Uu][Tt][Hh]|CARGO_REGISTRIES_.*_TOKEN$|POETRY_PYPI_TOKEN_|UV_PUBLISH_TOKEN$|REGISTRY_AUTH_FILE$)' || true)
+while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|GROK_|XAI_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GITHUB_PERSONAL_ACCESS_TOKEN$|GITLAB_TOKEN$|GL_TOKEN$|NPM_TOKEN$|NODE_AUTH_TOKEN$|YARN_NPM_AUTH_TOKEN$|CARGO_REGISTRY_TOKEN$|GEM_HOST_API_KEY$|TWINE_|PYPI_TOKEN$|HF_TOKEN$|HUGGING_FACE_HUB_TOKEN$|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_.*[Aa][Uu][Tt][Hh]|CARGO_REGISTRIES_.*_TOKEN$|POETRY_PYPI_TOKEN_|UV_PUBLISH_TOKEN$|REGISTRY_AUTH_FILE$)' || true)
 nogh=$HOME/.cache/delegate/no-gh
 mkdir -p "$nogh" && chmod 700 "$nogh"
 export GH_CONFIG_DIR=$nogh GIT_TERMINAL_PROMPT=0
@@ -281,7 +283,7 @@ credential_denies() {
   [[ $(uname -s) != Darwin ]] || deny+=("$HOME/Library/Application Support/Firefox" "$HOME/Library/Application Support/Google/Chrome"
         "$HOME/Library/Application Support/Chromium" "$HOME/Library/Application Support/Claude" "$HOME/Library/Cookies"
         "$HOME/Library/Safari" "$HOME/Library/Mail" "$HOME/Library/Messages")  # the macOS homes of the browsers' and apps' logins
-  for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini*; do [[ ! -e $d ]] || deny+=("$d"); done
+  for d in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini* "$HOME"/.grok*; do [[ ! -e $d ]] || deny+=("$d"); done
 }
 
 # The folders a confined run may open besides its own (sets `allowed`: r=DIR, w=DIR), checked against the credential list:
@@ -299,6 +301,41 @@ allowed_folders() {
 # What a child in a throwaway snapshot may do, told to it (the sandboxes enforce it; this saves it trying what fails).
 snapnote() {  # $1 scratch dir, $2 what to say about gh, $3 what to say about the network
   printf '%s' "You work in a throwaway copy of the repository: run any shell command you need (git log, diff, show, blame, fetch, branch, commit with -s; builds, tests, rg, find). Keep your writes to the copy and \`$1\` (also \$TMPDIR, for scratch files): the owner's checkout is not yours to touch. $3 If \`git worktree add\` is refused, use \`git clone -q . \$TMPDIR/co\` for a second checkout (it shares the objects). $2 Nothing is sent out: no pushes, no comments or posts, no credentials. Nobody can answer a question or grant permission: do not ask, do what you can and say what you could not check."
+}
+
+# A CLI with no sandbox of its own, run with permissions skipped, is boxed here (sets `box`): the system is read-only;
+# it writes only the snapshot, the run's scratch directory and its own config dir (its login); other credential
+# directories are hidden, as for a Claude child. Call credential_denies first.
+os_box() {  # <snapshot> <scratch> <login dir>
+  local snap=$1 ctmp=$2 dir=$3 d xrd rdir rhere
+  if [[ $(uname -s) == Darwin ]]; then
+    # macOS has no bubblewrap: a Seatbelt profile (seatbelt.py) does the same job with sandbox-exec.
+    command -v sandbox-exec >/dev/null && sandbox-exec -p '(version 1)(allow default)' true 2>/dev/null ||
+      unsupported "$tool in a snapshot needs sandbox-exec (it has no sandbox of its own)"
+    box=(sandbox-exec -p "$(python3 -I "$here/seatbelt.py" "$snap" "$ctmp" "$dir" "$here" "${deny[@]}")")
+  else
+    command -v bwrap >/dev/null && bwrap --ro-bind / / --unshare-user true 2>/dev/null ||
+      unsupported "$tool in a snapshot needs bubblewrap (it has no sandbox of its own)"
+    # Runtime sockets (D-Bus and the keyring behind it, ssh and gpg agents, tmux, container engines) and /tmp are hidden: a
+    # read-only bind does not stop connect(). Hidden first, then what the run needs is bound back over them.
+    xrd=${XDG_RUNTIME_DIR:-/run/user/$UID}
+    box=(bwrap --ro-bind / / --dev /dev --proc /proc --die-with-parent --new-session --tmpfs /tmp)
+    [[ ! -d $xrd ]] || box+=(--tmpfs "$xrd")
+    # System sockets that hand out tickets, smartcard access or the VPN: hidden too (abstract sockets, X11 among them, stay)
+    for d in /run/.heim_org.h5l.kcm-socket /run/pcscd/pcscd.comm /run/tailscale/tailscaled.sock /run/netbird/sock; do
+      [[ ! -S $d ]] || box+=(--ro-bind /dev/null "$d")
+    done
+    deny+=("$HOME/.Xauthority")
+    for d in "${deny[@]}"; do
+      [[ -e $d && $d != "$xrd"/* ]] || continue  # (the runtime dir is hidden whole)
+      d=$(realpath -- "$d")  # bwrap cannot mount on a symlink
+      if [[ -d $d ]]; then box+=(--tmpfs "$d"); else box+=(--ro-bind /dev/null "$d"); fi
+    done
+    # Its own login dir, the snapshot and scratch (any of which may sit under a hidden dir), and delegate's own shims
+    # (gh, nobrowser), which may live under a hidden config dir (the plugin's).
+    rdir=$(realpath -- "$dir"); rhere=$(realpath -- "$here")
+    box+=(--bind "$snap" "$snap" --bind "$ctmp" "$ctmp" --bind "$rdir" "$rdir" --ro-bind "$rhere" "$rhere")
+  fi
 }
 
 launch() {
@@ -335,43 +372,38 @@ case $tool in
 $prompt"
     box=()
     if [[ -n $snap && -z $write ]]; then
-      # agy has no sandbox of its own and runs with permissions skipped: confine it here. The system is read-only; it writes
-      # only the snapshot, this run's scratch directory and its own config dir (its login); other credential directories
-      # are hidden, as for a Claude child.
       credential_denies
-      if [[ $(uname -s) == Darwin ]]; then
-        # macOS has no bubblewrap: a Seatbelt profile (seatbelt.py) does the same job with sandbox-exec.
-        command -v sandbox-exec >/dev/null && sandbox-exec -p '(version 1)(allow default)' true 2>/dev/null ||
-          unsupported "agy in a snapshot needs sandbox-exec (it has no sandbox of its own)"
-        # The box hides the Keychain, and only personal2's login is a file (AGY_CLI_FORCE_FILE_TOKEN_STORAGE above).
-        [[ $account == personal2 ]] ||
-          unsupported "agy:$account in a snapshot needs sandbox-exec and a file login (its login is in the Keychain)"
-        box=(sandbox-exec -p "$(python3 -I "$here/seatbelt.py" "$snap" "$ctmp" "$dir" "$here" "${deny[@]}")")
-      else
-        command -v bwrap >/dev/null && bwrap --ro-bind / / --unshare-user true 2>/dev/null ||
-          unsupported "agy in a snapshot needs bubblewrap (it has no sandbox of its own)"
-        # Runtime sockets (D-Bus and the keyring behind it, ssh and gpg agents, tmux, container engines) and /tmp are hidden: a
-        # read-only bind does not stop connect(). Hidden first, then what the run needs is bound back over them.
-        xrd=${XDG_RUNTIME_DIR:-/run/user/$UID}
-        box=(bwrap --ro-bind / / --dev /dev --proc /proc --die-with-parent --new-session --tmpfs /tmp)
-        [[ ! -d $xrd ]] || box+=(--tmpfs "$xrd")
-        # System sockets that hand out tickets, smartcard access or the VPN: hidden too (abstract sockets, X11 among them, stay)
-        for d in /run/.heim_org.h5l.kcm-socket /run/pcscd/pcscd.comm /run/tailscale/tailscaled.sock /run/netbird/sock; do
-          [[ ! -S $d ]] || box+=(--ro-bind /dev/null "$d")
-        done
-        deny+=("$HOME/.Xauthority")
-        for d in "${deny[@]}"; do
-          [[ -e $d && $d != "$xrd"/* ]] || continue  # (the runtime dir is hidden whole)
-          d=$(realpath -- "$d")  # bwrap cannot mount on a symlink
-          if [[ -d $d ]]; then box+=(--tmpfs "$d"); else box+=(--ro-bind /dev/null "$d"); fi
-        done
-        # Its own login dir, the snapshot and scratch (any of which may sit under a hidden dir), and delegate's own shims
-        # (gh, nobrowser), which may live under a hidden config dir (the plugin's).
-        rdir=$(realpath -- "$dir"); rhere=$(realpath -- "$here")
-        box+=(--bind "$snap" "$snap" --bind "$ctmp" "$ctmp" --bind "$rdir" "$rdir" --ro-bind "$rhere" "$rhere")
-      fi
+      # The box hides the Keychain, and only personal2's login is a file (AGY_CLI_FORCE_FILE_TOKEN_STORAGE above).
+      [[ $(uname -s) != Darwin || $account == personal2 ]] ||
+        unsupported "agy:$account in a snapshot needs sandbox-exec and a file login (its login is in the Keychain)"
+      os_box "$snap" "$ctmp" "$dir"
     fi
     TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run ${box[@]+"${box[@]}"} agy --prompt="$lp" --gemini_dir="$dir" "${opts[@]}" >"$out" 2>"$err" ;;
+  grok)
+    dir=$HOME/.grok-personal
+    need_dir "$dir"
+    # Its own home, never ~/.grok, and no API key (it would bill the API, not the plan). laptop-setup's `grok` wrapper
+    # turns off self-update, telemetry, sharing and Claude's and Cursor's folders; here, what it leaves on.
+    export GROK_HOME=$dir GROK_DISABLE_API_KEY_AUTH=1 GROK_MANAGED_MCPS_ENABLED=0 GROK_CODEX_MCPS_ENABLED=0 \
+      GROK_CODEX_HOOKS_ENABLED=0
+    # No login file: nothing is started.
+    [[ -f $dir/auth.json ]] || { loggedout=1; return 1; }
+    nobrowser=$here/nobrowser
+    unset DISPLAY
+    export WAYLAND_DISPLAY='' BROWSER=$nobrowser/xdg-open PATH=$nobrowser:$PATH
+    opts=(--no-auto-update --always-approve --no-wait-for-background --disallowed-tools Agent --output-format plain)
+    [[ -n $model ]] && opts+=(--model "$model")
+    [[ -n $effort ]] && opts+=(--reasoning-effort "$effort")
+    ctmp=${TMPDIR:-/tmp} box=()
+    if [[ -z $write ]]; then  # with no snapshot too: then it writes only its scratch folder
+      ctmp=$out.tmp; mkdir -p "$ctmp"
+      [[ -z $snap ]] || lp="$(snapnote "$ctmp" "$ghnote" "The network is yours to read from (dependencies, public pages), never to send anything out with.")
+
+$prompt"
+      credential_denies
+      os_box "${snap:-$ctmp}" "$ctmp" "$dir"
+    fi
+    TMPDIR=$ctmp GOTMPDIR=$ctmp GOCACHE=$ctmp/go-build run ${box[@]+"${box[@]}"} grok "${opts[@]}" --single="$lp" </dev/null >"$out" 2>"$err" ;;
   codex)
     # No connectors, plugins, browser, memory or analytics (web search stays on).
     opts=(--ephemeral --skip-git-repo-check -c analytics.enabled=false -c feedback.enabled=false)
@@ -553,7 +585,10 @@ $prompt"
       *) unsupported "unknown account" ;;
     esac
     run ${clean[@]+"${clean[@]}"} env ${cenv[@]+"${cenv[@]}"} claude -p "${opts[@]}" -- "${cprompt:-$prompt}" </dev/null >"$out" 2>"$err" ;;
-esac || { rc=$?; echo "delegate: $tool ${model:-default} exited $rc" >>"$err"; [[ $rc != 124 ]] || timedout=1; return 1; }
+esac || { rc=$?; echo "delegate: $tool ${model:-default} exited $rc" >>"$err"; [[ $rc != 124 ]] || timedout=1
+  # grok's signed-out error runs over several lines, so the last ones do not show it
+  [[ $tool != grok ]] || ! grep -qs '^Error: Not signed in' "$err" || loggedout=1
+  return 1; }
 # Some CLIs exit 0 and write API/quota errors to stdout as the "answer"; a signed-out agy prints its login prompt.
 # Signed out, agy exits 0 with its login prompt as the whole reply: a short reply that starts with it, never an answer
 # that mentions it.
@@ -644,6 +679,7 @@ if [[ -z $ok ]]; then
     case $tool in
       codex)  own_error=$(head -n 1 <<<"$tail2" | grep '^ERROR:' || true) ;;
       claude) own_error=$(head -n 1 "$out" 2>/dev/null | grep -E "^(API Error|You've hit your|Claude AI usage limit)|$claude_login" | head -c 300 || true) ;;
+      grok)   own_error=$(head -n 1 <<<"$tail2" | grep '^Error: ' | head -c 300 || true) ;;
       agy)    agy_error=$(head -n 1 <<<"$tail2" | grep '^AGY_ERROR: ' | head -c 500 || true) ;;  # (not a sign-in test)
     esac
   fi

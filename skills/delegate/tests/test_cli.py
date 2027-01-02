@@ -60,7 +60,7 @@ b.RUNS_DIR = os.devnull  # nor this machine's run history
 _leases = tempfile.mkdtemp()
 atexit.register(shutil.rmtree, _leases, True)
 cli.LEASES = os.path.join(_leases, "leases.json")  # nor the leases a session here holds right now
-b.unmade = lambda t: t == "codex:personal2"  # which optional homes exist is the machine's: here only claude's does
+b.unmade = lambda t: t in ("codex:personal2", "grok:personal")  # which optional homes exist is the machine's: here only claude's does
 cli.box_usable = lambda: True  # bubblewrap works here, whatever this machine has
 
 
@@ -3747,7 +3747,7 @@ class Advice(unittest.TestCase):
         self.assertIsNone(cli.pick_from([adv("a", 0, 0.9), adv("b", 0, 0.9)]))
 
     def test_every_target_has_an_agent_start_pair(self):
-        self.assertEqual({cli.pair_of(t) for t in b.TARGETS},
+        self.assertEqual({cli.pair_of(t) for t in b.TARGETS if cli.has_sessions(t)},
                          {"agy/personal", "agy/personal2", "codex/personal", "codex/personal2", "claude/personal",
                           "claude/personal2", "codex/work", "claude/work"})
 
@@ -4985,7 +4985,7 @@ class SharedReads(unittest.TestCase):
         t = "claude:personal2"
         b.spare_possible = self.saved[4]  # the real rule, judged from the reading the read below leaves in the cache
         self.addCleanup(setattr, b, "unmade", b.unmade)
-        b.unmade = lambda t: t == "codex:personal2"  # ~/.claude-per2 exists on this machine
+        b.unmade = lambda t: t in ("codex:personal2", "grok:personal")  # ~/.claude-per2 exists on this machine
         week = b.Pool("week", 90.0, b.WEEK, NOW + timedelta(days=1))  # 10% used with a day to go: on the even line
         cli.shared_ok = lambda t, now, *a, **k: self.reads.append(t) or self.cache.update(
             {t: {"at": NOW.timestamp(), "pools": b.to_json([week]), "by_run": True}}) or (True, "spare")

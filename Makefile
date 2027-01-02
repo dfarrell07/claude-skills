@@ -80,6 +80,7 @@ delegate-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_anchor.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_ghbroker.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_models.py
+	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_grok.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_limits.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_resets.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 -I skills/delegate/tests/test_report.py

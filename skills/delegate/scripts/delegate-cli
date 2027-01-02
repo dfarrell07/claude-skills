@@ -122,7 +122,7 @@ Exit 4 from run: a named --target breaks the --content rule: nothing runs and no
   content has no such exit and is never steered to your own account). claude:personal2, codex:personal2 and
   agy-claude:personal2 never take the best tier. claude:work's monthly quota: once Sonnet and Opus are refused it runs Haiku until the
   month resets, so it takes lookups first and no audits. Accounts are picked best pace first, so they drain evenly.
-Targets: agy:personal agy:personal2 agy-claude:personal agy-claude:personal2 codex:personal codex:personal2 claude:personal claude:personal2 codex:work
+Targets: agy:personal agy:personal2 agy-claude:personal agy-claude:personal2 codex:personal codex:personal2 claude:personal claude:personal2 grok:personal codex:work
   claude:work. A Claude Code session's own personal account is never picked; a Codex or agy
   caller gets another family first. The personal2 accounts are another person's: each runs only while its owner is
   idle and within its share of the week, and never writes. Org-billed (metered)
@@ -177,8 +177,8 @@ def write_json(path, data):
 # ---- choosing targets ----
 
 USABLE = ("surge", "spare", "ok", "metered", "stale", "hold")
-FAMILY_ORDER = {"claude": ["gemini", "gpt", "claude"], "codex": ["claude", "gemini", "gpt"],
-                "agy": ["claude", "gpt", "gemini"], "other": ["gemini", "gpt", "claude"]}
+FAMILY_ORDER = {"claude": ["gemini", "gpt", "grok", "claude"], "codex": ["claude", "gemini", "grok", "gpt"],
+                "agy": ["claude", "gpt", "grok", "gemini"], "other": ["gemini", "gpt", "claude", "grok"]}
 SHARED_RECHECK = knob("SHARED_RECHECK", 600, 10, 86400,
     "seconds a shared account read as unavailable is not read again by automatic picks")  # seconds: a shared account read as unavailable is not read again sooner by automatic picks
 METERED_MAX = knob("METERED_MAX", 2, 1, 50,
@@ -1756,7 +1756,7 @@ def left_reason(t, own, exclude_agy, exclude_shared, no_box=False, unfit=()):
     if exclude_shared and b.TARGETS[t].other:
         return "another person's account: not for --write or content not confirmed yours"
     if b.unmade(t):
-        return f"not set up (~/{b.SHARED_HOMES[t]} missing)"
+        return f"not set up (~/{b.OPTIONAL_HOMES[t]} missing)"
     if keychain_only(t):
         return KEYCHAIN
     return None
@@ -2828,6 +2828,8 @@ def cmd_tokens(argv):
     # Unless machine.json lists it in personal2_accounts: then its missing home is a fault, shown like a lost login.
     rs = [x for x in rs if not (b.TARGETS[x["target"]].other and x["verdict"].startswith("not set up")
                                 and not b.personal2_expected(b.TARGETS[x["target"]].tool))]
+    rs = [x for x in rs if not (x["target"] == "grok:personal" and x["verdict"].startswith("not set up")
+                                and b.unmade(x["target"]))]  # optional: no home, no row
     # Likewise a work account on a machine not meant to have it: its missing login is not a fault to show.
     rs = [x for x in rs if not (b.TARGETS[x["target"]].group == "work" and x["verdict"].startswith(("logged out", "not set up"))
                                 and not b.work_expected(b.TARGETS[x["target"]].tool))]
@@ -2985,6 +2987,11 @@ def pair_of(target):
     return target.replace("agy-claude:", "agy:").replace(":", "/")
 
 
+def has_sessions(target):
+    """Whether `agent-start` can start a session on this account, so a scheduler may be pointed at it: not Grok."""
+    return b.TARGETS[target].tool != "grok"
+
+
 def pick_from(advice):
     """The advice to run on, from a list of account_advice: of those with runs to start, the most urgent first, then the
     one nearest its reset. None when no account may start one."""
@@ -3097,7 +3104,7 @@ def cmd_pick(argv):
     no_box = not box_usable()  # an agy run needs the box: `run --target` refuses it without one
     if a.kind == "audit":  # and an audit on an account whose quota is spent
         unfit = unfit | {t for t in b.TARGETS if mdl.quota_spent(t, tier="top")}
-    here = [x for x in b.here(b.group_targets(group)) if x and x not in unfit and not left_out(x, None, no_box, skip_other, ())
+    here = [x for x in b.here(b.group_targets(group)) if x and has_sessions(x) and x not in unfit and not left_out(x, None, no_box, skip_other, ())
             and (not a.family or a.family in (b.TARGETS[x].tool, pair_of(x)))]
 
     def advised(t):
@@ -3261,7 +3268,7 @@ def cmd_advice(argv):
     if rest:
         die("usage: delegate advice [--content personal|internal|open] [--json]")
     now = datetime.now(timezone.utc)
-    targets = b.here(b.group_targets(resolve_content(content)))
+    targets = [t for t in b.here(b.group_targets(resolve_content(content))) if has_sessions(t)]
     got = b.rows(targets, now)
     out = [account_advice(r, now) for r in got]
     own, no_box = b.caller()[1], not box_usable()

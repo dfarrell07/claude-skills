@@ -68,6 +68,7 @@ TARGETS = {t.id: t for t in [
     Target("codex:personal2", "personal", "gpt", shared=True, other=True),
     Target("claude:personal", "personal", "claude"),
     Target("claude:personal2", "personal", "claude", shared=True, other=True),
+    Target("grok:personal", "personal", "grok"),
     Target("codex:work", "work", "gpt"),
     Target("claude:work", "work", "claude"),
 ]}
@@ -85,12 +86,12 @@ def borrowed(target):
 
 
 GROUPS = {g: [t.id for t in TARGETS.values() if t.group == g] for g in ("personal", "work")}
-HARNESS_ORDER = {"claude": 0, "agy": 1, "codex": 2}  # the usage views list every Claude account, then agy, then Codex
+HARNESS_ORDER = {"claude": 0, "agy": 1, "codex": 2, "grok": 3}  # the order of tools in the usage views
 ACCOUNT_ORDER = {"personal": 0, "personal2": 1, "work": 2}
 
 
 def harness_key(target):
-    """Sort key for a stable listing: by harness (claude, agy, codex), then by account (personal, personal2, work), then
+    """Sort key for a stable listing: by harness (claude, agy, codex, grok), then by account (personal, personal2, work), then
     as TARGETS lists them (agy before agy-claude on one account). Take a target id."""
     t = TARGETS[target]
     return (HARNESS_ORDER.get(t.tool, len(HARNESS_ORDER)), ACCOUNT_ORDER.get(t.account, len(ACCOUNT_ORDER)),
@@ -738,7 +739,7 @@ def kicks(tool, pools, now, shared=False, family="gemini"):
 # What of the caller's environment never reaches a probe or a child (delegate.sh strips the same): Claude Code's
 # messaging socket, token and session ids; Anthropic, Codex/OpenAI and agy credentials and session markers that would
 # switch the account a CLI uses; the user's SSH agent, GitHub and package registry tokens (children never push or publish).
-STRIP = re.compile(r"^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$"
+STRIP = re.compile(r"^(CLAUDE|ANTHROPIC_|ANTIGRAVITY_|AGY_|OPENAI_|CODEX_|GROK_|XAI_|CLOUD_ML_REGION$|GOOGLE_APPLICATION_CREDENTIALS$"
                    r"|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_QUOTA_PROJECT$|GEMINI_API_KEY$|GOOGLE_API_KEY$|SSH_AUTH_SOCK$"
                    r"|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GITHUB_PERSONAL_ACCESS_TOKEN$"
                    r"|GITLAB_TOKEN$|GL_TOKEN$|NPM_TOKEN$|NODE_AUTH_TOKEN$|YARN_NPM_AUTH_TOKEN$|CARGO_REGISTRY_TOKEN$"
@@ -1011,6 +1012,86 @@ def codex_login(home):
     if p.returncode == 0 and "api key" in (p.stdout + p.stderr).lower():  # codex prints the status on stderr
         return "no usage source: API-key auth, billed to the org budget"
     return f"logged out: run `CODEX_HOME=~/{home} codex login` (no ChatGPT login or API key)"
+
+
+GROK_LOGIN = "run `GROK_HOME=~/.grok-personal grok login`"
+
+
+def grok_env():
+    """Grok's own home, never ~/.grok; never an API key, which would bill the API and not the plan; no browser."""
+    return {"GROK_HOME": f"{HOME}/.grok-personal", "GROK_DISABLE_API_KEY_AUTH": "1", "BROWSER": f"{NOBROWSER}/xdg-open",
+            "DISPLAY": None, "WAYLAND_DISPLAY": "", "PATH": f"{NOBROWSER}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+
+
+def parse_grok(reply):
+    """The reply to Grok's billing method -> [Pool] or a status. The shape is from Grok Build's own source
+    (extensions/billing.rs); its /usage reads a missing percentage as 0, which is how a fresh period arrives."""
+    err = reply.get("error")
+    if err:
+        text = f"{err.get('message', '')} {err.get('data', '')}".strip()
+        if "grok login" in text or "Authentication required" in text:
+            return f"logged out: {GROK_LOGIN}"
+        return f"error: {short_error(text) or 'grok billing failed'}"
+    result = reply.get("result") or {}
+    config = result.get("config") or (result.get("result") or {}).get("config") or {}
+    period = config.get("currentPeriod") or {}
+    used = config.get("creditUsagePercent")
+    limit = (config.get("monthlyLimit") or {}).get("val") or 0
+    if used is None and limit > 0:
+        used = 100.0 * ((config.get("used") or {}).get("val") or 0) / limit
+    elif used is None and period:
+        used = 0.0
+    try:
+        start, end = (datetime.fromisoformat((period.get(k) or config[f"billingPeriod{k.title()}"]).replace("Z", "+00:00"))
+                      for k in ("start", "end"))
+        window = end - start
+    except (KeyError, ValueError, TypeError, AttributeError):
+        window = None
+    if used is None or not window or window <= timedelta(0):  # never a guess: an unknown allowance reads as unknown
+        return "error: grok reported no allowance"
+    name = "week" if window <= WEEK else f"{window.days}d"
+    return [Pool(name, 100.0 - min(max(float(used), 0.0), 100.0), window, end)]
+
+
+def grok(account, now):
+    """Grok's allowance, asked of `grok agent stdio` (it holds and renews the login; delegate never reads it). With no
+    login file nothing is started, so a signed-out Grok costs no time and no request."""
+    home = f"{HOME}/.grok-personal"
+    if not os.path.isfile(f"{home}/auth.json"):
+        return f"logged out: {GROK_LOGIN}"
+    proc = subprocess.Popen(["grok", "--no-auto-update", "agent", "stdio"], env=child_env(grok_env()), cwd=home,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                            start_new_session=True)
+    expired = threading.Event()
+    watchdog = threading.Timer(PROBE_TIMEOUT, lambda: (expired.set(), kill_group(proc)))
+    watchdog.start()
+
+    def ask(i, method, params):
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
+        proc.stdin.flush()
+        for line in proc.stdout:  # skip notifications and log lines until our reply
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict) and msg.get("id") == i and "method" not in msg:
+                return msg
+        return {}
+
+    reply = {}
+    try:
+        reply = ask(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+        if reply and "error" not in reply:
+            reply = ask(2, "_x.ai/billing", {})  # ACP sends an extension method with a leading "_"
+    except BrokenPipeError:
+        pass
+    finally:
+        watchdog.cancel()
+        kill_group(proc)
+        proc.wait()
+    if expired.is_set() and not reply:
+        raise subprocess.TimeoutExpired("grok agent stdio", PROBE_TIMEOUT)
+    return parse_grok(reply)
 
 
 AGY_DIRS = {"personal": ".gemini", "personal2": ".gemini-per2"}
@@ -1377,7 +1458,7 @@ def collect(target, now):
     if not shutil.which(t.tool):  # a login problem, not an error: kept for the cache's 5 minutes, and the way out is named
         return f"not set up ({t.tool} not found on PATH)"
     try:
-        return {"claude": claude, "codex": codex, "agy": agy}[t.tool](t.account, now)
+        return {"claude": claude, "codex": codex, "agy": agy, "grok": grok}[t.tool](t.account, now)
     except subprocess.TimeoutExpired:  # run() killed a probe that said nothing; the next run reads it again
         return f"error: {t.tool} did not answer in time"
     except Exception as e:  # one broken CLI must not hide the others
@@ -1975,12 +2056,14 @@ def spare_hint(target, c, now):
     return shared_assess(pools, now)[0] == "spare"
 
 
-SHARED_HOMES = {"claude:personal2": ".claude-per2", "codex:personal2": ".codex-personal2"}
+# Accounts a machine need not have: the shared ones, and Grok.
+OPTIONAL_HOMES = {"claude:personal2": ".claude-per2", "codex:personal2": ".codex-personal2",
+                  "grok:personal": ".grok-personal"}
 
 
 def unmade(t):
-    """The shared accounts are optional: with no home here one is not enabled on this machine, and is never read."""
-    return t in SHARED_HOMES and not os.path.isdir(f"{HOME}/{SHARED_HOMES[t]}")
+    """An optional account with no home here is not enabled on this machine, and is never read."""
+    return t in OPTIONAL_HOMES and not os.path.isdir(f"{HOME}/{OPTIONAL_HOMES[t]}")
 
 
 def reusable(c, stamp, reuse):
@@ -2060,7 +2143,7 @@ def readings(targets, now, refresh=False, probe_shared=(), reuse=0):
     for t in targets:
         c = cache.get(t)
         if unmade(t):
-            out[t] = (f"not set up (~/{SHARED_HOMES[t]} missing)", None)
+            out[t] = (f"not set up (~/{OPTIONAL_HOMES[t]} missing)", None)
         elif c is None:
             out[t] = ("unread: a shared account is read only when a run is about to use it" if TARGETS[t].shared
                       else "unread: not read on this machine yet; a run reads it first", None)

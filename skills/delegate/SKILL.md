@@ -1,7 +1,7 @@
 ---
 name: delegate
-description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
-version: 0.43.0
+description: Hand self-contained work to agents on other models and accounts (agy/Gemini, codex/GPT, Grok, other Claude accounts), picked from live quota, and get back file paths instead of answers. Use for review panels and second opinions from other model families, parallel or verify-and-improve runs, offloading side work to spread load across token pools, or to see which accounts have quota left and when each resets (`/delegate budget`).
+version: 0.44.0
 argument-hint: "budget | [--kind lookup|review|audit] [--diverse N | --target T ...] [--chain] <task>"
 user-invocable: true
 allowed-tools: Bash, Read, Write
@@ -161,6 +161,10 @@ reason (`FAIL ...`, `signin failed: ...`, `unsupported: ...`), and `running Nm` 
   no native account serves (your own surging `agy-claude` aside). Same account and data rules as `agy:personal`.
   `agy-claude:personal2` is the same on the other person's login: it shares `agy:personal2`'s one run at a time and
   never takes the top tier.
+- **`grok:personal`** runs xAI's Grok models (`grok-4.6`, cheap `grok-4.5`) on your Grok plan. Your own account: open or
+  personal content, never internal. Boxed like agy without `--write`; no `--confine`, `--web off` or `--guard`.
+  "logged out" gives the login command, which only the owner can run. Details:
+  [references/accounts.md](references/accounts.md#grok-grokpersonal).
 - **Another person's accounts** (`*:personal2`): wherever their home exists, read-only, and within caps that leave
   their owner room; their owner has given standing consent, so don't ask.
   **Concurrency is delegate's call, never yours or the user's:** parallelize

@@ -20,6 +20,22 @@ Delegate cannot see what a prompt holds: marking the run is the only guard. `--g
 `delegate group` prints `personal`, and the machine profile no longer gates accounts. What stays besides is the
 protection of other people's accounts and of the caller's own scarce week, below.
 
+## Grok (`grok:personal`)
+
+xAI's Grok Build CLI (`grok`, installed and configured by laptop-setup), with its own home `~/.grok-personal`, never
+`~/.grok`. An account of your own: `--content open` or `personal`, never `internal`. Log in once, in your own terminal:
+`GROK_HOME=~/.grok-personal grok login` (`--device-auth` without a browser). Then check `/privacy` there says coding-data
+sharing is off.
+
+- Without that home there is no row and nothing changes. With it but no `auth.json`, it shows "logged out" with the login
+  command, and no grok process is started for the reading.
+- Models: `grok-4.6` (top and balanced), `grok-4.5` (cheap); effort medium.
+- Allowance: no command prints it. The reading asks `grok agent stdio` for billing (the login stays with grok). If grok
+  reports none, the row says so, unknown is never shown as room, and only a named `--target grok:personal` runs.
+- Every run without `--write` is boxed as agy's is (bubblewrap or Seatbelt). It takes no `--confine`, `--web off` or
+  `--guard` run. `pick` and `advice` leave it out:
+  `agent-start` starts no grok session. API keys (`XAI_*`) are stripped: a run never bills the API.
+
 ## Another person's accounts
 
 - **Another person's accounts** (`*:personal2`) are used wherever their home exists (`~/.claude-per2`,
