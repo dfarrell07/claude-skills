@@ -116,6 +116,8 @@ def settings(path):
 
 def unfit(tool, web_off, guard, confine=False):
     """-> why this CLI cannot take such a run, else None."""
+    if tool == "grok" and (confine or web_off or guard):
+        return "grok takes no --confine, --web off or --guard run: its tools are not fenced that way"
     if tool == "agy" and confine:
         return "agy's file tools run inside agy itself: they cannot be kept from its login"
     if tool == "codex" and confine and sys.platform == "darwin":

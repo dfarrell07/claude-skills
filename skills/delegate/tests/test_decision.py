@@ -58,7 +58,7 @@ def pool(name, left, window, resets_in, model=None):
 def usage(t, five=None, week=None):
     """A reading in the account's own words. five, week: (percent left, seconds to the reset)."""
     tool, fam = b.TARGETS[t].tool, "Claude/GPT " if b.TARGETS[t].family == "claude" else "Gemini "
-    names = {"agy": (fam + "5h", fam + "week"), "codex": ("5h", "7d"), "claude": ("session 5h", "week")}[tool]
+    names = {"agy": (fam + "5h", fam + "week"), "codex": ("5h", "7d"), "claude": ("session 5h", "week"), "grok": ("week", "week")}[tool]
     return [pool(n, *x) for n, x in ((names[0], five and (five[0], 5 * HOUR, five[1])), (names[1], week and (week[0], 7 * DAY, week[1]))) if x]
 
 

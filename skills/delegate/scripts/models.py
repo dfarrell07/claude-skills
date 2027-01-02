@@ -266,12 +266,19 @@ def fill(found):
     return out
 
 
+# Grok's list needs a login and its output is not documented, so its tiers are named here (Grok Build's own catalog);
+# a name the account lacks falls to the next, and effort separates the tiers.
+GROK_TIER = {"top": "grok-4.6", "balanced": "grok-4.6", "cheap": "grok-4.5"}
+
+
 def tier_models(target, now=None):
     """-> {tier: model} for a target, or {} when its list is unknown (the static fallbacks then apply)."""
     now = now or time.time()
     tool, account = target.split(":", 1)
     if tool == "claude":
         found = dict(CLAUDE_TIER)
+    elif tool == "grok":
+        found = dict(GROK_TIER)
     else:
         try:
             got = listed(tool, account, now) or []
